@@ -6,13 +6,13 @@ import { SPEC_COMMANDS } from "../src/spec-command-table.ts";
 import { VMEM_TOOL_NAMES } from "../src/mcp-vault.ts";
 
 // Usage: bun scripts/refusal-inventory.ts [src-root] [--baseline FILE] [--prune-baseline]; defaults to ./src and scripts/refusal-inventory.baseline.json.
-// Collects the message arguments of UsageError, Refusal and plain Error throws (#303) and checks rule B:
+// Collects the message arguments of UsageError, Refusal, McpRefusal and plain Error throws (#303) and checks rule B:
 // every `vmem <command> [--flag]` and `vmem_<tool>` a message names exists. Rule A: every message names a continuation,
 // carries a `// refusal: <marker>` comment on its throw line or the line above, or is in the shrink-only baseline.
 
 /** Marks a `${...}` hole in a template message; a reference through a hole is not resolved. */
 export const HOLE = "\u2039\u203a";
-const THROWN = new Set(["UsageError", "Refusal", "Error"]);
+const THROWN = new Set(["UsageError", "Refusal", "Error", "McpRefusal"]);
 /** By-design markers (#303): the next step needs operator knowledge, an action in the world, or a person's authority. */
 export const MARKERS = ["operator-knowledge", "world-action", "human-authority"] as const;
 export type Marker = typeof MARKERS[number];

@@ -27,7 +27,7 @@ import { notePath } from "./write-operations.ts";
 import type { LogEvent } from "./log-types.ts";
 import { LOG_EVENT_SCHEMA } from "./log-format.ts";
 import type { PatchEdit, WriteOp, WriteReceipt, WriteRequest } from "./write-types.ts";
-import type { McpHandler, McpTool } from "./mcp.ts";
+import { McpRefusal, type McpHandler, type McpTool } from "./mcp.ts";
 
 const string = (maxLength: number, minLength = 1) => ({ type: "string", minLength, maxLength });
 const integer = (minimum: number, maximum: number) => ({ type: "integer", minimum, maximum });
@@ -181,7 +181,7 @@ export function createVaultMcp(home: string, env: NodeJS.ProcessEnv = process.en
   const pick = (args: Record<string, unknown>): VaultSpec => {
     const id = str(args.vault) ?? defaultVault;
     const spec = vaults.find(v => v.id === id);
-    if (!spec) throw Object.assign(new Error(ids.length ? "unknown vault id" : "no vaults registered"), { code: "V04" });
+    if (!spec) throw new McpRefusal(ids.length ? "unknown vault id" : "no vaults registered", "V04");
     return spec;
   };
   const read = <T>(args: Record<string, unknown>, body: (index: VaultIndex) => T): T => {
@@ -190,14 +190,14 @@ export function createVaultMcp(home: string, env: NodeJS.ProcessEnv = process.en
   };
   const assertStartupBinding = (spec: VaultSpec): void => {
     const current = loadRegistry(home).vaults.find(v => v.id === spec.id);
-    if (!current || JSON.stringify(current) !== JSON.stringify(spec)) throw new Error("enrichment: vault binding changed since MCP startup; restart the MCP server");
+    if (!current || JSON.stringify(current) !== JSON.stringify(spec)) throw new McpRefusal("enrichment: vault binding changed since MCP startup; restart the MCP server");
   };
   const enrichmentReadGuard = (spec: VaultSpec) => {
     const config = loadRegistry(home), current = config.vaults.find(v => v.id === spec.id);
-    if (!current || JSON.stringify(current) !== JSON.stringify(spec)) throw new Error("enrichment: vault binding changed since MCP startup; restart the MCP server");
+    if (!current || JSON.stringify(current) !== JSON.stringify(spec)) throw new McpRefusal("enrichment: vault binding changed since MCP startup; restart the MCP server");
     let binding: ReturnType<typeof logBinding>;
-    try { binding = logBinding(spec, config); } catch { throw new Error("enrichment: vault root is unavailable; restore the registered vault and retry"); }
-    return () => { if (!matchesBinding(loadRegistry(home), spec.id, binding)) throw new Error("enrichment: vault binding or policy changed during the read; restart the MCP server and retry"); };
+    try { binding = logBinding(spec, config); } catch { throw new McpRefusal("enrichment: vault root is unavailable; restore the registered vault and retry"); }
+    return () => { if (!matchesBinding(loadRegistry(home), spec.id, binding)) throw new McpRefusal("enrichment: vault binding or policy changed during the read; restart the MCP server and retry"); };
   };
   const write = (args: Record<string, unknown>, operation: WriteOp, extra: Partial<WriteRequest> = {}): WriteReceipt | ReturnType<typeof refusal> & Partial<WriteReceipt> => {
     const request: WriteRequest = { vault: pick(args).id, operation, channel: "mcp", ...extra, ...(args.log ? { log: args.log as LogEvent } : {}) };
@@ -215,9 +215,9 @@ export function createVaultMcp(home: string, env: NodeJS.ProcessEnv = process.en
     vmem_proposal_submit: args => { const spec = pick(args), context: ProposalContext = { channel: "mcp", env, expectedVault: spec, expectedBinding: proposalBindings.get(spec.id) ?? null }; return submitProposal(home, { vault: spec.id, operation: args.operation, ...(str(args.agentLabel) !== undefined ? { agentLabel: str(args.agentLabel)! } : {}) }, context); },
     vmem_proposal_list: args => { const spec = pick(args), context: ProposalContext = { channel: "mcp", env, expectedVault: spec, expectedBinding: proposalBindings.get(spec.id) ?? null }; return listProposals(home, { vault: spec.id, ...(str(args.state) ? { state: str(args.state) as "pending" | "applied" | "rejected" | "apply_unknown" } : {}), ...(typeof args.limit === "number" ? { limit: args.limit } : {}), ...(str(args.after) ? { after: str(args.after) } : {}) }, context); },
     vmem_proposal_show: args => { const spec = pick(args), context: ProposalContext = { channel: "mcp", env, expectedVault: spec, expectedBinding: proposalBindings.get(spec.id) ?? null }; return showProposal(home, { vault: spec.id, id: str(args.id)!, ...(typeof args.offset === "number" ? { offset: args.offset } : {}), ...(typeof args.maxBytes === "number" ? { maxBytes: args.maxBytes } : {}) }, context); },
-    vmem_proposal_apply: args => { const spec = pick(args), context: ProposalContext = { channel: "mcp", env, expectedVault: spec, expectedBinding: proposalBindings.get(spec.id) ?? null }; if (args.confirm === true && !str(args.fingerprint)) throw new Error("proposal apply: confirm requires a fingerprint; request a new preview"); if (args.confirm !== true && args.fingerprint !== undefined) throw new Error("proposal apply: fingerprint requires confirm; request a new preview"); if (args.confirm !== true) return previewProposalApply(home, { vault: spec.id, id: str(args.id)! }, context); const result = applyProposal(home, { vault: spec.id, id: str(args.id)!, fingerprint: str(args.fingerprint)! }, context); return result.ok || result.applied !== false || result.state === "apply_unknown" ? result : { ...result, refused: true }; },
-    vmem_proposal_reject: args => { const spec = pick(args), context: ProposalContext = { channel: "mcp", env, expectedVault: spec, expectedBinding: proposalBindings.get(spec.id) ?? null }; if (args.confirm === true && !str(args.fingerprint)) throw new Error("proposal reject: confirm requires a fingerprint; request a new preview"); if (args.confirm !== true && args.fingerprint !== undefined) throw new Error("proposal reject: fingerprint requires confirm; request a new preview"); if (args.confirm !== true) return previewProposalReject(home, { vault: spec.id, id: str(args.id)!, reason: str(args.reason)! }, context); const result = rejectProposal(home, { vault: spec.id, id: str(args.id)!, reason: str(args.reason)!, fingerprint: str(args.fingerprint)! }, context); return result.ok || result.rejected ? result : { ...result, refused: true }; },
-    vmem_proposal_reconcile: args => { const spec = pick(args), context: ProposalContext = { channel: "mcp", env, expectedVault: spec, expectedBinding: proposalBindings.get(spec.id) ?? null }; if (args.confirm === true && !str(args.fingerprint)) throw new Error("proposal reconcile: confirm requires a fingerprint; request a new preview"); if (args.confirm !== true && args.fingerprint !== undefined) throw new Error("proposal reconcile: fingerprint requires confirm; request a new preview"); if (args.confirm !== true) return reconcileProposal(home, { vault: spec.id, id: str(args.id)! }, context); const result = confirmProposalReconciliation(home, { vault: spec.id, id: str(args.id)!, fingerprint: str(args.fingerprint)! }, context); return result.ok || result.resolved ? result : { ...result, refused: true }; },
+    vmem_proposal_apply: args => { const spec = pick(args), context: ProposalContext = { channel: "mcp", env, expectedVault: spec, expectedBinding: proposalBindings.get(spec.id) ?? null }; if (args.confirm === true && !str(args.fingerprint)) throw new McpRefusal("proposal apply: confirm requires a fingerprint; request a new preview"); if (args.confirm !== true && args.fingerprint !== undefined) throw new McpRefusal("proposal apply: fingerprint requires confirm; request a new preview"); if (args.confirm !== true) return previewProposalApply(home, { vault: spec.id, id: str(args.id)! }, context); const result = applyProposal(home, { vault: spec.id, id: str(args.id)!, fingerprint: str(args.fingerprint)! }, context); return result.ok || result.applied !== false || result.state === "apply_unknown" ? result : { ...result, refused: true }; },
+    vmem_proposal_reject: args => { const spec = pick(args), context: ProposalContext = { channel: "mcp", env, expectedVault: spec, expectedBinding: proposalBindings.get(spec.id) ?? null }; if (args.confirm === true && !str(args.fingerprint)) throw new McpRefusal("proposal reject: confirm requires a fingerprint; request a new preview"); if (args.confirm !== true && args.fingerprint !== undefined) throw new McpRefusal("proposal reject: fingerprint requires confirm; request a new preview"); if (args.confirm !== true) return previewProposalReject(home, { vault: spec.id, id: str(args.id)!, reason: str(args.reason)! }, context); const result = rejectProposal(home, { vault: spec.id, id: str(args.id)!, reason: str(args.reason)!, fingerprint: str(args.fingerprint)! }, context); return result.ok || result.rejected ? result : { ...result, refused: true }; },
+    vmem_proposal_reconcile: args => { const spec = pick(args), context: ProposalContext = { channel: "mcp", env, expectedVault: spec, expectedBinding: proposalBindings.get(spec.id) ?? null }; if (args.confirm === true && !str(args.fingerprint)) throw new McpRefusal("proposal reconcile: confirm requires a fingerprint; request a new preview"); if (args.confirm !== true && args.fingerprint !== undefined) throw new McpRefusal("proposal reconcile: fingerprint requires confirm; request a new preview"); if (args.confirm !== true) return reconcileProposal(home, { vault: spec.id, id: str(args.id)! }, context); const result = confirmProposalReconciliation(home, { vault: spec.id, id: str(args.id)!, fingerprint: str(args.fingerprint)! }, context); return result.ok || result.resolved ? result : { ...result, refused: true }; },
     vmem_brief: args => vaultBrief(home, { vault: pick(args).id, intent: args.intent as string, paths: args.paths as string[] | undefined, bytes: args.bytes as number | undefined }, pick(args)),
     vmem_promote: async args => {
       const { promoteToOrg } = await import("./org-promote.ts");
@@ -252,7 +252,7 @@ export function createVaultMcp(home: string, env: NodeJS.ProcessEnv = process.en
     vmem_status: () => ({ defaultVault: defaultVault ?? null, vaults: registryStatus(home).filter(v => ids.includes(v.id)) }),
     vmem_search: args => {
       const spec = pick(args), model = str(args.model), vector = args.vector;
-      if ((model === undefined) !== (vector === undefined)) throw new Error("enrichment: model and vector must be supplied together; provide both or omit both");
+      if ((model === undefined) !== (vector === undefined)) throw new McpRefusal("enrichment: model and vector must be supplied together; provide both or omit both");
       if (model !== undefined) {
         const check = enrichmentReadGuard(spec);
         const result = read(args, index => { check(); return { hits: hybridSearch(home, spec.id, index, str(args.query)!, { limit: (args.limit as number | undefined) ?? 20, type: str(args.type), domain: str(args.domain) }, { model, values: vector as number[] }) }; });
@@ -281,7 +281,7 @@ export function createVaultMcp(home: string, env: NodeJS.ProcessEnv = process.en
       return purgeReply(receipt.ok || receipt.applied ? receipt : { ...receipt, refused: true });
     },
     vmem_assertions_exposure: args => exposureReply(scanAssertionExposure(home, { vault: pick(args).id, ...(str(args.assertion) ? { assertion: str(args.assertion)! } : {}) }, { env }).receipt),
-    vmem_evidence: args => { const registry = loadRegistry(home), spec = registry.vaults.find(v => v.id === pick(args).id); if (!spec) throw Object.assign(new Error("unknown vault id; list registered vaults with vmem status"), { code: "V04" }); return evidenceReport(spec, str(args.path)!, registry.denyPaths ?? []); },
+    vmem_evidence: args => { const registry = loadRegistry(home), spec = registry.vaults.find(v => v.id === pick(args).id); if (!spec) throw new McpRefusal("unknown vault id; list registered vaults with vmem status", "V04"); return evidenceReport(spec, str(args.path)!, registry.denyPaths ?? []); },
     vmem_assert: args => {
       const receipt = appendAssertions(home, { vault: pick(args).id, ops: args.ops, channel: "mcp", dryRun: args.dryRun === true, ...(args.log ? { log: args.log as LogEvent } : {}) }, { env });
       return assertReply(receipt.ok || receipt.applied ? receipt : { ...receipt, refused: true });
@@ -315,8 +315,8 @@ export function createVaultMcp(home: string, env: NodeJS.ProcessEnv = process.en
     vmem_set_frontmatter: args => write(args, { op: "frontmatter", path: str(args.path)!, set: (args.set as Record<string, unknown> | undefined) ?? {}, ...(args.unset ? { unset: args.unset as string[] } : {}), expectedSha: str(args.expectedSha) }),
     vmem_link: args => {
       const operation: WriteOp = { op: "link", from: str(args.from)!, to: str(args.to)!, relation: args.relation as Extract<WriteOp, { op: "link" }>["relation"], ...(str(args.context) ? { context: str(args.context) } : {}), bidirectional: args.bidirectional !== false };
-      if (args.confirm === true && !str(args.fingerprint)) throw new Error("link: confirm requires the preview fingerprint; request a preview with preview=true");
-      if (args.confirm !== true && args.fingerprint !== undefined) throw new Error("link: fingerprint requires confirm=true; request a new preview");
+      if (args.confirm === true && !str(args.fingerprint)) throw new McpRefusal("link: confirm requires the preview fingerprint; request a preview with preview=true");
+      if (args.confirm !== true && args.fingerprint !== undefined) throw new McpRefusal("link: fingerprint requires confirm=true; request a new preview");
       // The default log event the write would append; a given `log` replaces it.
       const preview = (stale: boolean) => {
         const receipt = write(args, operation, { dryRun: true });

@@ -48,3 +48,17 @@ test.each(["vault-mem.jsonl", "vault-mem-protocol.jsonl", "vault-mem-handler.jso
   }
   expect(failed(results)).toEqual([]);
 });
+
+test("deliberate vmem refusals keep the structured refused/issues text; other throws stay opaque", async () => {
+  const { McpRefusal, mcpFailureText } = await import("../src/mcp.ts");
+  expect(JSON.parse(mcpFailureText(new McpRefusal("proposal apply: confirm requires a fingerprint; request a new preview"))!)).toEqual({ refused: true, issues: [{ code: "ERROR", severity: "error", message: "proposal apply: confirm requires a fingerprint; request a new preview" }] });
+  expect(mcpFailureText(new Error("private detail"))).toBeUndefined();
+  const home = mkdtempSync(join(tmpdir(), "vmem-refusal-"));
+  try {
+    const server = createVaultMcp(home, { VMEM_HOME: home });
+    const tool = server.tools.find(t => t.name === "vmem_status")!;
+    const input = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{}}}\n{"jsonrpc":"2.0","method":"notifications/initialized"}\n{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"vmem_status","arguments":{}}}\n';
+    const [result] = await runTranscripts([{ id: "refusal", input, output: "" }], mcpServeOptions({ tools: [tool], handlers: { vmem_status: () => { throw new McpRefusal("no vaults registered", "V04"); } }, name: "vmem", version: "t" }));
+    expect(JSON.parse(JSON.parse(result!.actual.trim().split("\n")[1]!).result.content[0].text)).toEqual({ refused: true, issues: [{ code: "ERROR", severity: "error", message: "no vaults registered" }] });
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
