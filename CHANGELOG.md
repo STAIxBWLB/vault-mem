@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Enrichment uses a checkpointed base and append-only delta. The first intake migrates a legacy sidecar one way. vmem 0.15.x cannot read the segmented sidecar. Upgrade all installs sharing the vmem home before intake. The new version refuses to use coexisting legacy and segmented stores. This format change requires a minor release.
+
 - Update cli-output to 0.1.4.
 
 ## [0.15.1] - 2026-11-24

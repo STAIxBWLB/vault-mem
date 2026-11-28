@@ -170,9 +170,16 @@ function liveBytes(store: EnrichmentStore, sizes: Map<string, number>, checkpoin
   for (const size of sizes.values()) bytes += size;
   return bytes;
 }
+function segmentStamps(loc: Location) {
+  const baseStamp = stamp(loc.base), legacyStamp = stamp(loc.legacy), deltaStamp = stamp(loc.delta);
+  if (legacyStamp !== "missing" && (baseStamp !== "missing" || deltaStamp !== "missing")) {
+    fail("legacy and segmented sidecars coexist; stop older vmem installs, upgrade them, and inspect both stores before retrying");
+  }
+  return { baseStamp, legacyStamp, deltaStamp };
+}
 function readFile(loc: Location) {
-  const baseStamp = stamp(loc.base), legacyStamp = baseStamp === "missing" ? stamp(loc.legacy) : "missing", deltaStamp = stamp(loc.delta);
-  const legacy = baseStamp === "missing" && legacyStamp !== "missing";
+  const { baseStamp, legacyStamp, deltaStamp } = segmentStamps(loc);
+  const legacy = legacyStamp !== "missing";
   const base = readSegment(loc, legacy ? loc.legacy : loc.base, MAX_ENRICHMENT_STORE_BYTES);
   const raw = base ? parseJson(base) : { schemaVersion: 1, binding: loc.binding, records: [] };
   let checkpoint = 0;
@@ -194,17 +201,22 @@ function readFile(loc: Location) {
     const payload = delta.subarray(validBytes + FRAME_HEADER, end);
     if (!createHash("sha256").update(payload).digest().equals(delta.subarray(validBytes + 4, validBytes + FRAME_HEADER))) break;
     const value = parseJson(payload);
-    if (!object(value) || value.binding !== loc.binding || !Number.isSafeInteger(value.sequence) || typeof value.sequence !== "number" || value.sequence < 1 ||
-        (previous !== undefined && value.sequence !== previous + 1) ||
-        !Array.isArray(value.tombstones) || !value.tombstones.every(key => typeof key === "string" && digest.test(key)) || !object(value.record)) break;
+    if (!object(value) || Object.keys(value).some(key => !["binding", "sequence", "tombstones", "dimension", "record"].includes(key)) ||
+        value.binding !== loc.binding || !Number.isSafeInteger(value.sequence) || typeof value.sequence !== "number" || value.sequence < 1 ||
+        !Array.isArray(value.tombstones) || !value.tombstones.every(key => typeof key === "string" && digest.test(key)) || !object(value.record)) {
+      fail("checksummed delta frame metadata is invalid or bound to another vault; inspect the local enrichment store before retrying");
+    }
     if (previous === undefined && value.sequence > checkpoint + 1) fail("delta is missing its base checkpoint; inspect the local enrichment store");
+    if (previous !== undefined && value.sequence !== previous + 1) fail("checksummed delta frames are out of sequence; inspect the local enrichment store before retrying");
+    const dimension = value.dimension, model = (value.record.producer as EnrichmentProducer | undefined)?.model;
+    if ((value.record.kind === "embedding" && (typeof dimension !== "number" || (store.model !== undefined && (store.dimension !== dimension || model !== store.model)))) ||
+        (value.record.kind !== "embedding" && dimension !== undefined)) {
+      fail("checksummed delta frame model or dimension metadata differs from the store; inspect the local enrichment store before retrying");
+    }
+    const partial = { schemaVersion: 1, binding: loc.binding, records: [value.record], ...(dimension === undefined ? {} : { model, dimension }) };
+    let size = 0;
+    const record = parseStore(partial, loc.binding, (_, bytes) => { size = bytes; }).records[0]!;
     if (value.sequence > checkpoint) {
-      const dimension = value.dimension;
-      if (value.record.kind === "embedding" && (typeof dimension !== "number" || (store.model !== undefined && (store.dimension !== dimension || (value.record.producer as EnrichmentProducer | undefined)?.model !== store.model)))) break;
-      if (value.record.kind !== "embedding" && dimension !== undefined) break;
-      const partial = { schemaVersion: 1, binding: loc.binding, records: [value.record], ...(dimension === undefined ? {} : { model: (value.record.producer as EnrichmentProducer | undefined)?.model, dimension }) };
-      let size = 0;
-      const record = parseStore(partial, loc.binding, (_, bytes) => { size = bytes; }).records[0]!;
       const frame: DeltaFrame = { binding: loc.binding, sequence: value.sequence, tombstones: value.tombstones, dimension: dimension as number | undefined, record };
       applyFrame(store, records, sizes, frame);
       sizes.set(recordKey(record), size);
@@ -216,7 +228,7 @@ function readFile(loc: Location) {
     frames++;
   }
   if (liveBytes(store, sizes) > MAX_ENRICHMENT_STORE_BYTES) fail("sidecar exceeds the aggregate byte limit; reduce stored records before retrying");
-  if (stamp(loc.base) !== baseStamp || (legacy && stamp(loc.legacy) !== legacyStamp) || stamp(loc.delta) !== deltaStamp) fail("sidecar changed during read; stop concurrent edits and retry");
+  if (stamp(loc.base) !== baseStamp || stamp(loc.legacy) !== legacyStamp || stamp(loc.delta) !== deltaStamp) fail("sidecar changed during read; stop concurrent edits and retry");
   store.records = [...records.values()];
   return { store, records, sizes, sequence, checkpoint, validBytes, frames, baseStamp, legacyStamp, deltaStamp, legacy };
 }
@@ -225,9 +237,8 @@ export function readEnrichmentStore(home: string, vault: VaultSpec, roots: Vault
 }
 /** Metadata-only identity for invalidating in-process views after either segment changes. */
 export function enrichmentStoreStamp(home: string, vault: VaultSpec, roots: VaultSpec[], denyPaths: string[]): string {
-  const loc = location(home, vault, roots, denyPaths, false);
-  const base = stamp(loc.base);
-  return `${base === "missing" ? stamp(loc.legacy) : base}:${stamp(loc.delta)}`;
+  const { baseStamp, legacyStamp, deltaStamp } = segmentStamps(location(home, vault, roots, denyPaths, false));
+  return `${baseStamp}:${legacyStamp}:${deltaStamp}`;
 }
 
 function encodeRecord(record: EnrichmentRecord, dimension: number | undefined): EnrichmentRecord {
@@ -334,7 +345,7 @@ export function writeEnrichmentRecord(home: string, vault: VaultSpec, record: En
     if (records.size > MAX_ENRICHMENT_RECORDS) fail("sidecar exceeds the live record limit; reduce stored records before retrying");
     if (liveBytes(next, sizes, frame.sequence) > MAX_ENRICHMENT_STORE_BYTES) fail("sidecar exceeds the aggregate byte limit; reduce stored records before retrying");
     validateCurrent(); verifyMutation();
-    if (stamp(loc.base) !== state.baseStamp || (state.legacy && stamp(loc.legacy) !== state.legacyStamp)) fail("base changed before writing; stop concurrent edits and retry");
+    if (stamp(loc.base) !== state.baseStamp || stamp(loc.legacy) !== state.legacyStamp) fail("base changed before writing; stop concurrent edits and retry");
     if (state.legacy) {
       // Adopt the old file without rewriting its payload. Both names are valid as a zero-checkpoint base.
       publishFile(capturePublicationPath(loc.root, loc.base), { kind: "rename", temp: loc.legacy }, () => {});

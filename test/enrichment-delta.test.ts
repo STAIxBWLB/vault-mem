@@ -99,6 +99,7 @@ test("compaction interrupted after publishing its base preserves results and ski
   const c = note(f, "gamma", "cloud", [0.4, 0.6]);
   const stale = { ...a, contentHash: "a".repeat(64) };
   writeLegacy(f, [a, b], 2);
+  fs.renameSync(f.legacy, f.base);
   const history = Array.from({ length: 4095 }, (_, index) => frame(f.binding, index + 1, stale, [index ? stale.contentHash : a.contentHash]));
   fs.writeFileSync(f.delta, Buffer.concat(history), { mode: 0o600 });
   const rebuilt = fixture(f.vault.path);
@@ -154,4 +155,33 @@ test("the byte threshold compacts a delta before 4,096 frames", () => {
   expect(JSON.parse(fs.readFileSync(f.base, "utf8")).checkpoint).toBe(history.length);
   expect(fs.statSync(f.delta).size).toBeLessThan(64 * 1024);
   expect(f.read().records).toEqual([updated]);
+});
+
+test.each([false, true])("coexisting legacy writes are refused with base present=%s", (hasBase) => {
+  const f = fixture(), current = record("alpha", "a".repeat(64), [1, 0]);
+  if (hasBase) writeLegacy(f, [current], 2);
+  writeEnrichmentRecord(f.home, f.vault, current, () => {});
+  expect(fs.existsSync(f.base)).toBe(hasBase);
+  const before = fs.readFileSync(f.delta);
+  writeLegacy(f, [record("beta", "b".repeat(64), [0, 1])], 2);
+  const legacy = fs.readFileSync(f.legacy);
+  const refusal = /legacy and segmented sidecars coexist; stop older vmem installs, upgrade them, and inspect both stores/;
+  expect(f.read).toThrow(refusal);
+  expect(() => enrichmentStoreStamp(f.home, f.vault, f.vaults, [])).toThrow(refusal);
+  expect(() => writeEnrichmentRecord(f.home, f.vault, current, () => {})).toThrow(refusal);
+  expect(fs.readFileSync(f.delta)).toEqual(before);
+  expect(fs.readFileSync(f.legacy)).toEqual(legacy);
+});
+
+test.each(["binding", "sequence", "dimension"] as const)("a checksummed delta with invalid %s refuses reads and preserves the entire delta", (field) => {
+  const f = fixture(), a = record("alpha", "a".repeat(64), [1, 0]);
+  writeEnrichmentRecord(f.home, f.vault, a, () => {});
+  const invalid = field === "dimension" ? { ...a, value: [1] } : a;
+  fs.appendFileSync(f.delta, frame(field === "binding" ? "0".repeat(64) : f.binding, field === "sequence" ? 3 : 2, invalid));
+  fs.appendFileSync(f.delta, frame(f.binding, 3, a));
+  const before = fs.readFileSync(f.delta);
+  const refusal = /checksummed delta frame.*inspect the local enrichment store/;
+  expect(f.read).toThrow(refusal);
+  expect(() => writeEnrichmentRecord(f.home, f.vault, a, () => {})).toThrow(refusal);
+  expect(fs.readFileSync(f.delta)).toEqual(before);
 });

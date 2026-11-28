@@ -72,9 +72,9 @@ test("oversize sidecar is refused before reading its payload", async () => {
     const settings = { vault: "mine", changes: { enrichmentEnabled: true } }, preview = changeSettings(home, settings);
     changeSettings(home, { ...settings, confirm: true, fingerprint: preview.fingerprint });
     const config = loadRegistry(home), vault = config.vaults[0]!;
-    writeEnrichmentRecord(home, vault, { path: "notes/a.md", contentHash: "a".repeat(64), kind: "embedding", producer: { skill: "fixture", version: "1", model: "test" }, createdAt: "2026-11-21T00:00:00.000Z", value: [1, 0] }, () => {});
     const { binding } = readEnrichmentStore(home, vault, config.vaults, []);
     const file = join(home, "enrichment", `${binding}.json`);
+    mkdirSync(join(home, "enrichment"), { mode: 0o700 });
     fs.writeFileSync(file, "", { mode: 0o600 });
     fs.truncateSync(file, MAX_ENRICHMENT_STORE_BYTES + 1);
     let reads = 0; const original = fs.readSync;
