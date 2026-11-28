@@ -123,3 +123,13 @@ test("MCP enforces the complete 48 KiB request and show response bounds", async 
     expect(existsSync(join(f.notes, "oversized.md"))).toBe(false);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
+
+test("#304: a library-level refusal reaches the MCP client as {refused, issues} with its message, not the package opaque text", async () => {
+  const f = fixture();
+  try {
+    mkdirSync(join(f.vault + "-cli", "notes"), { recursive: true });
+    addVault(f.home, { id: "cli", path: f.vault + "-cli", kind: "personal", write: "cli" });
+    const [response] = await session(f.home, [call(1, "vmem_proposal_list", { vault: "cli" })]);
+    expect(payload(response)).toEqual({ refused: true, issues: [{ code: "REFUSED", severity: "error", message: "proposal: vault write policy refuses this channel; choose an authorized vault or channel" }] });
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
