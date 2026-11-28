@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "@staix/agent-mem": ">=0.33.0 <1.0.0",
-    "@staix/cli-output": "0.1.3",
+    "@staix/cli-output": "0.1.4",
     "@staix/mcp-stdio": "0.4.0"
   },
   "devDependencies": {
