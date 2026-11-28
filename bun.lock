@@ -7,6 +7,7 @@
       "dependencies": {
         "@staix/agent-mem": ">=0.33.0 <1.0.0",
         "@staix/cli-output": "0.1.4",
+        "@staix/mcp-stdio": "0.4.0",
       },
       "devDependencies": {
         "@staix/agent-console": "github:STAIxBWLB/agent-console#c978b31",
@@ -21,6 +22,8 @@
     "@staix/agent-mem": ["@staix/agent-mem@0.33.0", "", { "bin": { "amem": "bin/amem.js" } }, "sha512-Z6b9ie0Lu9TvTnmw9JZj8okQm54KnrxHoY7rEg6PwUfTd3LwrWKwNnuIA+LZswktXgGBO11K8GkRzCRMHFdSNQ=="],
 
     "@staix/cli-output": ["@staix/cli-output@0.1.4", "", {}, "sha512-2Ko8ReyjGwYHJMwuBnql5Zbhn6pWQLdw01rJjCT/jn1N0OTU8dTTwhhhF+tHjeOWhm0aJhOXEL8Qm74E0LGR5g=="],
+
+    "@staix/mcp-stdio": ["@staix/mcp-stdio@0.4.0", "", {}, "sha512-/k7UuXTItfCmqCi0p6ZjGc45gOv2FZ4IwHsYzv9dQCmJfpwjssHWJfEnvYlFEdOacPuSbGbWCQFp/qFSh49T6w=="],
 
     "@types/bun": ["@types/bun@1.4.4", "", { "dependencies": { "bun-types": "1.4.4" } }, "sha512-9wkRDXUXK124pEnAutE6n/l18j+i9GC5IAHK8TmX/2nlySETmky0OU6yL5U8pW1AoKh++AN9auDCr647BfurjQ=="],
 
