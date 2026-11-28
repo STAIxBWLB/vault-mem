@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Add opt-in `vmem evidence --cross-store` and the `vmem_evidence` argument `crossStore`. These verify `amem:<id>` entries against the local agent-mem store (`verified_amem`, `mismatch_amem`) and `vault:<id>/<stem>` entries against registered vaults (`verified_sibling_vault`). They stay offline, and looser-policy text reaches an org vault only after its PII screen (`pii_screen`). Output without the flag is unchanged (#329).
+
 - Update cli-output to 0.1.4.
 
 ## [0.15.1] - 2026-11-24

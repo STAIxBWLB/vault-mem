@@ -21,5 +21,5 @@ catch (error) { process.exit(reportError(error, argv)); }
 if (words.length === 1 && words[0] === "mcp") {
   try { await runMcp(); }
   catch (error) { console.error(`vmem mcp: ${error instanceof Error ? error.message : "failed"}`); process.exitCode = 1; }
-} else if (words[0] === "promote-from-amem" || words[0] === "skills") process.exitCode = await mainAsync(argv);
+} else if (words[0] === "promote-from-amem" || words[0] === "skills" || (words[0] === "evidence" && words.includes("--cross-store"))) process.exitCode = await mainAsync(argv);
 else process.exitCode = main(argv);

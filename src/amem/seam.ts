@@ -136,3 +136,33 @@ export async function allProjectCandidates(options: { env?: NodeJS.ProcessEnv; l
   const result = await amem.vaultCandidatesAll(amem.memoryHome(options.env ?? process.env), { policy, ...(options.limit !== undefined ? { limit: options.limit } : {}) });
   return result.projects.map(entry => ({ project: entry.project, candidates: entry.candidates.map(view) }));
 }
+/**
+ * Cross-store evidence (#329): the text of each requested curated entry id that is still live (not forgotten or pruned) in an
+ * active project, after amem's standalone policy screen plus the vault's piiPatterns. Read-only: opens no store that does
+ * not exist and writes nothing. Ids accept the `mem:` or `amem:` prefix; unknown, screened or malformed ids are absent.
+ */
+export async function readAmemEntryTexts(ids: readonly string[], options: { env?: NodeJS.ProcessEnv; piiPatterns?: string[] } = {}): Promise<Map<string, string>> {
+  const out = new Map<string, string>(), wanted = new Set(ids.map(id => id.replace(/^a?mem:/, "")).filter(id => ID.test(id)));
+  if (!wanted.size) return out;
+  const amem = await loadAmem();
+  const { existsSync } = await import("node:fs"), { join } = await import("node:path");
+  const base = amem.memoryHome(options.env ?? process.env);
+  if (!existsSync(base)) return out;
+  const policy = amem.createStandalonePolicy({ ...(options.piiPatterns?.length ? { piiPatterns: [...options.piiPatterns] } : {}) });
+  const state = amem.lifecycleResolver(base), sharded = existsSync(join(base, "shards.json"));
+  const shared: MemoryStore | undefined = !sharded && ["log", "local", "generations"].some(name => existsSync(join(base, name))) ? new amem.MemoryStore({ memoryDir: base, deferPromotions: true }) : undefined;
+  try {
+    const keys = new Set(amem.walkShards(base).map(shard => shard.key));
+    for (const view of shared?.list({ limit: 1_000_000, includeSuperseded: true }) ?? []) keys.add(view.project);
+    for (const key of [...keys].filter(key => state(key) === "active").sort()) {
+      const store: MemoryStore | undefined = shared ?? (sharded && existsSync(join(amem.shardDir(base, key), "generation.json"))
+        ? amem.openShardStore({ memoryDir: base, project: key, deferPromotions: true, lifecycle: "ignore" }) : undefined);
+      try {
+        for (const { view } of store?.vaultEntries(key) ?? []) if (wanted.has(view.id) && !out.has(view.id) && await policy.screen(view)) out.set(view.id, view.text);
+      } catch { /* An unreadable shard leaves its ids unresolved. */ }
+      finally { if (store && store !== shared) store.close(); }
+      if (out.size === wanted.size) break;
+    }
+  } finally { shared?.close(); }
+  return out;
+}

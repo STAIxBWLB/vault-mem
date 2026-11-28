@@ -11,12 +11,12 @@ export function isReadCommand(command: string): boolean { return READ_COMMANDS.h
 export function runReadCommand(command: string, args: string[], home: string, text: TextOptions = PLAIN): { text: string; code: number } {
   const options: Record<string, string | boolean> = {}, positional: string[] = [];
   const allowed = command === "search" ? ["--limit", "--type", "--domain"] : command === "show" ? ["--max-bytes", "--section", "--offset", "--revision"]
-    : command === "links" ? ["--limit"] : command === "history" ? ["--limit", "--cursor"] : command === "changes" ? ["--from", "--to", "--limit", "--cursor"] : [];
+    : command === "evidence" ? ["--cross-store"] : command === "links" ? ["--limit"] : command === "history" ? ["--limit", "--cursor"] : command === "changes" ? ["--from", "--to", "--limit", "--cursor"] : [];
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
     if (!arg.startsWith("-")) { positional.push(arg); continue; }
     if (Object.hasOwn(options, arg) || (arg !== "--json" && !allowed.includes(arg))) throw new UsageError(`${command}: unknown or repeated option ${arg}`);
-    if (arg === "--json") { options[arg] = true; continue; }
+    if (arg === "--json" || arg === "--cross-store") { options[arg] = true; continue; }
     const value = args[++i];
     if (!value || value.startsWith("--")) throw new UsageError(`${arg}: value required`);
     options[arg] = value;
@@ -27,6 +27,7 @@ export function runReadCommand(command: string, args: string[], home: string, te
   if (!vault) throw new Error(`${command}: unknown vault id`);
   // Evidence reads the note and its sources directly: no index cache, lock or write.
   if (command === "evidence") {
+    if (options["--cross-store"]) throw new UsageError("evidence: --cross-store runs through the async CLI entry; run it as vmem evidence <vault> <note> --cross-store");
     const report = evidenceReport(vault, positional[1]!, registry.denyPaths ?? []);
     return { text: options["--json"] ? JSON.stringify(report) : evidenceText(report, text), code: 0 };
   }

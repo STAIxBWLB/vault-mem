@@ -260,6 +260,10 @@ export async function runAsync(argv: string[], env: NodeJS.ProcessEnv = process.
     const { runSkillsCommand } = await import("./skills-mine.ts");
     return runSkillsCommand(args.slice(1), resolveHome(env).home, env, text);
   }
+  if (args[0] === "evidence" && args.includes("--cross-store")) {
+    const { runCrossStoreEvidence } = await import("./evidence-command.ts");
+    return runCrossStoreEvidence(args.slice(1), resolveHome(env).home, env, text);
+  }
   if (args[0] !== "promote-from-amem") return runWith(args, env, text);
   const { runPromoteCommand } = await import("./promote-command.ts");
   return runPromoteCommand(args.slice(1), resolveHome(env).home, env, io, text);
