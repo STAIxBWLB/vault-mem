@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Use `@staix/agent-hosts@0.2.0` for setup, including workspace Antigravity and legacy setup receipts. OpenCode and Gemini register MCP entries as user targets. `QWEN_HOME` expands `~` for MCP setup, an empty `JCODE_HOME` is refused, and JSON setup reports include host refusal codes. Requires Bun 1.4.4.
+
 ## [0.15.1] - 2026-11-24
 
 - Allow Git URL rewrites that preserve the configured vault remote in `vmem doctor` and `vmem sync` (#326).

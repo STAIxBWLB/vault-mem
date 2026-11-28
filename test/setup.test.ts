@@ -1,6 +1,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { runSetup, SETUP_TARGETS, stableRuntime } from "../src/setup.ts";
@@ -87,7 +88,7 @@ test("foreign and default-root links are skipped, real profile directories remai
 });
 
 test("every host format: dry-run writes nothing, apply is idempotent and keeps unrelated entries, undo restores bytes", () => {
-  for (const target of SETUP_TARGETS) {
+  for (const target of SETUP_TARGETS.filter(name => name !== "opencode" && name !== "gemini")) {
     const f = fixture(), file = f.files[target]!;
     mkdirSync(join(file, ".."), { recursive: true }); writeFileSync(file, seed[target]!);
     const dry = f.setup(target, "dry-run");
@@ -98,7 +99,7 @@ test("every host format: dry-run writes nothing, apply is idempotent and keeps u
     const applied = readFileSync(file, "utf8"), doc = parse(target, applied);
     expect(servers(target, doc).vmem, target).toEqual(entry);
     if (target !== "pi") expect(servers(target, doc).other).toEqual({ command: "x" });
-    if (target === "codex") { expect(applied.startsWith(seed.codex!.trimEnd())).toBe(true); expect(doc.profiles.fast.model).toBe("mini"); }
+    if (target === "codex") { expect(applied).toContain("[profiles.fast]\nmodel = \"mini\""); expect(doc.profiles.fast.model).toBe("mini"); }
     if (target === "claude") expect(doc.theme).toBe("dark");
     expect(f.setup(target, "apply")).toMatchObject({ applied: false, actions: [{ change: "unchanged" }] });
     expect(readFileSync(file, "utf8")).toBe(applied);
@@ -151,10 +152,10 @@ test("all covers user hosts, malformed and linked configs are refused without wr
   expect(report.actions.map(a => a.target)).toEqual(SETUP_TARGETS.filter(t => t !== "agy"));
   expect(report.actions.find(a => a.target === "kimi")).toMatchObject({ change: "refused" });
   expect(readFileSync(f.files.kimi!, "utf8")).toBe("{ trailing, }");
-  expect(report.actions.filter(a => a.change === "add")).toHaveLength(5);
+  expect(report.actions.filter(a => a.change === "add")).toHaveLength(7);
   expect(existsSync(f.files.agy!)).toBe(false);
   expect(report.console).toMatchObject({ change: "add" });
-  expect(readdirSync(join(f.state, "setup")).map(name => name.replace(/-[0-9a-f]{16}\.json$/, "")).sort()).toEqual(["claude", "codex", "jcode", "pi", "qwen"]);
+  expect(readdirSync(join(f.state, "setup"))).toHaveLength(7);
   expect(() => f.setup("cursor", "apply")).toThrow("unknown target");
 });
 
@@ -247,11 +248,10 @@ test("blank-line runs outside the vmem tables survive apply and undo byte for by
     f.setup("codex", "apply");
     const applied = readFileSync(file, "utf8");
     expect(applied).toContain(`model = "gpt"\n\n\n`);
-    if (source.includes("[profiles.a]")) expect(applied.startsWith(source)).toBe(true);
-    else expect(applied).toContain(`[other]\nkeep = 1\n\n\n[tail]`);
+    if (source.includes("[profiles.a]")) expect(applied).toContain(`[profiles.a]\nx = 1\n\n\n\n[profiles.b]\ny = 2\n`);
+    else expect(applied).toMatch(/\[other\]\nkeep = 1\n{3,}\[tail\]\nz = 3\n/);
     f.setup("codex", "undo");
-    if (source.includes("[profiles.a]")) expect(readFileSync(file, "utf8")).toBe(source);
-    else expect(Bun.TOML.parse(readFileSync(file, "utf8"))).toEqual(Bun.TOML.parse(source));
+    expect(readFileSync(file, "utf8")).toBe(source);
   }
 });
 test("setup registers the PATH bun when it is the same binary, else the real runtime path", () => {
@@ -273,24 +273,26 @@ test("quoted and spaced TOML headers of the entry are replaced in place and undo
     writeFileSync(file, source);
     expect(f.setup("codex", "dry-run").actions[0]!.change).toBe("replace");
     expect(f.setup("codex", "apply").actions[0]!.change).toBe("replace");
-    expect(readFileSync(file, "utf8")).toBe(`model = "gpt"\n\n[mcp_servers.vmem]\ncommand = "/opt/bun/bin/bun"\nargs = ["--smol", "/opt/vmem/bin/vmem.js", "mcp"]\n\n[other]\nkeep = 1\n`);
+    const applied = readFileSync(file, "utf8");
+    expect(applied).toStartWith('model = "gpt"\n\n');
+    expect(applied).toEndWith("[other]\nkeep = 1\n");
+    expect(parse("codex", applied).mcp_servers.vmem).toEqual(entry);
     expect(f.setup("codex", "undo").actions[0]!.change).toBe("restore");
     expect(readFileSync(file, "utf8")).toBe(source);
   }
 });
 
-test("a planned TOML file that does not parse is refused by the dry run and by apply alike (#116)", () => {
+test("an inline vmem value in a standard TOML parent can be replaced and undone", () => {
   const f = fixture(), file = f.files.codex!;
-  const source = `[mcp_servers]\nvmem = { command = "/old", args = [] }\n`;
+  const source = `[mcp_servers]\nvmem = { command = "/old", args = [] }\n[profiles.x]\nmcp_servers = { a = 1 }\n`;
   mkdirSync(join(file, ".."), { recursive: true }); writeFileSync(file, source);
-  for (const mode of ["dry-run", "apply"] as const) {
-    const action = f.setup("codex", mode).actions[0]!;
-    expect(action.change).toBe("refused");
-    expect(action.reason).toContain("TOML");
-    expect(action.reason).toContain("rewrite the vmem entry by hand as a [mcp_servers.vmem] table");
-  }
+  expect(f.setup("codex", "dry-run").actions[0]!.change).toBe("replace");
   expect(readFileSync(file, "utf8")).toBe(source);
-  expect(existsSync(join(f.state, "setup"))).toBe(false);
+  expect(f.setup("codex", "apply").actions[0]!.change).toBe("replace");
+  const applied = readFileSync(file, "utf8");
+  expect(parse("codex", applied)).toEqual({ mcp_servers: { vmem: entry }, profiles: { x: { mcp_servers: { a: 1 } } } });
+  expect(f.setup("codex", "undo").actions[0]!.change).toBe("restore");
+  expect(readFileSync(file, "utf8")).toBe(source);
 });
 
 test("escaped TOML keys of the entry's subtables are owned, so apply leaves no stale table and undo restores (#116)", () => {
@@ -310,7 +312,7 @@ test("a table whose quoted key contains ] survives apply byte for byte and undo 
   const source = `[mcp_servers.vmem]\ncommand = "/old"\nargs = []\n\n${after}`;
   writeFileSync(file, source);
   expect(f.setup("codex", "apply").actions[0]!.change).toBe("replace");
-  expect(readFileSync(file, "utf8")).toBe(`[mcp_servers.vmem]\ncommand = "/opt/bun/bin/bun"\nargs = ["--smol", "/opt/vmem/bin/vmem.js", "mcp"]\n\n${after}`);
+  expect(readFileSync(file, "utf8")).toEndWith(after);
   expect(Bun.TOML.parse(readFileSync(file, "utf8")) as any).toMatchObject({ mcp_servers: { "x]y": { command: "keep" } }, a: { keep: 1 } });
   expect(f.setup("codex", "undo").actions[0]!.change).toBe("restore");
   expect(readFileSync(file, "utf8")).toBe(source);
@@ -323,36 +325,53 @@ test("a root inline mcp_servers table is refused with the inline-table fix, in d
   for (const mode of ["dry-run", "apply"] as const) {
     const action = f.setup("codex", mode).actions[0]!;
     expect(action.change).toBe("refused");
-    expect(action.reason).toMatch(/would not parse \(.+\); convert the inline mcp_servers value to \[mcp_servers\.<name>\] tables, then rerun setup$/);
+    expect(action.reason).toContain("convert the parent to standard TOML tables");
   }
   expect(readFileSync(file, "utf8")).toBe(source);
   expect(existsSync(join(f.state, "setup"))).toBe(false);
 });
 
-test("an undo whose restored file would not parse names the undo rerun (#133)", () => {
+test("undo refuses a malformed shared package receipt without modifying the host", () => {
   const f = fixture(), file = f.files.codex!;
   const source = `[mcp_servers.vmem]\ncommand = "/old"\nargs = []\n`;
   mkdirSync(join(file, ".."), { recursive: true }); writeFileSync(file, source);
   expect(f.setup("codex", "apply").actions[0]!.change).toBe("replace");
   const dir = join(f.state, "setup"), receipt = join(dir, readdirSync(dir)[0]!);
   const value = JSON.parse(readFileSync(receipt, "utf8"));
-  value.priorToml = ["[mcp_servers.vmem]", "command = "];
+  value.before.bytes = 123;
   writeFileSync(receipt, JSON.stringify(value));
   const installed = readFileSync(file, "utf8");
   const action = f.setup("codex", "undo").actions[0]!;
   expect(action.change).toBe("refused");
-  expect(action.reason).toMatch(/would not parse \(.+\); rewrite the vmem entry by hand as a \[mcp_servers\.vmem\] table, then rerun `vmem setup codex --undo`$/);
+  expect(action.code).toBe("invalid-receipt");
   expect(readFileSync(file, "utf8")).toBe(installed);
   expect(existsSync(receipt)).toBe(true);
 });
 
-test("inline-table advice applies only to a root mcp_servers value, not one under another table (#133)", () => {
-  const f = fixture(), file = f.files.codex!;
-  mkdirSync(join(file, ".."), { recursive: true });
-  writeFileSync(file, `[mcp_servers]\nvmem = { command = "/old", args = [] }\n\n[profiles.x]\nmcp_servers = { a = 1 }\n`);
-  const reason = f.setup("codex", "dry-run").actions[0]!.reason!;
-  expect(reason).toContain("rewrite the vmem entry by hand");
-  expect(reason).not.toContain("convert the inline");
+test("OpenCode and Gemini register MCP entries without installing skills", () => {
+  const f = fixture();
+  const cases = [
+    { target: "opencode", file: join(f.home, ".config", "opencode", "opencode.json"), key: "mcp", installed: { type: "local", command: [entry.command, ...entry.args], enabled: true } },
+    { target: "gemini", file: join(f.home, ".gemini", "settings.json"), key: "mcpServers", installed: entry },
+  ] as const;
+  for (const { target, file, key, installed } of cases) {
+    const report = f.setup(target, "apply");
+    expect(report.actions).toEqual([{ target, file, change: "add" }]);
+    expect(report.skills).toEqual([{ target, reason: expect.stringContaining("vmem skills export") }]);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ [key]: { vmem: installed } });
+    expect(f.setup(target, "undo").actions[0]!.change).toBe("remove");
+    expect(existsSync(file)).toBe(false);
+  }
+});
+
+test("relative MCP override refuses its own host and keeps the other setup targets available", () => {
+  const f = fixture();
+  const report = runSetup("all", "dry-run", { home: f.state, env: { ...f.env, CODEX_HOME: "relative" }, entry });
+  expect(report.actions.find(action => action.target === "codex")).toMatchObject({
+    change: "refused", code: "relative-override", reason: expect.stringContaining("CODEX_HOME"),
+  });
+  expect(report.actions.find(action => action.target === "claude")?.change).toBe("add");
+  expect(existsSync(f.state)).toBe(false);
 });
 
 test("skill conflicts are reported without blocking a successful MCP install", () => {
@@ -429,3 +448,89 @@ test("modified skill reports the actual host repair command", () => {
   expect(undoAction?.reason).not.toContain("--apply");
   expect(readFileSync(file, "utf8")).toBe("local edit");
 });
+
+const packageFixtures = new URL("../fixtures/", import.meta.resolve("@staix/agent-hosts"));
+type CopyImage = { text: string; mode: number };
+type CopyCase = {
+  id: string; host: string; file: string; env: Record<string, string>;
+  entry: typeof entry; plan: { change: string };
+  before: Record<string, CopyImage | null>; afterApply: Record<string, CopyImage | null>;
+};
+const copy = JSON.parse(readFileSync(new URL("copies/vault-mem.json", packageFixtures), "utf8")) as { cases: CopyCase[] };
+function hostFixture<T>(relativePath: string, root: string): T {
+  return JSON.parse(readFileSync(new URL(relativePath, packageFixtures), "utf8").replaceAll("$FIXTURE", root)) as T;
+}
+
+for (const { id } of copy.cases) {
+  test(`replays agent-hosts vault-mem copy fixture ${id}`, () => {
+    const f = fixture();
+    const sample = hostFixture<typeof copy>("copies/vault-mem.json", f.root).cases.find(item => item.id === id)!;
+    const cwd = join(f.root, "workspace");
+    mkdirSync(cwd);
+    for (const [file, image] of Object.entries(sample.before)) {
+      if (!image) continue;
+      mkdirSync(join(file, ".."), { recursive: true });
+      writeFileSync(file, image.text, { mode: image.mode });
+    }
+    const setup = (mode: "dry-run" | "apply" | "undo") =>
+      runSetup(sample.host, mode, { home: f.state, env: sample.env, cwd, entry: sample.entry }).actions[0]!;
+    if (id === "jcode-empty-home") {
+      for (const mode of ["dry-run", "apply", "undo"] as const) {
+        expect(setup(mode)).toMatchObject({ change: "refused", code: "empty-override", reason: expect.stringContaining("JCODE_HOME") });
+      }
+      expect(existsSync(join(f.state, "setup"))).toBe(false);
+      expect(existsSync(sample.file)).toBe(false);
+      return;
+    }
+    const change = id === "qwen-tilde-home" ? "add" : sample.plan.change;
+    expect(setup("dry-run")).toMatchObject({ file: sample.file, change });
+    expect(existsSync(join(f.state, "setup"))).toBe(false);
+    expect(setup("apply")).toMatchObject({ file: sample.file, change });
+    if (id === "qwen-tilde-home") {
+      expect(JSON.parse(readFileSync(sample.file, "utf8")).mcpServers.vmem).toEqual(sample.entry);
+    } else {
+      for (const [file, image] of Object.entries(sample.afterApply)) {
+        if (!image) { expect(existsSync(file)).toBe(false); continue; }
+        expect(parse(sample.host, readFileSync(file, "utf8"))).toEqual(parse(sample.host, image.text));
+        expect(statSync(file).mode & 0o777).toBe(image.mode);
+      }
+    }
+    expect(setup("undo").change).toBe(change === "replace" ? "restore" : "remove");
+    for (const [file, image] of Object.entries(sample.before)) {
+      if (!image) { expect(existsSync(file)).toBe(false); continue; }
+      expect(readFileSync(file, "utf8")).toBe(image.text);
+      expect(statSync(file).mode & 0o777).toBe(image.mode);
+    }
+  });
+}
+
+for (const variant of ["v1", "agy-v1"]) {
+  for (const migrate of [false, true]) {
+    test(`replays vault-mem legacy ${variant} with ${migrate ? "apply then undo" : "direct undo"}`, () => {
+      const f = fixture();
+      const sample = hostFixture<{
+        host: string; file: string; workspaceRoot?: string; receiptDir: string; mode: number;
+        before: string; after: string; receipt: { installed: typeof entry };
+      }>(`receipts/vault-mem/${variant}.json`, f.root);
+      mkdirSync(join(sample.file, ".."), { recursive: true });
+      writeFileSync(sample.file, sample.after, { mode: sample.mode });
+      mkdirSync(sample.receiptDir, { recursive: true });
+      const hash = createHash("sha256").update(sample.file).digest("hex").slice(0, 16);
+      const legacy = join(sample.receiptDir, `${sample.host}-${hash}.json`);
+      writeFileSync(legacy, JSON.stringify(sample.receipt), { mode: 0o600 });
+      const options = {
+        home: join(sample.receiptDir, ".."), env: { HOME: f.root, AGENTHUB_HOME: join(f.root, "hub") },
+        cwd: sample.workspaceRoot ?? f.work, entry: sample.receipt.installed,
+      };
+      if (migrate) {
+        expect(runSetup(sample.host, "apply", options).actions[0]!.change).toBe("unchanged");
+        expect(existsSync(legacy)).toBe(false);
+        expect(readdirSync(sample.receiptDir)).toEqual([expect.stringMatching(/^entry-/)]);
+        expect(runSetup(sample.host, "apply", { ...options, entry }).actions[0]!.change).toBe("replace");
+      }
+      expect(runSetup(sample.host, "undo", options).actions[0]!.change).toBe("restore");
+      expect(JSON.parse(readFileSync(sample.file, "utf8"))).toEqual(JSON.parse(sample.before));
+      expect(readdirSync(sample.receiptDir)).toEqual([]);
+    });
+  }
+}

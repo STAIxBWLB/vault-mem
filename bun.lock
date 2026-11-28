@@ -5,6 +5,7 @@
     "": {
       "name": "@staix/vault-mem",
       "dependencies": {
+        "@staix/agent-hosts": "0.2.0",
         "@staix/agent-mem": ">=0.33.0 <1.0.0",
         "@staix/cli-output": "0.1.3",
       },
@@ -17,6 +18,8 @@
   },
   "packages": {
     "@staix/agent-console": ["@staix/agent-console@github:STAIxBWLB/agent-console#c978b31", { "bin": { "acon": "bin/acon.js" } }, "STAIxBWLB-agent-console-c978b31", "sha512-yS7wNwKx9w8VAa6esSa8gACc8IFwUfl6DEcYoqy1mP8pXyIgjD84BPybLmD3Ak5yme3ExO7eh2TbM518hjhYWA=="],
+
+    "@staix/agent-hosts": ["@staix/agent-hosts@0.2.0", "", {}, "sha512-QAz/J2gj+kJBhAT7L0OwVLayQm3q+v0/cptCMbDIDPJ4vnyC2jotJutErPghQYOtuYriIB/0SXMl8eoflFxxJA=="],
 
     "@staix/agent-mem": ["@staix/agent-mem@0.33.0", "", { "bin": { "amem": "bin/amem.js" } }, "sha512-Z6b9ie0Lu9TvTnmw9JZj8okQm54KnrxHoY7rEg6PwUfTd3LwrWKwNnuIA+LZswktXgGBO11K8GkRzCRMHFdSNQ=="],
 
