@@ -30,9 +30,10 @@ export const SNAPSHOT_TRANSPORT_BYTES = 48 * 1024;
 /**
  * The MCP transport measures a handler's result after stringifying it into the JSON-RPC frame, so every payload byte
  * is counted twice through its escaping. This reserves the frame around it: `{"jsonrpc":"2.0","id":…,"result":
- * {"content":[{"type":"text","text":…}]}}` with a request id of at most 200 characters, plus the newline.
+ * {"content":[{"type":"text","text":…}]}}`, the stateless `resultType`/`_meta` fields and a request id of at most 200
+ * UTF-16 units (up to 1,200 bytes as JSON escapes), plus the newline.
  */
-const FRAME_RESERVE = 512;
+const FRAME_RESERVE = 2048;
 /** A cursor carries one note path (at most 1024 bytes), up to two commit ids and its JSON keys, base64url-expanded. */
 export const SNAPSHOT_CURSOR_CHARS = 4 * (1024 + 64 + 64 + 160);
 const LOG_BUFFER_BYTES = 1024 * 1024;
