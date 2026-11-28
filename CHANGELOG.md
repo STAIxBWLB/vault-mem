@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Update cli-output to 0.1.4.
+
 ## [0.15.1] - 2026-11-24
 
 - Allow Git URL rewrites that preserve the configured vault remote in `vmem doctor` and `vmem sync` (#326).
