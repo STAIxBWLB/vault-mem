@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { AnalysisSnapshot } from "./analysis-types.ts";
 import { authoredLinkOffsets, noteKey } from "./links.ts";
+import { STATELESS_RESULT } from "./assertions.ts";
 import { buildGraph, codePointCompare, graphBody, graphPath, legacyTarget, linkRelation, LEGACY_LINK, type GraphEdge, type GraphPathOptions } from "./vault-graph.ts";
 
 /** Occurrences kept per hop, and the bound on the complete encoded result (envelope and escaping included). */
@@ -132,7 +133,7 @@ function locate(notes: Map<string, { source: string; sha256: string }>, kept: Ca
  */
 const ENVELOPE_ID_BYTES = 128;
 export function encodedBytes(result: GraphExplanation): number {
-  return bytes(JSON.stringify({ jsonrpc: "2.0", id: "x".repeat(ENVELOPE_ID_BYTES), result: { content: [{ type: "text", text: JSON.stringify(result) }] } })) + 1;
+  return bytes(JSON.stringify({ jsonrpc: "2.0", id: "x".repeat(ENVELOPE_ID_BYTES), result: { ...STATELESS_RESULT, content: [{ type: "text", text: JSON.stringify(result) }] } })) + 1;
 }
 
 /**

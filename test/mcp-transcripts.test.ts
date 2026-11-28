@@ -49,3 +49,24 @@ test.each(["vault-mem.jsonl", "vault-mem-protocol.jsonl", "vault-mem-handler.jso
   expect(failed(results)).toEqual([]);
 });
 
+// The 48 KiB reply models count the fields the package adds to a stateless (2026-07-28) result (OCR P1 on #333).
+test("reply-size models cover the stateless result envelope", async () => {
+  const { PassThrough } = await import("node:stream");
+  const { serve } = await import("@staix/mcp-stdio");
+  const { assertFrameBytes } = await import("../src/assertions.ts");
+  const { proposalReplyBytes } = await import("../src/proposal-provider.ts");
+  const value = { ok: true, text: "y".repeat(40_000) };
+  const input = new PassThrough(), output = new PassThrough();
+  let wire = "";
+  output.on("data", chunk => { wire += chunk; });
+  const tool = { name: "vmem_assert", description: "fixture", inputSchema: { type: "object", properties: {}, additionalProperties: false }, annotations: {} } as McpTool;
+  const running = serve({ ...mcpServeOptions({ tools: [tool], handlers: { vmem_assert: () => value }, version: "0.16.0" }), input, output });
+  const meta = { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} };
+  input.end(JSON.stringify({ jsonrpc: "2.0", id: "x".repeat(128), method: "tools/call", params: { name: "vmem_assert", arguments: {}, _meta: meta } }) + "\n");
+  await running;
+  const frame = wire.split("\n").find(line => line.includes("resultType"))!;
+  expect(frame).toBeDefined();
+  const emitted = Buffer.byteLength(frame) + 1;
+  expect(assertFrameBytes(value, "result")).toBeGreaterThanOrEqual(emitted);
+  expect(proposalReplyBytes(value)).toBeGreaterThanOrEqual(emitted);
+});

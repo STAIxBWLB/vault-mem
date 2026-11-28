@@ -35,10 +35,12 @@ export const MAX_PURGE_REASON = 200;
 /** Bound of a complete `vmem_assert` request or reply, measured as the encoded JSON-RPC frame. */
 export const ASSERT_FRAME_BYTES = 48 * 1024;
 const ENVELOPE_ID_BYTES = 128;
+/** Fields @staix/mcp-stdio adds to a stateless (2026-07-28) result after the handler returns, with room for a 64-byte server version. */
+export const STATELESS_RESULT = { resultType: "complete", _meta: { "io.modelcontextprotocol/serverInfo": { name: "vmem", version: "x".repeat(64) } } } as const;
 /** Bytes of `value` as a complete JSON-RPC frame (128-byte id, MCP text content, newline), as `src/graph-evidence.ts#encodedBytes`. */
 export function assertFrameBytes(value: unknown, kind: "request" | "result" = "request"): number {
   const frame = kind === "request" ? { jsonrpc: "2.0", id: "x".repeat(ENVELOPE_ID_BYTES), method: "tools/call", params: { name: "vmem_assert", arguments: value } }
-    : { jsonrpc: "2.0", id: "x".repeat(ENVELOPE_ID_BYTES), result: { content: [{ type: "text", text: JSON.stringify(value) }] } };
+    : { jsonrpc: "2.0", id: "x".repeat(ENVELOPE_ID_BYTES), result: { ...STATELESS_RESULT, content: [{ type: "text", text: JSON.stringify(value) }] } };
   return Buffer.byteLength(JSON.stringify(frame)) + 1;
 }
 const ZERO = "0".repeat(64);
