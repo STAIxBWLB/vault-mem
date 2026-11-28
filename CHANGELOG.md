@@ -6,6 +6,7 @@
   - `vault-mem-unknown-tool`: an unknown tool is refused with the package text "Invalid tool name or arguments" instead of "unknown tool: <name>".
   - `vault-mem-handler-throw`: a thrown handler failure returns the opaque text "Operation unavailable or refused; no partial result is shown." at the core. vmem tool handlers already turn every thrown error into a structured `{refused, issues}` result with its message, so vmem tool results and skill receipts are unchanged; oversized results keep the LIMIT refusal.
   - The package also negotiates `2025-11-25` (schema failures become `isError` tool results) and the stateless `2026-07-28` revision.
+  - Bun 1.4.4 is now the minimum runtime, matching `@staix/mcp-stdio` 0.4.0's engine floor.
 - Update cli-output to 0.1.4.
 
 ## [0.15.1] - 2026-11-24
