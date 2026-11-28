@@ -11,10 +11,9 @@ import { validArguments } from "../mcp.ts";
 import { listPromotionCandidates } from "../promote.ts";
 import { changeSettings, settingsSnapshot, loadRegistry } from "../registry.ts";
 import { createSnapshotRevision, createPromoteSnapshot, nextSnapshotCursor } from "./snapshot-cache.ts";
-import { assembleGraphSnapshot, resolveGraphPage, assembleSemanticPages, resolveSemanticPage } from "./graph-snapshot.ts";
+import { CONSOLE_ACTIONS, loadGraphAssembly, resolveGraphPage, assembleSemanticPages, resolveSemanticPage } from "./graph-snapshot.ts";
 import type { GraphSnapshotAssembly } from "./graph-snapshot.ts";
 import type { SemanticGraphPage } from "./panel-types.ts";
-import { graphEnrichmentInputs } from "../enrichment-query.ts";
 import { enrichmentStoreStamp } from "../enrichment-store.ts";
 import { assertionCoverageWarnings } from "./panel-types.ts";
 import type { AssertionsReadResult } from "../assertion-read.ts";
@@ -152,7 +151,7 @@ export const plugin: ConsolePlugin = {
       { id: "history", title: "History", order: 10 },
       { id: "graph", title: "Graph", order: 11, maxAgeMs: REUSE_MS },
     ],
-    capabilities: { actions: ["delete", "move", "promote", "promote-from-amem", "settings", "proposal-apply", "proposal-reject", "link"], confirm: true, inbox: true, inboxMaxAgeMs: REUSE_MS, search: true },
+    capabilities: { actions: [...CONSOLE_ACTIONS], confirm: true, inbox: true, inboxMaxAgeMs: REUSE_MS, search: true },
   },
   async open(ctx): Promise<ConsoleProvider> {
     const home = resolveHome().home;
@@ -217,9 +216,7 @@ export const plugin: ConsolePlugin = {
       return `${revision.current()}:${vault.enrichment?.enabled ? enrichmentStoreStamp(home, vault, config.vaults, config.denyPaths ?? []) : "disabled"}`;
     };
     const graph = createGraphSnapshotCache(graphStamp, async id => {
-      const spec = mcp.vaults.find(v => v.id === id)!;
-      const snapshot = analysisInput(home, id, { expectedVault: spec }).snapshot;
-      return assembleGraphSnapshot(snapshot, id, graphEnrichmentInputs(home, id, snapshot));
+      return loadGraphAssembly(home, id, mcp.vaults.find(v => v.id === id)!);
     });
     const inbox = createInboxSnapshot(home, mcp.vaults, ctx.log, undefined, revision.current);
     // One cursor for the whole Promote failure: a fresh one per failed scan would rebuild the panel every poll.

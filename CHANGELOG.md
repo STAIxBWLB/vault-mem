@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - Update cli-output to 0.1.4.
+- Add `vmem graph snapshot [<vault>] [--page TOKEN] [--semantic-k 1..20 --min-score 0..1] [--json]`. It returns the console Graph panel's `GraphSnapshotPage`/`SemanticGraphPage` pages with `capabilities.actions` on the CLI, so desktop callers can page the graph without the console plugin (#331).
 
 ## [0.15.1] - 2026-11-24
 

@@ -3,12 +3,22 @@ import type { AnalysisSnapshot } from "../analysis-types.ts";
 import { scalarText } from "../analysis-yaml.ts";
 import { buildGraph, collectUnresolvedGraph, collectSupersedesEdges, codePointCompare, graphFrontmatter, pythonTitle } from "../vault-graph.ts";
 import type { GraphEdge } from "../vault-graph.ts";
+import { analysisInput } from "../analysis-input.ts";
+import type { VaultSpec } from "../config.ts";
+import { graphEnrichmentInputs } from "../enrichment-query.ts";
 import type { GraphSnapshotPage, GraphNodeColumns, GraphEdgeColumns, SemanticGraphPage } from "./panel-types.ts";
 
 type NodeRow = { id: string; label: string; type: string | null; domain: string | null; source_file: string | null; community: number | null; degree: number; updated: string | null; date: string | null; placeholder: boolean; description: string | null; confidence: string | null; topics: string | null };
 export type GraphEdgeRow = { source: number; target: number; relation: string; field: string | null; rel: string | null; confidence_tag: string; confidence: number };
 export interface GraphEnrichmentInputs { model: string | null; embedded: number; total: number; digest: string; vectors: { path: string; values: number[] }[] }
 export interface GraphSnapshotAssembly { vault: string; revision: string; pages: GraphSnapshotPage[]; enrichment?: GraphEnrichmentInputs }
+/** The console actions advertised as `capabilities.actions`, shared by the console manifest and `vmem graph snapshot --json`. */
+export const CONSOLE_ACTIONS = ["delete", "move", "promote", "promote-from-amem", "settings", "proposal-apply", "proposal-reject", "link"] as const;
+/** One vault's snapshot assembly as the console provider and the CLI build it: analysis input plus current enrichment. */
+export function loadGraphAssembly(home: string, vault: string, expectedVault?: VaultSpec): GraphSnapshotAssembly {
+  const snapshot = analysisInput(home, vault, expectedVault ? { expectedVault } : {}).snapshot;
+  return assembleGraphSnapshot(snapshot, vault, graphEnrichmentInputs(home, vault, snapshot));
+}
 const MAX_BYTES = 1_048_576 - 32;
 const MAX_NODES = 10_000, MAX_EDGES = 100_000;
 // ponytail: exact all-pairs search is bounded here; larger vaults need ANN or precomputed neighbors.
