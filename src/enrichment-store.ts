@@ -1,5 +1,5 @@
 /** Bounded, vault-bound local enrichment storage. No model is called here. */
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
@@ -11,6 +11,9 @@ import { capturePublicationPath, cleanupOwnedFile, publishFile } from "./write-f
 import type { VaultSpec } from "./config.ts";
 
 export const MAX_ENRICHMENT_STORE_BYTES = 128 * 1024 * 1024;
+const DELTA_BYTES = 16 * 1024 * 1024;
+const DELTA_FRAMES = 4096;
+const FRAME_HEADER = 36; // uint32 length followed by the SHA-256 of the payload
 export const MAX_ENRICHMENT_RECORDS = 50000;
 export const MAX_EMBEDDING_DIMENSION = 4096;
 export type EnrichmentKind = "embedding" | "summary" | "community-label" | "inferred-link" | "fact";
@@ -49,7 +52,7 @@ function decodeVector(value: unknown, dimension: number): number[] {
   if (!validVector(vector, dimension)) fail("sidecar vector is invalid; inspect the local enrichment store");
   return vector;
 }
-function parseStore(value: unknown, binding: string): EnrichmentStore {
+function parseStore(value: unknown, binding: string, onRecord?: (record: EnrichmentRecord, bytes: number) => void): EnrichmentStore {
   if (!object(value) || Object.keys(value).some(k => !["schemaVersion", "binding", "model", "dimension", "records"].includes(k)) || value.schemaVersion !== 1 || value.binding !== binding || !Array.isArray(value.records) || value.records.length > MAX_ENRICHMENT_RECORDS) fail("sidecar metadata is invalid or bound to another vault; inspect the local enrichment store");
   if ((value.model === undefined) !== (value.dimension === undefined) || (value.model !== undefined && (!text(value.model, 256) || !Number.isSafeInteger(value.dimension) || (value.dimension as number) < 1 || (value.dimension as number) > MAX_EMBEDDING_DIMENSION))) fail("sidecar model metadata is invalid; inspect the local enrichment store");
   const seen = new Set<string>();
@@ -60,8 +63,13 @@ function parseStore(value: unknown, binding: string): EnrichmentStore {
     seen.add(key);
     if (item.kind === "embedding") {
       if (item.producer.model !== value.model || typeof value.dimension !== "number") fail("sidecar vector has a different model or dimension; inspect the local enrichment store");
-      item.value = decodeVector(item.value, value.dimension);
-    }
+      const decoded = decodeVector(item.value, value.dimension);
+      if (onRecord) {
+        const encoded = Array.isArray(item.value) ? { ...item, value: encodeVector(decoded, value.dimension) } : item;
+        onRecord(item as unknown as EnrichmentRecord, Buffer.byteLength(JSON.stringify(encoded)));
+      }
+      item.value = decoded;
+    } else if (onRecord) onRecord(item as unknown as EnrichmentRecord, Buffer.byteLength(JSON.stringify(item)));
   }
   return value as unknown as EnrichmentStore;
 }
@@ -77,8 +85,9 @@ function location(home: string, vault: VaultSpec, roots: VaultSpec[], denyPaths:
   try { stat = lstatSync(vault.path); } catch { return fail("vault root is unavailable; inspect the registry and restore the vault"); }
   if (!stat.isDirectory() || stat.isSymbolicLink() || realpathSync(vault.path) !== vault.path || isDenied(vault.path, denyPaths)) fail("vault root is linked, changed or denied; inspect the registry and policy");
   const binding = hash(JSON.stringify([vault.id, vault.path, stat.dev, stat.ino]));
-  const dir = join(root, "enrichment"), file = join(dir, `${binding}.json`);
-  if (isDenied(dir, denyPaths) || isDenied(file, denyPaths)) fail("sidecar is denied; inspect configured deny paths");
+  const dir = join(root, "enrichment"), stem = join(dir, binding);
+  const legacy = `${stem}.json`, base = `${stem}.base`, delta = `${stem}.delta`;
+  if ([dir, legacy, base, delta].some(file => isDenied(file, denyPaths))) fail("sidecar is denied; inspect configured deny paths");
   if (create) {
     try { mkdirSync(dir, { mode: 0o700 }); syncDirectory(root); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
@@ -87,41 +96,183 @@ function location(home: string, vault: VaultSpec, roots: VaultSpec[], denyPaths:
     const d = lstatSync(dir);
     if (!d.isDirectory() || d.isSymbolicLink() || (d.mode & 0o077) !== 0 || (typeof process.getuid === "function" && d.uid !== process.getuid())) fail("sidecar directory is linked or not private; inspect VMEM_HOME/enrichment");
   } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT" || create) throw error; }
-  return { root, dir, file, binding };
+  return { root, dir, legacy, base, delta, binding };
 }
-function readFile(loc: ReturnType<typeof location>): EnrichmentStore {
-  const empty: EnrichmentStore = { schemaVersion: 1, binding: loc.binding, records: [] };
-  let fd: number;
-  try { fd = openSync(loc.file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return empty; throw new Error("enrichment: sidecar cannot be read; inspect VMEM_HOME/enrichment", { cause: error }); }
+type Location = ReturnType<typeof location>;
+const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
+const identity = (stat: ReturnType<typeof fstatSync>): string => `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+function stamp(file: string): string {
   try {
-    const captured = capturePublicationPath(loc.root, loc.file);
-    const before = fstatSync(fd);
-    if (!before.isFile() || before.nlink !== 1 || (before.mode & 0o077) !== 0 || (typeof process.getuid === "function" && before.uid !== process.getuid()) || before.size > MAX_ENRICHMENT_STORE_BYTES) fail("sidecar is linked, not private or exceeds its byte limit; inspect the local enrichment store");
-    const bytes = Buffer.alloc(before.size + 1); let count = 0;
-    while (count < bytes.length) { const n = readSync(fd, bytes, count, bytes.length - count, null); if (!n) break; count += n; }
-    const after = fstatSync(fd), named = lstatSync(loc.file);
-    if (count !== before.size || after.size !== before.size || before.ino !== after.ino || before.dev !== after.dev || after.ino !== named.ino || after.dev !== named.dev || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs || JSON.stringify(captured.parents) !== JSON.stringify(capturePublicationPath(loc.root, loc.file).parents)) fail("sidecar changed during read; stop concurrent edits and retry");
-    const raw = bytes.subarray(0, count), content = raw.toString("utf8");
-    if (!Buffer.from(content).equals(raw)) fail("sidecar is not UTF-8; inspect the local enrichment store");
-    let parsed: unknown; try { parsed = JSON.parse(content); } catch { return fail("sidecar is not valid JSON; inspect the local enrichment store"); }
-    return parseStore(parsed, loc.binding);
-  } finally { closeSync(fd); }
-}
-export function readEnrichmentStore(home: string, vault: VaultSpec, roots: VaultSpec[], denyPaths: string[]): EnrichmentStore {
-  return readFile(location(home, vault, roots, denyPaths, false));
-}
-/** Metadata-only identity for invalidating in-process views after an atomic sidecar replacement. */
-export function enrichmentStoreStamp(home: string, vault: VaultSpec, roots: VaultSpec[], denyPaths: string[]): string {
-  const loc = location(home, vault, roots, denyPaths, false);
-  try {
-    const stat = lstatSync(loc.file, { bigint: true });
+    const stat = lstatSync(file, { bigint: true });
     return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "missing";
+    if (missing(error)) return "missing";
     throw new Error("enrichment: sidecar identity cannot be read; inspect the local enrichment store", { cause: error });
   }
 }
+function checkSegment(fd: number, file: string, maximum: number) {
+  const stat = fstatSync(fd), named = lstatSync(file);
+  if (!stat.isFile() || !named.isFile() || stat.dev !== named.dev || stat.ino !== named.ino || stat.nlink !== 1 ||
+      (stat.mode & 0o077) !== 0 || (typeof process.getuid === "function" && stat.uid !== process.getuid()) || stat.size > maximum) {
+    fail("sidecar is linked, not private, changed or exceeds its byte limit; inspect the local enrichment store");
+  }
+  return stat;
+}
+function readSegment(loc: Location, file: string, maximum: number): Buffer | undefined {
+  let fd: number;
+  try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
+  catch (error) { if (missing(error)) return undefined; throw new Error("enrichment: sidecar cannot be read; inspect VMEM_HOME/enrichment", { cause: error }); }
+  try {
+    const captured = capturePublicationPath(loc.root, file);
+    const before = checkSegment(fd, file, maximum);
+    const bytes = Buffer.alloc(before.size + 1);
+    let count = 0;
+    while (count < bytes.length) {
+      const n = readSync(fd, bytes, count, bytes.length - count, null);
+      if (!n) break;
+      count += n;
+    }
+    const after = checkSegment(fd, file, maximum);
+    if (count !== before.size || identity(before) !== identity(after) || JSON.stringify(captured.parents) !== JSON.stringify(capturePublicationPath(loc.root, file).parents)) fail("sidecar changed during read; stop concurrent edits and retry");
+    return bytes.subarray(0, count);
+  } finally { closeSync(fd); }
+}
+function parseJson(raw: Buffer): unknown {
+  const content = raw.toString("utf8");
+  if (!Buffer.from(content).equals(raw)) fail("sidecar is not UTF-8; inspect the local enrichment store");
+  try { return JSON.parse(content); } catch { return fail("sidecar is not valid JSON; inspect the local enrichment store"); }
+}
+
+const recordKey = (record: Pick<EnrichmentRecord, "path" | "kind" | "contentHash">) => JSON.stringify([record.path, record.kind, record.contentHash]);
+interface DeltaFrame {
+  binding: string;
+  sequence: number;
+  tombstones: string[]; // content hashes at record.path and record.kind
+  dimension?: number;
+  record: EnrichmentRecord;
+}
+function applyFrame(store: EnrichmentStore, records: Map<string, EnrichmentRecord>, sizes: Map<string, number>, frame: DeltaFrame): void {
+  for (const contentHash of frame.tombstones) {
+    const key = recordKey({ ...frame.record, contentHash });
+    records.delete(key);
+    sizes.delete(key);
+  }
+  const key = recordKey(frame.record);
+  records.delete(key);
+  records.set(key, frame.record);
+  if (frame.dimension !== undefined) {
+    store.model = frame.record.producer.model;
+    store.dimension = frame.dimension;
+  }
+}
+function liveBytes(store: EnrichmentStore, sizes: Map<string, number>, checkpoint?: number): number {
+  let bytes = Buffer.byteLength(JSON.stringify({ ...store, records: [], checkpoint })) + Math.max(0, sizes.size - 1);
+  for (const size of sizes.values()) bytes += size;
+  return bytes;
+}
+function readFile(loc: Location) {
+  const baseStamp = stamp(loc.base), legacyStamp = baseStamp === "missing" ? stamp(loc.legacy) : "missing", deltaStamp = stamp(loc.delta);
+  const legacy = baseStamp === "missing" && legacyStamp !== "missing";
+  const base = readSegment(loc, legacy ? loc.legacy : loc.base, MAX_ENRICHMENT_STORE_BYTES);
+  const raw = base ? parseJson(base) : { schemaVersion: 1, binding: loc.binding, records: [] };
+  let checkpoint = 0;
+  if (!legacy && object(raw) && Object.hasOwn(raw, "checkpoint")) {
+    if (typeof raw.checkpoint !== "number" || !Number.isSafeInteger(raw.checkpoint) || raw.checkpoint < 0) fail("base checkpoint is invalid; inspect the local enrichment store");
+    checkpoint = raw.checkpoint;
+    delete raw.checkpoint;
+  }
+  const sizes = new Map<string, number>();
+  const store = parseStore(raw, loc.binding, (record, bytes) => sizes.set(recordKey(record), bytes));
+  const records = new Map(store.records.map(record => [recordKey(record), record]));
+  if (liveBytes(store, sizes) > MAX_ENRICHMENT_STORE_BYTES) fail("sidecar exceeds the aggregate byte limit; reduce stored records before retrying");
+
+  let sequence = checkpoint, previous: number | undefined, validBytes = 0, frames = 0;
+  const delta = readSegment(loc, loc.delta, DELTA_BYTES) ?? Buffer.alloc(0);
+  while (validBytes + FRAME_HEADER <= delta.length && frames < DELTA_FRAMES) {
+    const length = delta.readUInt32BE(validBytes), end = validBytes + FRAME_HEADER + length;
+    if (!length || end > delta.length) break;
+    const payload = delta.subarray(validBytes + FRAME_HEADER, end);
+    if (!createHash("sha256").update(payload).digest().equals(delta.subarray(validBytes + 4, validBytes + FRAME_HEADER))) break;
+    const value = parseJson(payload);
+    if (!object(value) || value.binding !== loc.binding || !Number.isSafeInteger(value.sequence) || typeof value.sequence !== "number" || value.sequence < 1 ||
+        (previous !== undefined && value.sequence !== previous + 1) ||
+        !Array.isArray(value.tombstones) || !value.tombstones.every(key => typeof key === "string" && digest.test(key)) || !object(value.record)) break;
+    if (previous === undefined && value.sequence > checkpoint + 1) fail("delta is missing its base checkpoint; inspect the local enrichment store");
+    if (value.sequence > checkpoint) {
+      const dimension = value.dimension;
+      if (value.record.kind === "embedding" && (typeof dimension !== "number" || (store.model !== undefined && (store.dimension !== dimension || (value.record.producer as EnrichmentProducer | undefined)?.model !== store.model)))) break;
+      if (value.record.kind !== "embedding" && dimension !== undefined) break;
+      const partial = { schemaVersion: 1, binding: loc.binding, records: [value.record], ...(dimension === undefined ? {} : { model: (value.record.producer as EnrichmentProducer | undefined)?.model, dimension }) };
+      let size = 0;
+      const record = parseStore(partial, loc.binding, (_, bytes) => { size = bytes; }).records[0]!;
+      const frame: DeltaFrame = { binding: loc.binding, sequence: value.sequence, tombstones: value.tombstones, dimension: dimension as number | undefined, record };
+      applyFrame(store, records, sizes, frame);
+      sizes.set(recordKey(record), size);
+      sequence = value.sequence;
+      if (records.size > MAX_ENRICHMENT_RECORDS) fail("sidecar exceeds the live record limit; inspect the local enrichment store");
+    }
+    previous = value.sequence;
+    validBytes = end;
+    frames++;
+  }
+  if (liveBytes(store, sizes) > MAX_ENRICHMENT_STORE_BYTES) fail("sidecar exceeds the aggregate byte limit; reduce stored records before retrying");
+  if (stamp(loc.base) !== baseStamp || (legacy && stamp(loc.legacy) !== legacyStamp) || stamp(loc.delta) !== deltaStamp) fail("sidecar changed during read; stop concurrent edits and retry");
+  store.records = [...records.values()];
+  return { store, records, sizes, sequence, checkpoint, validBytes, frames, baseStamp, legacyStamp, deltaStamp, legacy };
+}
+export function readEnrichmentStore(home: string, vault: VaultSpec, roots: VaultSpec[], denyPaths: string[]): EnrichmentStore {
+  return readFile(location(home, vault, roots, denyPaths, false)).store;
+}
+/** Metadata-only identity for invalidating in-process views after either segment changes. */
+export function enrichmentStoreStamp(home: string, vault: VaultSpec, roots: VaultSpec[], denyPaths: string[]): string {
+  const loc = location(home, vault, roots, denyPaths, false);
+  const base = stamp(loc.base);
+  return `${base === "missing" ? stamp(loc.legacy) : base}:${stamp(loc.delta)}`;
+}
+
+function encodeRecord(record: EnrichmentRecord, dimension: number | undefined): EnrichmentRecord {
+  return dimension === undefined ? record : { ...record, value: encodeVector(record.value, dimension) };
+}
+function encodeFrame(frame: DeltaFrame): Buffer {
+  const payload = Buffer.from(JSON.stringify(frame));
+  if (payload.length + FRAME_HEADER > DELTA_BYTES) fail("intake frame exceeds the delta byte limit; reduce the stored result before retrying");
+  const bytes = Buffer.allocUnsafe(FRAME_HEADER + payload.length);
+  bytes.writeUInt32BE(payload.length);
+  createHash("sha256").update(payload).digest().copy(bytes, 4);
+  payload.copy(bytes, FRAME_HEADER);
+  return bytes;
+}
+function compact(loc: Location, store: EnrichmentStore, checkpoint: number, denyPaths: string[]): void {
+  const records = store.records.map(record => encodeRecord(record, record.kind === "embedding" ? store.dimension : undefined));
+  const bytes = Buffer.from(JSON.stringify({ ...store, records, checkpoint }));
+  if (bytes.length > MAX_ENRICHMENT_STORE_BYTES) fail("compacted sidecar exceeds the byte limit; reduce stored records before retrying");
+  const captured = capturePublicationPath(loc.root, loc.base), temp = join(loc.dir, `.enrichment-${randomUUID()}.tmp`);
+  if (isDenied(temp, denyPaths)) fail("temporary sidecar is denied; inspect configured deny paths");
+  const out = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  try {
+    writeFileSync(out, bytes);
+    fsyncSync(out);
+    publishFile(captured, { kind: "rename", temp }, () => {});
+    // The checkpoint must be durable before the caller can discard the replayed prefix.
+    syncDirectory(loc.dir);
+  } finally {
+    try { cleanupOwnedFile(temp, out); } catch (error) { if (!missing(error)) throw error; }
+    finally { closeSync(out); }
+  }
+}
+function openDelta(loc: Location, expected: string): number {
+  const captured = capturePublicationPath(loc.root, loc.delta);
+  if (stamp(loc.delta) !== expected) fail("delta changed before writing; stop concurrent edits and retry");
+  const flags = constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+  const fd = openSync(loc.delta, flags | (expected === "missing" ? constants.O_CREAT | constants.O_EXCL : 0), 0o600);
+  try {
+    checkSegment(fd, loc.delta, DELTA_BYTES);
+    if (JSON.stringify(captured.parents) !== JSON.stringify(capturePublicationPath(loc.root, loc.delta).parents) ||
+        (expected !== "missing" && stamp(loc.delta) !== expected)) fail("delta changed before writing; stop concurrent edits and retry");
+    return fd;
+  } catch (error) { closeSync(fd); throw error; }
+}
+
 /** Validate complete metadata and vector shape before any side effects. */
 export function validateEnrichmentRecord(record: EnrichmentRecord): void {
   if (!record || typeof record !== "object") fail("intake record is missing; supply a complete result");
@@ -165,26 +316,55 @@ export function writeEnrichmentRecord(home: string, vault: VaultSpec, record: En
     const current = loadRegistry(home);
     if (!matchesBinding(current, vault.id, binding)) fail("vault binding or policy changed; reload settings and retry");
     validateCurrent();
-    const loc = location(home, vault, current.vaults, current.denyPaths ?? [], true), store = readFile(loc);
+    const denyPaths = current.denyPaths ?? [];
+    const loc = location(home, vault, current.vaults, denyPaths, true);
+    const state = readFile(loc), { store, records, sizes } = state;
     validateStore(store);
-    if (record.kind === "embedding") {
-      if (!Array.isArray(record.value) || record.value.length < 1 || record.value.length > MAX_EMBEDDING_DIMENSION || !validVector(record.value, record.value.length)) fail("embedding vector is invalid; supply finite nonzero values within the dimension limit");
-      if (store.model !== undefined && (store.model !== record.producer.model || store.dimension !== record.value.length)) fail("embedding model or dimension differs from this vault's sidecar; use the recorded model and dimension");
-      store.model = record.producer.model; store.dimension = record.value.length;
-    }
+    const dimension = record.kind === "embedding" ? (record.value as number[]).length : undefined;
+    if (dimension !== undefined && store.model !== undefined &&
+        (store.model !== record.producer.model || store.dimension !== dimension)) fail("embedding model or dimension differs from this vault's sidecar; use the recorded model and dimension");
+    if (state.sequence >= Number.MAX_SAFE_INTEGER) fail("delta sequence is exhausted; inspect the local enrichment store");
     const replaceLatest = ["embedding", "summary", "community-label"].includes(record.kind);
-    store.records = store.records.filter(r => r.path !== record.path || r.kind !== record.kind || (!replaceLatest && r.contentHash !== record.contentHash));
-    store.records.push(record);
-    parseStore(store, loc.binding);
-    const persisted = { ...store, records: store.records.map(r => r.kind === "embedding" ? { ...r, value: encodeVector(r.value, store.dimension!) } : r) };
-    const bytes = Buffer.from(JSON.stringify(persisted));
-    if (bytes.length > MAX_ENRICHMENT_STORE_BYTES) fail("sidecar exceeds the aggregate byte limit; reduce stored records before retrying");
+    const tombstones = store.records.filter(r => r.path === record.path && r.kind === record.kind && (replaceLatest || r.contentHash === record.contentHash)).map(r => r.contentHash);
+    const frame: DeltaFrame = { binding: loc.binding, sequence: state.sequence + 1, tombstones, dimension, record: encodeRecord(record, dimension) };
+    const bytes = encodeFrame(frame), next = { ...store };
+    const decoded = dimension === undefined ? record : { ...record, value: decodeVector(frame.record.value, dimension) };
+    applyFrame(next, records, sizes, { ...frame, record: decoded });
+    sizes.set(recordKey(record), Buffer.byteLength(JSON.stringify(frame.record)));
+    if (records.size > MAX_ENRICHMENT_RECORDS) fail("sidecar exceeds the live record limit; reduce stored records before retrying");
+    if (liveBytes(next, sizes, frame.sequence) > MAX_ENRICHMENT_STORE_BYTES) fail("sidecar exceeds the aggregate byte limit; reduce stored records before retrying");
     validateCurrent(); verifyMutation();
-    const captured = capturePublicationPath(loc.root, loc.file), temp = join(loc.dir, `.enrichment-${randomUUID()}.tmp`);
-    if (isDenied(temp, current.denyPaths ?? [])) fail("temporary sidecar is denied; inspect configured deny paths");
-    const out = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
-    try { writeFileSync(out, bytes); fsyncSync(out); publishFile(captured, { kind: "rename", temp }, () => { published = true; }); syncDirectory(loc.dir); }
-    finally { try { cleanupOwnedFile(temp, out); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; } finally { closeSync(out); } }
+    if (stamp(loc.base) !== state.baseStamp || (state.legacy && stamp(loc.legacy) !== state.legacyStamp)) fail("base changed before writing; stop concurrent edits and retry");
+    if (state.legacy) {
+      // Adopt the old file without rewriting its payload. Both names are valid as a zero-checkpoint base.
+      publishFile(capturePublicationPath(loc.root, loc.base), { kind: "rename", temp: loc.legacy }, () => {});
+      syncDirectory(loc.dir);
+    }
+
+    const delta = openDelta(loc, state.deltaStamp);
+    try {
+      let { validBytes, frames } = state;
+      if (state.checkpoint > 0 && state.sequence === state.checkpoint) {
+        // A crash may leave any prefix of the compacted delta. It is fully represented by the base.
+        validBytes = frames = 0;
+      } else if (validBytes + bytes.length > DELTA_BYTES || frames >= DELTA_FRAMES) {
+        compact(loc, store, state.sequence, denyPaths);
+        validBytes = frames = 0;
+      }
+      if (fstatSync(delta).size !== validBytes) {
+        if (state.checkpoint > 0) syncDirectory(loc.dir);
+        ftruncateSync(delta, validBytes);
+      }
+      writeFileSync(delta, bytes);
+      published = true;
+      fsyncSync(delta);
+      if (state.deltaStamp === "missing") syncDirectory(loc.dir);
+      if (validBytes + bytes.length >= DELTA_BYTES || frames + 1 >= DELTA_FRAMES) {
+        compact(loc, { ...next, records: [...records.values()] }, frame.sequence, denyPaths);
+        ftruncateSync(delta, 0);
+        fsyncSync(delta);
+      }
+    } finally { closeSync(delta); }
     try { validateCurrent(); } catch { issues.push("source changed after the sidecar was published; inspect the note and regenerate the result"); }
     if (!matchesBinding(loadRegistry(home), vault.id, binding)) issues.push("vault binding or policy changed after publication; inspect the registry and sidecar before retrying");
   } catch (error) { failure = error; }

@@ -73,8 +73,10 @@ test("oversize sidecar is refused before reading its payload", async () => {
     changeSettings(home, { ...settings, confirm: true, fingerprint: preview.fingerprint });
     const config = loadRegistry(home), vault = config.vaults[0]!;
     writeEnrichmentRecord(home, vault, { path: "notes/a.md", contentHash: "a".repeat(64), kind: "embedding", producer: { skill: "fixture", version: "1", model: "test" }, createdAt: "2026-11-21T00:00:00.000Z", value: [1, 0] }, () => {});
-    const name = fs.readdirSync(join(home, "enrichment")).find(n => n.endsWith(".json"))!;
-    fs.truncateSync(join(home, "enrichment", name), MAX_ENRICHMENT_STORE_BYTES + 1);
+    const { binding } = readEnrichmentStore(home, vault, config.vaults, []);
+    const file = join(home, "enrichment", `${binding}.json`);
+    fs.writeFileSync(file, "", { mode: 0o600 });
+    fs.truncateSync(file, MAX_ENRICHMENT_STORE_BYTES + 1);
     let reads = 0; const original = fs.readSync;
     const spy = spyOn(fs, "readSync").mockImplementation(((...args: Parameters<typeof fs.readSync>) => { if (fs.fstatSync(args[0]).size > MAX_ENRICHMENT_STORE_BYTES) reads++; return original(...args); }) as typeof fs.readSync);
     try { expect(() => readEnrichmentStore(home, vault, config.vaults, [])).toThrow(/exceeds its byte limit/); expect(reads).toBe(0); }
