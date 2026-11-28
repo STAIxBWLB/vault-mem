@@ -12,17 +12,10 @@ export type McpTool = Tool & { annotations: Record<string, boolean> };
 export type McpHandler = Handler;
 export interface McpServerOptions { tools: readonly McpTool[]; handlers: Record<string, McpHandler>; input?: Readable; output?: Writable; name?: string; version?: string; instructions?: string; onEmitted?: ServeOptions["onEmitted"] }
 
-/** A vmem-authored refusal thrown by a handler on purpose: its message names the cause and the next step. */
-export class McpRefusal extends Error {
-  constructor(message: string, readonly code?: string) { super(message); this.name = "McpRefusal"; }
-}
-
-/** Oversized results and deliberate refusals keep vmem's structured refusal; any other thrown failure stays opaque. */
+/** An oversized result keeps vmem's structured LIMIT refusal; any other thrown failure stays opaque. */
 export const mcpFailureText = (error: unknown): string | undefined => error instanceof ResultTooLarge
   ? JSON.stringify({ refused: true, issues: [{ code: "LIMIT", severity: "error", message: "result exceeds 256 KiB; narrow the request" }] })
-  : error instanceof McpRefusal
-    ? JSON.stringify({ refused: true, issues: [{ code: "ERROR", severity: "error", message: error.message.slice(0, 500) }] })
-    : undefined;
+  : undefined;
 
 /** The options vmem passes to `serve`, without streams. */
 export function mcpServeOptions(options: McpServerOptions): Omit<ServeOptions, "input" | "output" | "close"> {
