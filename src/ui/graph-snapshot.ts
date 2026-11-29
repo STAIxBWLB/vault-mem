@@ -6,14 +6,16 @@ import type { GraphEdge } from "../vault-graph.ts";
 import { analysisInput } from "../analysis-input.ts";
 import type { VaultSpec } from "../config.ts";
 import { graphEnrichmentInputs } from "../enrichment-query.ts";
-import type { GraphSnapshotPage, GraphNodeColumns, GraphEdgeColumns, SemanticGraphPage } from "./panel-types.ts";
+import type { GraphSnapshotPage, GraphNodeColumns, GraphEdgeColumns, SemanticGraphPage, GraphLayoutRequest, LayoutGraphPage } from "./panel-types.ts";
+
+import { layoutParams, MAX_LAYOUT_NODES, type SavedGraphLayout } from "./graph-layout-store.ts";
 
 type NodeRow = { id: string; label: string; type: string | null; domain: string | null; source_file: string | null; community: number | null; degree: number; updated: string | null; date: string | null; placeholder: boolean; description: string | null; confidence: string | null; topics: string | null };
 export type GraphEdgeRow = { source: number; target: number; relation: string; field: string | null; rel: string | null; confidence_tag: string; confidence: number };
 export interface GraphEnrichmentInputs { model: string | null; embedded: number; total: number; digest: string; vectors: { path: string; values: number[] }[] }
 export interface GraphSnapshotAssembly { vault: string; revision: string; pages: GraphSnapshotPage[]; enrichment?: GraphEnrichmentInputs }
 /** The console actions advertised as `capabilities.actions`, shared by the console manifest and `vmem graph snapshot --json`. */
-export const CONSOLE_ACTIONS = ["delete", "move", "promote", "promote-from-amem", "settings", "proposal-apply", "proposal-reject", "link"] as const;
+export const CONSOLE_ACTIONS = ["delete", "move", "promote", "promote-from-amem", "settings", "proposal-apply", "proposal-reject", "link", "graph-layout-save"] as const;
 /** One vault's snapshot assembly as the console provider and the CLI build it: analysis input plus current enrichment. */
 export function loadGraphAssembly(home: string, vault: string, expectedVault?: VaultSpec): GraphSnapshotAssembly {
   const snapshot = analysisInput(home, vault, expectedVault ? { expectedVault } : {}).snapshot;
@@ -22,7 +24,7 @@ export function loadGraphAssembly(home: string, vault: string, expectedVault?: V
 /** Bytes a serialized page may gain after pagination: the console's polling cursor (32) or, on the CLI, `,"capabilities":{"actions":[...]}`. */
 export const PAGE_RESERVE = 32 + Buffer.byteLength(`,${JSON.stringify({ capabilities: { actions: CONSOLE_ACTIONS } }).slice(1, -1)}`);
 const MAX_BYTES = 1_048_576 - PAGE_RESERVE;
-const MAX_NODES = 10_000, MAX_EDGES = 100_000;
+const MAX_NODES = MAX_LAYOUT_NODES, MAX_EDGES = 100_000;
 // ponytail: exact all-pairs search is bounded here; larger vaults need ANN or precomputed neighbors.
 const MAX_SEMANTIC_EMBEDDINGS = 3_000;
 const scalar = (v: unknown): string | null => scalarText(v) ?? (typeof v === "string" || typeof v === "number" || typeof v === "boolean" || typeof v === "bigint" ? String(v) : null);
@@ -166,4 +168,36 @@ export function resolveSemanticPage(assembly: GraphSnapshotAssembly, pages: Sema
     const found = pages.find(p => p.offset === value[6]); if (found) return found;
   } catch { /* All invalid tokens get the same recovery instruction. */ }
   throw new Error("graph semantic page is invalid or expired; restart from the first page");
+}
+
+export function resolveLayoutPage(assembly: GraphSnapshotAssembly, layout: GraphLayoutRequest, saved: SavedGraphLayout | undefined, page?: string): LayoutGraphPage {
+  const { vault, revision } = assembly;
+  const params = layoutParams(layout), savedRevision = saved?.savedRevision ?? "", savedAt = saved?.savedAt ?? "";
+  const ids = new Set(assembly.pages.flatMap(part => part.kind === "nodes" ? (part.columns as GraphNodeColumns).id : []));
+  const rows = saved?.positions.id.flatMap((id, index) => ids.has(id) ? [{ id, x: saved.positions.x[index]!, y: saved.positions.y[index]! }] : []) ?? [];
+  const digest = createHash("sha256").update(JSON.stringify([savedRevision, savedAt, rows])).digest("hex");
+  const encode = (offset: number) => Buffer.from(JSON.stringify([1, vault, revision, "positions", layout.kind, params, digest, offset])).toString("base64url");
+  const make = (offset: number, count: number): LayoutGraphPage => {
+    const slice = rows.slice(offset, offset + count);
+    return { schema: 1, vault, revision, kind: "positions", layout: layout.kind, params, savedRevision, savedAt, offset, count,
+      positions: { id: slice.map(row => row.id), x: slice.map(row => row.x), y: slice.map(row => row.y) },
+      next: offset + count < rows.length ? encode(offset + count) : null };
+  };
+  let offset = 0;
+  do {
+    let low = 0, high = rows.length - offset;
+    let candidate = make(offset, high);
+    if (Buffer.byteLength(JSON.stringify(candidate)) > MAX_BYTES) {
+      high--;
+      while (low < high) {
+        const mid = Math.ceil((low + high) / 2);
+        if (Buffer.byteLength(JSON.stringify(make(offset, mid))) <= MAX_BYTES) low = mid; else high = mid - 1;
+      }
+      if (!low) throw new Error("graph positions page exceeds the byte budget; shorten the node ids and save the layout again");
+      candidate = make(offset, low);
+    }
+    if (page === undefined || (offset > 0 && page === encode(offset))) return candidate;
+    offset += candidate.count;
+  } while (offset < rows.length);
+  throw new Error("graph positions page is invalid or expired; restart from the first page");
 }
