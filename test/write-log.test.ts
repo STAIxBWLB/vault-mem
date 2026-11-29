@@ -98,7 +98,7 @@ for (const op of OPS) {
 test("--log JSON errors name the cause and the expected shape, and check takes no event", () => {
   const f = fixture(), before = disk(f.vault), patch = OPS[1]!.cli;
   expect(() => run([...patch, "--log", "{not json"], f.env)).toThrow('--log: invalid JSON; expected {"type", "project", "source", "note"[, "dest"]}');
-  expect(() => run([...patch, "--log", JSON.stringify({ ...given, extra: "x" })], f.env)).toThrow("--log: unknown argument: extra; expected");
+  expect(() => run([...patch, "--log", JSON.stringify({ ...given, extra: "x" })], f.env)).toThrow("--log: unknown argument: extra; allowed: type, project, source, dest, note; expected");
   expect(() => run([...patch, "--log", JSON.stringify({ type: "LEARN", project: "-", source: "x" })], f.env)).toThrow("--log.note: required; expected");
   const refused = JSON.parse(run([...patch, "--log", JSON.stringify(invalid[0]), "--json"], f.env).text);
   expect(refused.issues[0].message).toContain("log event refused, nothing written: project is absent from the configured registry");
