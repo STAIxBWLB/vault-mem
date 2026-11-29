@@ -8,6 +8,7 @@ import { intakeEnrichment } from "../src/enrichment.ts";
 import { run } from "../src/cli.ts";
 import { plugin } from "../src/ui/plugin.ts";
 import { CONSOLE_ACTIONS, PAGE_RESERVE } from "../src/ui/graph-snapshot.ts";
+import { snapshotNextCommand } from "../src/graph-snapshot-command.ts";
 import { COMMANDS } from "../src/commands-table.ts";
 
 // #331: `vmem graph snapshot` pages are the console provider's pages plus capabilities.actions.
@@ -114,4 +115,15 @@ test("the page budget reserves the CLI capabilities field", () => {
   const added = Buffer.byteLength(JSON.stringify({ ...page, capabilities: { actions: [...CONSOLE_ACTIONS] } })) - Buffer.byteLength(JSON.stringify(page));
   expect(PAGE_RESERVE).toBeGreaterThanOrEqual(added);
   expect(PAGE_RESERVE).toBeGreaterThanOrEqual(32);
+});
+
+// Review on #192: the semantic continuation repeats the validated --min-score token, so a tiny decimal stays parseable.
+test("semantic continuation keeps the --min-score token as typed and parses again", () => {
+  const f = fixture(1);
+  const next = snapshotNextCommand("mine", "WzEs", ["--semantic-k", "3", "--min-score", "0.0000001"]);
+  expect(next).toBe("vmem graph snapshot mine --page WzEs --semantic-k 3 --min-score 0.0000001");
+  const args = next.split(" ").slice(3);
+  // Parsing passes; the page is then refused for another reason (enrichment is off), never as a usage error.
+  expect(() => cli(f.env, ...args)).toThrow("enrichment is disabled");
+  expect(() => cli(f.env, "mine", "--semantic-k", "3", "--min-score", String(0.0000001))).toThrow("--min-score must be a number 0..1");
 });
