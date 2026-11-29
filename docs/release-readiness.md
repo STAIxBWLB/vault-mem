@@ -1,6 +1,6 @@
 # Release readiness evidence
 
-- Status: 0.15.0 is the latest published npm release. This prepares 0.15.1 from main `cce7bb3` with fresh cgroup performance evidence; the 0.13.1 external parity record is reused because all eight recorded inputs are unchanged. Historical private-corpus and native fixture evidence below is not new 0.15.1 acceptance; live cutover remains a separate operation.
+- Status: 0.15.1 is the latest published npm release. This prepares 0.16.0 from main `0fd3ed6` with fresh cgroup performance evidence; the 0.13.1 external parity record is reused because all eight recorded inputs are unchanged. Historical private-corpus and native fixture evidence below is not new 0.16.0 acceptance; live cutover remains a separate operation.
 - Contract: [issue #11](https://github.com/STAIxBWLB/vault-mem/issues/11). This readiness work performed no host registration or live vault write. Publication does not authorize registration or cutover.
 - Runtime and method digests in the raw evidence bind measurements to source bytes. Evidence-only documentation changes do not alter measured runtime; a runtime/method change requires a new measurement.
 
@@ -8,16 +8,16 @@
 
 | Gate | Current evidence | Status |
 |---|---|---|
-| Strict TypeScript, boundaries, tests, package dry-run | The 0.15.1 release-prep PR requires the full check at its exact head; tag validation reruns it on Linux/macOS. The earlier 0.1.0 candidate check is historical. | 0.15.1 full check pending |
-| Exact-head Linux/macOS CI | Tag `v0.1.0` (`6ebf691`) [release run 40977053105](https://github.com/STAIxBWLB/vault-mem/actions/runs/40977053105) is historical; 0.15.1 needs its own PR and main/tag validation. | 0.15.1 pending |
-| Clean installed CLI/MCP | A clean tarball install and CLI/MCP smoke belong to the full check and release validation on the candidate; earlier installations are historical. | 0.15.1 pending |
+| Strict TypeScript, boundaries, tests, package dry-run | The 0.16.0 release-prep PR requires the full check at its exact head; tag validation reruns it on Linux/macOS. The earlier 0.1.0 candidate check is historical. | 0.16.0 full check pending |
+| Exact-head Linux/macOS CI | Tag `v0.1.0` (`6ebf691`) [release run 40977053105](https://github.com/STAIxBWLB/vault-mem/actions/runs/40977053105) is historical; 0.16.0 needs its own PR and main/tag validation. | 0.16.0 pending |
+| Clean installed CLI/MCP | A clean tarball install and CLI/MCP smoke belong to the full check and release validation on the candidate; earlier installations are historical. | 0.16.0 pending |
 | Frontmatter round-trip | Four release fixture notes, original comments/folded descriptions/Unicode retained byte-identically | Provider fixture passed |
 | Incremental index vs rebuild | Baseline/create/edit/rename/delete compare notes, FTS and links | Provider fixture passed |
-| Two Python parity runs | [0.13.1 external parity record](evidence/v0.13.1-external-parity.json), reused for 0.15.1 because all eight recorded input hashes still match; two zero-diff lint/graph rounds against the same reference source hashes | 0.13.1 synthetic passed and current for 0.15.1; private corpus not rerun (historical evidence remains private) |
-| Obsidian properties and links | Obsidian 1.12.7 on an isolated synthetic fixture plus vmem-written notes: no invalid-property badge; properties, aliases, folded descriptions, headings, embeds, heading navigation, backlinks and graph view read back. An alias-only link mismatch was found and fixed by resolving links by path only (#29) | Historical fixture; not rerun for 0.15.1 |
+| Two Python parity runs | [0.13.1 external parity record](evidence/v0.13.1-external-parity.json), reused for 0.16.0 because all eight recorded input hashes still match; two zero-diff lint/graph rounds against the same reference source hashes | 0.13.1 synthetic passed and current for 0.16.0; private corpus not rerun (historical evidence remains private) |
+| Obsidian properties and links | Obsidian 1.12.7 on an isolated synthetic fixture plus vmem-written notes: no invalid-property badge; properties, aliases, folded descriptions, headings, embeds, heading navigation, backlinks and graph view read back. An alias-only link mismatch was found and fixed by resolving links by path only (#29) | Historical fixture; not rerun for 0.16.0 |
 | Consumer graph loading | [Consumer record](evidence/consumer.json), actual Maru enrichGraph module loads emitted fixture and overlays communities | Historical module readback; UI unverified |
 | Agent/non-TTY and stale preview | Existing CLI/MCP regression suite plus clean installed package smoke | Candidate suite required |
-| Representative private-vault write p95 <150 ms | Historical CLI patch measurement on an authorized private vault copy: p95 139.0 ms over 30 samples at `3b005e8` (evidence kept private) | Historical only; not rerun for 0.15.1 |
+| Representative private-vault write p95 <150 ms | Historical CLI patch measurement on an authorized private vault copy: p95 139.0 ms over 30 samples at `3b005e8` (evidence kept private) | Historical only; not rerun for 0.16.0 |
 | npm trust/environment/public package | `@staix/vault-mem@0.1.0` published by GitHub Actions OIDC from the `npm-production` environment (required reviewer, `v*` tags only) with provenance; dist-tag `latest`. Registry tarball SHA-256 `b3fd27d2…` equals the validated artifact; `npm audit signatures` verified; clean install reports `vmem --version` 0.1.0. Two placeholder versions published by a maintainer before the trusted publisher could be configured remain on the registry: `0.0.0-stage` (first publish, which created the package) and `0.0.0-bootstrap.0` (dist-tag `bootstrap`, a retry after the first publish's result was misread) | Published |
 | Reader/host/live writer integration | Separate parent-plan acceptance, outside this repository | Not recorded here |
 

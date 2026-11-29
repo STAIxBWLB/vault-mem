@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-11-29
+
+- N-1: 0.15.1 and 0.16.0 share the note and spec index files and config format 6. They do not share the enrichment sidecar: 0.16.0 migrates a legacy sidecar one way to a segmented base and delta on the first intake, and 0.15.x cannot read that sidecar, so upgrade every install sharing the vmem home before enrichment intake. 0.16.0 reads and retires 0.15.x per-host setup receipts. CLI: `vmem graph snapshot` and `vmem evidence --cross-store` are new; `--json` output and exit codes of existing commands are unchanged. MCP: tool names are unchanged, `vmem_evidence` adds `crossStore`, unknown-tool and unknown-argument refusal texts change as described below, and protocols `2025-11-25` and `2026-07-28` are added. Bun 1.4.4 is the minimum runtime.
+
 - Pin `@staix/mcp-stdio` 0.5.0 (exact), matching `@staix/agent-mem` 0.43.0. Unknown-argument refusals from the MCP core now name the accepted fields ("; allowed: ..." or "; no arguments accepted"). Other tool texts and results are unchanged.
 - `vmem evidence` binds the report's own note read to the checked vault root and notes directory identities, as `--cross-store` sibling reads already do. A note path swapped during the read is refused. Bash and Zsh completion offer `graph snapshot`. A setup receipt-cleanup warning no longer claims a host change when none was made.
 - Use `@staix/mcp-stdio` 0.4.0 (exact pin) as the MCP stdio server core and delete the local JSON-RPC loop and argument validator (#304). Tool names, arguments and results are unchanged, with these recorded protocol differences:
