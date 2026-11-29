@@ -82,7 +82,7 @@ export function parseEvidence(value: unknown, source: unknown): { entries: (Evid
 
 /** Read a plain file without following a final symlink, refusing over the note bound. */
 export interface EvidenceReadBudget { remainingBytes: number; remainingFiles: number }
-function boundedRead(file: string, budget?: EvidenceReadBudget, bound?: (fd: { dev: number; ino: number }) => boolean): Buffer | "not_a_file" | "oversized" | "read_budget" | "drift" {
+function boundedRead(file: string, budget?: EvidenceReadBudget, bound?: (fd: FileId) => boolean): Buffer | "not_a_file" | "oversized" | "read_budget" | "drift" {
   if (budget && budget.remainingBytes <= 0) return "read_budget";
   const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
@@ -177,19 +177,37 @@ export function verifyNoteEvidence(vault: VaultSpec, data: Record<string, unknow
 }
 
 /** Locate a flat note of `vault` by stem or `notes/<stem>.md` without the index, refusing links and denied paths. */
-function noteFile(vault: VaultSpec, target: string, denyPaths: readonly string[]): string {
+type FileId = { dev: number; ino: number };
+const sameId = (a: FileId | undefined, b: FileId) => a !== undefined && a.dev === b.dev && a.ino === b.ino;
+/**
+ * Node has no openat: bind a read to the identities of `parts` (root, notes directory, leaf) recorded by lstat before the
+ * open. The returned check, passed to boundedRead, re-reads them after the read, requires the leaf to be the opened
+ * descriptor and the leaf's realpath to be unchanged. `missing` or `symlink` names the first part that fails the lstat check.
+ */
+function bindParts(parts: readonly string[], afterRead?: () => void): { bound: (opened: FileId) => boolean } | { missing: string } | { symlink: string } {
+  const ids: FileId[] = [];
+  for (const part of parts) {
+    let st;
+    try { st = lstatSync(part); } catch { return { missing: part }; }
+    if (st.isSymbolicLink()) return { symlink: part };
+    ids.push({ dev: Number(st.dev), ino: Number(st.ino) });
+  }
+  const leaf = parts[parts.length - 1]!;
+  return { bound: opened => (afterRead?.(), true) && sameId(ids[ids.length - 1], opened) && parts.every((part, i) => {
+    try { const st = lstatSync(part); return !st.isSymbolicLink() && sameId(ids[i], { dev: Number(st.dev), ino: Number(st.ino) }); } catch { return false; }
+  }) && (() => { try { return realpathSync(leaf) === leaf; } catch { return false; } })() };
+}
+function noteFile(vault: VaultSpec, target: string, denyPaths: readonly string[], afterRead?: () => void): { file: string; bound: (opened: FileId) => boolean } {
   const stem = target.replace(/^notes\//, "").replace(/\.md$/, "");
   if (!stem || Buffer.byteLength(stem) > 200 || /[/\\\0]/.test(stem) || stem.startsWith(".")) throw Object.assign(new Error("note: expected a flat note stem or notes/<stem>.md"), { code: "V04" });
   const root = realpathSync(vault.path);
   if (root !== resolve(vault.path)) throw Object.assign(new Error(`vault ${vault.id}: registered path changed; re-register it with vmem vaults add and restart the MCP server`), { code: "V04" });
   const file = join(root, "notes", `${stem}.md`);
   if (isDenied(file, [...denyPaths])) throw Object.assign(new Error("note: denied by the denyPaths setting or built-in secret rules; check the policy with vmem status"), { code: "V06" });
-  for (const part of [join(root, "notes"), file]) {
-    let stat;
-    try { stat = lstatSync(part); } catch { throw Object.assign(new Error(`note: unknown target; find the note stem with vmem search ${vault.id} <query>`), { code: "V04" }); }
-    if (stat.isSymbolicLink()) throw Object.assign(new Error("note: symlinked paths are refused; replace the link with the note file itself"), { code: "V04" });
-  }
-  return file;
+  const binding = bindParts([root, join(root, "notes"), file], afterRead);
+  if ("missing" in binding) throw Object.assign(new Error(`note: unknown target; find the note stem with vmem search ${vault.id} <query>`), { code: "V04" });
+  if ("symlink" in binding) throw Object.assign(new Error("note: symlinked paths are refused; replace the link with the note file itself"), { code: "V04" });
+  return { file, bound: binding.bound };
 }
 
 /**
@@ -197,8 +215,10 @@ function noteFile(vault: VaultSpec, target: string, denyPaths: readonly string[]
  * the source root is rebound on every call. Writes nothing, takes no lock and keeps no cache.
  */
 /** One read of the report's note: its bytes, path and parsed frontmatter. Both reports derive from this one snapshot. */
-function noteSnapshot(vault: VaultSpec, target: string, denyPaths: readonly string[]): { path: string; data: Buffer; fm: Record<string, unknown> } {
-  const file = noteFile(vault, target, denyPaths), data = boundedRead(file);
+/** @internal `afterRead` runs between the read and the identity re-check; tests use it to replace an ancestor mid-read. */
+export function noteSnapshot(vault: VaultSpec, target: string, denyPaths: readonly string[], afterRead?: () => void): { path: string; data: Buffer; fm: Record<string, unknown> } {
+  const { file, bound } = noteFile(vault, target, denyPaths, afterRead), data = boundedRead(file, undefined, bound);
+  if (data === "drift") throw Object.assign(new Error(`vault ${vault.id}: the note path changed during the read; stop concurrent moves and retry`), { code: "V04" });
   if (typeof data === "string") throw Object.assign(new Error(`note: ${data === "oversized" ? "exceeds the 2 MiB read bound; split the note" : "not a regular file"}`), { code: "V09" });
   let text: string;
   try { text = utf8.decode(data); } catch { throw Object.assign(new Error(`note: not valid UTF-8; validate it with vmem check ${vault.id} <file>`), { code: "V01" }); }
@@ -258,21 +278,13 @@ export function siblingNote(vault: VaultSpec, stem: string, denyPaths: readonly 
   if (root !== resolve(vault.path)) return "outside_vault";
   const file = join(root, "notes", `${stem}.md`);
   if (isDenied(file, [...denyPaths])) return "denied";
-  // Node has no openat: bind the read to the checked identities instead. Root, notes directory and leaf are recorded by
-  // lstat before the open and re-checked after the read; the leaf must be the opened descriptor. Any drift is refused.
-  const parts = [root, join(root, "notes"), file];
-  const identities: Array<{ dev: number; ino: number }> = [];
-  for (const part of parts) {
-    try { const st = lstatSync(part); if (st.isSymbolicLink()) return "outside_vault"; identities.push({ dev: Number(st.dev), ino: Number(st.ino) }); } catch { return "source_not_found"; }
-  }
-  const same = (a: { dev: number; ino: number } | undefined, b: { dev: number; ino: number }) => a !== undefined && a.dev === b.dev && a.ino === b.ino;
-  const stillBound = (opened: { dev: number; ino: number }) => (afterRead?.(), true) && same(identities[2], opened) && parts.every((part, i) => {
-    try { const st = lstatSync(part); return !st.isSymbolicLink() && same(identities[i], { dev: Number(st.dev), ino: Number(st.ino) }); } catch { return false; }
-  }) && (() => { try { return realpathSync(file) === file; } catch { return false; } })();
+  const binding = bindParts([root, join(root, "notes"), file], afterRead);
+  if ("missing" in binding) return "source_not_found";
+  if ("symlink" in binding) return "outside_vault";
   if (budget.remainingFiles <= 0) return "read_budget";
   budget.remainingFiles--;
   let read: ReturnType<typeof boundedRead>;
-  try { read = boundedRead(file, budget, stillBound); } catch { return "source_not_found"; }
+  try { read = boundedRead(file, budget, binding.bound); } catch { return "source_not_found"; }
   return read === "drift" ? "outside_vault" : read;
 }
 /**

@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { addVault, loadRegistry } from "../src/registry.ts";
-import { crossStoreEvidenceReport, evidenceReport, siblingNote } from "../src/evidence.ts";
+import { crossStoreEvidenceReport, evidenceReport, noteSnapshot, siblingNote } from "../src/evidence.ts";
 import { run, runAsync } from "../src/cli.ts";
 import { createVaultMcp } from "../src/mcp-vault.ts";
 
@@ -145,5 +145,17 @@ test("a sibling ancestor replaced during the read is refused: the bytes are boun
     // Swap the ancestor for a same-named copy with the same note: equal pathnames, different directory identity.
     const swap = () => { const copy = `${target}.copy`; mkdirSync(join(copy, ancestor ? "" : "notes"), { recursive: true }); writeFileSync(join(copy, ancestor ? "" : "notes", "lantern.md"), SIBLING); renameSync(target, outside); renameSync(copy, target); };
     expect(siblingNote(f.spec("other"), "lantern", [], budget(), swap)).toBe("outside_vault");
+  }
+});
+
+test("the report's own note read is bound to the checked root and notes identities too", () => {
+  for (const ancestor of ["", "notes"]) {
+    const f = fixture();
+    f.cite(f.mine, "c", []);
+    const notes = f.mine, vaultRoot = join(notes, ".."), target = ancestor ? notes : vaultRoot, outside = join(f.root, `outside-own-${ancestor || "root"}`);
+    const body = readFileSync(join(notes, "c.md"));
+    expect(noteSnapshot(f.spec("mine"), "c", []).data.equals(body)).toBe(true);
+    const swap = () => { const copy = `${target}.copy`; mkdirSync(ancestor ? copy : join(copy, "notes"), { recursive: true }); writeFileSync(join(ancestor ? copy : join(copy, "notes"), "c.md"), body); renameSync(target, outside); renameSync(copy, target); };
+    expect(() => noteSnapshot(f.spec("mine"), "c", [], swap)).toThrow("the note path changed during the read");
   }
 });
