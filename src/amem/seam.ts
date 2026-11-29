@@ -109,7 +109,10 @@ export async function readAmemForMining(options: { env?: NodeJS.ProcessEnv; proj
             if (!outside.available) out.recordOutsideUnavailable++;
             else { out.recordOutsideWindow += outside.rows; if (outside.capped) out.recordOutsideCapped++; }
           }
-          for (const row of capture.rows({ limit: maxRows })) {
+          const rows = typeof capture.rowsFiltered === "function"
+            ? capture.rowsFiltered({ limit: maxRows, kinds: [...MINE_EVENTS], since: options.since })
+            : capture.rows({ limit: maxRows });
+          for (const row of rows) {
             if (!MINE_EVENTS.has(row.event) || row.at < options.since) continue;
             if (row.event === "Record") {
               const parsed = amem.parseRecordLines(row.excerpt);
