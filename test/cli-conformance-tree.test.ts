@@ -99,6 +99,7 @@ const CASES: { name: string; args: string[]; kind: Kind }[] = [
   { name: "graph neighbors", args: ["graph", "neighbors", "mine", "alpha"], kind: "view" },
   { name: "graph path", args: ["graph", "path", "mine", "alpha", "beta"], kind: "view" },
   { name: "graph explain", args: ["graph", "explain", "mine", "alpha", "beta"], kind: "view" },
+  { name: "graph snapshot", args: ["graph", "snapshot", "mine"], kind: "view" },
   { name: "skills mine", args: ["skills", "mine", "mine"], kind: "view" },
   { name: "skills export", args: ["skills", "export", out], kind: "other" },
   { name: "check", args: ["check", "mine", join(root, "draft.md"), "--path", "draft"], kind: "check" },

@@ -199,7 +199,7 @@ test("MCP names the first rejected argument or tool without echoing argument val
   expect(responses[1].error.message).toBe("stem: required");
   expect(responses[2].error.message).toBe("paths[1]: expected string");
   expect(responses[3].error.message).toContain("extra.field: expected");
-  expect(responses[4].error).toEqual({ code: -32602, message: "unknown tool: vmem_unknown" });
+  expect(responses[4].error).toEqual({ code: -32602, message: "Invalid tool name or arguments" }); // #304 vault-mem-unknown-tool
   expect(responses[5].error.code).toBe(-32600);
   expect(JSON.stringify(responses)).not.toContain(secret);
   expect(JSON.stringify(responses)).not.toContain("second failure");

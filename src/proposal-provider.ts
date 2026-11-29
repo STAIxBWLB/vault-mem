@@ -2,6 +2,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { closeSync, constants, fsyncSync, openSync, realpathSync, writeFileSync } from "node:fs";
+import { REPLY_ID_BYTES, STATELESS_RESULT } from "./assertions.ts";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { loadRegistry, LOCK_FILE } from "./registry.ts";
@@ -34,7 +35,7 @@ const MAX_SHOW_BYTES = 16 * 1024, MAX_RPC_REPLY_BYTES = 48 * 1024;
 /** Conservative complete MCP reply size; MCP limits request IDs to 200 UTF-16 units (at most 1200 encoded bytes). */
 export function proposalReplyBytes(result: unknown): number {
   const text = JSON.stringify(result);
-  return Buffer.byteLength(JSON.stringify({ jsonrpc: "2.0", id: "x".repeat(1200), result: { content: [{ type: "text", text }] } }), "utf8") + 1;
+  return Buffer.byteLength(JSON.stringify({ jsonrpc: "2.0", id: "x".repeat(REPLY_ID_BYTES), result: { ...STATELESS_RESULT, content: [{ type: "text", text }] } }), "utf8") + 1;
 }
 
 function currentBinding(home: string, id: string, options: ProposalContext) {
