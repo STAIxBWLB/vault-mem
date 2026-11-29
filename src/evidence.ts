@@ -13,7 +13,7 @@ import { MAX_NOTE_BYTES, h2Sections } from "./vault-index.ts";
 export interface EvidenceEntry { source: string; sha256: string; quote: string; section?: string }
 export const EVIDENCE_SCHEMA_VERSION = 1;
 export const MAX_EVIDENCE_ENTRIES = 16, MAX_EVIDENCE_BYTES = 16 * 1024, MAX_QUOTE_BYTES = 2048, MAX_SECTION_BYTES = 1024;
-export type EvidenceStatus = "verified" | "stale" | "missing" | "ambiguous" | "unverified_external" | "unsupported" | "verified_amem" | "mismatch_amem" | "verified_sibling_vault";
+export type EvidenceStatus = "verified" | "stale" | "missing" | "ambiguous" | "unverified_external" | "unsupported" | "verified_sibling_vault";
 export type EvidenceReason = "sha_mismatch" | "source_not_found" | "quote_not_found" | "section_not_found" | "section_ambiguous" | "quote_ambiguous"
   | "outside_vault" | "denied" | "oversized" | "invalid_utf8" | "not_a_file" | "unresolved_source_root" | "invalid_metadata" | "external_reference" | "read_budget" | "pii_screen";
 export interface EvidenceResult {
@@ -231,19 +231,20 @@ export function screenEvidenceForTarget(value: unknown, source: unknown, target:
   return { kept: kept.length ? kept : undefined, removed };
 }
 
-/** Cross-store reference forms (#329): `amem:<id>` or `mem:<32 hex>` for a curated agent-mem entry, `vault:<id>/<stem>` for a registered vault's flat note. */
-export function crossStoreTarget(source: string): { kind: "amem"; id: string } | { kind: "vault"; vault: string; stem: string } | undefined {
-  const amem = /^a?mem:([a-f0-9]{32})$/.exec(source);
-  if (amem) return { kind: "amem", id: amem[1]! };
+/**
+ * Cross-store reference form (#329): `vault:<id>/<stem>` for a registered vault's flat note. `amem:` ids are not looked up:
+ * agent-mem has no read-only curated read yet (STAIxBWLB/agent-mem#680), so they keep their plain status.
+ */
+export function crossStoreTarget(source: string): { kind: "vault"; vault: string; stem: string } | undefined {
   const vault = /^vault:([A-Za-z0-9][A-Za-z0-9_-]{0,63})\/([^/\\\0]{1,200})$/.exec(source);
   if (vault && !vault[2]!.startsWith(".")) return { kind: "vault", vault: vault[1]!, stem: vault[2]!.replace(/\.md$/, "") };
   return undefined;
 }
 /** Text from a looser-policy store may reach a stricter vault's report only after it passes that vault's screen. */
-function screened(text: string, source: VaultSpec | "amem", target: VaultSpec, config: VmemConfig): boolean {
+function screened(text: string, source: VaultSpec, target: VaultSpec, config: VmemConfig): boolean {
   // A policy this vmem cannot enforce is never relied on, on either side.
-  if (unenforceablePii(target) || (source !== "amem" && unenforceablePii(source))) return false;
-  const looser = source === "amem" ? target.kind === "org" : (source.kind === "personal" && target.kind === "org") || loosenedCells(piiPolicy(target), piiPolicy(source)).length > 0;
+  if (unenforceablePii(target) || unenforceablePii(source)) return false;
+  const looser = (source.kind === "personal" && target.kind === "org") || loosenedCells(piiPolicy(target), piiPolicy(source)).length > 0;
   return !looser || !screenContent(text, target, config, "promotion").some(issue => issue.severity !== "warning");
 }
 /** One sibling-vault note's bytes, under the same flat-stem, deny-path, no-symlink and size rules as the report's own note. */
@@ -261,45 +262,32 @@ function siblingNote(vault: VaultSpec, stem: string, denyPaths: readonly string[
   budget.remainingFiles--;
   try { return boundedRead(file, budget); } catch { return "source_not_found"; }
 }
-export type AmemEntryReader = (ids: string[]) => Promise<Map<string, string>>;
 /**
- * `vmem evidence --cross-store` and `vmem_evidence` with crossStore: the same report, with `amem:`/`mem:` entries checked
- * against the local curated store (`verified_amem`, `mismatch_amem`) and `vault:<id>/<stem>` entries against a registered
- * vault (`verified_sibling_vault`). Text from a looser-policy source is used for an org vault only after that vault's PII
- * screen (else `unsupported`/`pii_screen`). URLs, other memory ids and unregistered vaults stay `unverified_external`.
- * Offline: no network I/O; reads nothing it does not need, writes nothing.
+ * `vmem evidence --cross-store` and `vmem_evidence` with crossStore: the same report, with `vault:<id>/<stem>` entries checked
+ * against a registered vault's flat note (`verified_sibling_vault`). Text from a looser-policy vault is used for a stricter
+ * vault only after that vault's PII screen (else `unsupported`/`pii_screen`). URLs, memory ids and unregistered vaults keep
+ * their plain status. Read-only and offline: no network I/O, no store opened, nothing written.
  */
-export async function crossStoreEvidenceReport(vault: VaultSpec, target: string, config: VmemConfig, readAmem: AmemEntryReader): Promise<EvidenceReport> {
+export function crossStoreEvidenceReport(vault: VaultSpec, target: string, config: VmemConfig): EvidenceReport {
   const denyPaths = config.denyPaths ?? [], { path, data, fm } = noteSnapshot(vault, target, denyPaths);
   const report: EvidenceReport = { schemaVersion: 1, vault: vault.id, note: { path, sha256: sha256(data) }, evidence: verifyNoteEvidence(vault, fm, denyPaths), truncated: false };
   const parsed = parseEvidence(fm.evidence, fm.source);
   if (parsed.problem) return report;
-  const targets = parsed.entries.map(entry => "problem" in entry ? undefined : crossStoreTarget(entry.source));
-  const ids = [...new Set(targets.flatMap(t => t?.kind === "amem" ? [t.id] : []))];
-  const texts = ids.length ? await readAmem(ids) : new Map<string, string>();
   const budget: EvidenceReadBudget = { remainingBytes: 16 * MAX_NOTE_BYTES, remainingFiles: MAX_EVIDENCE_ENTRIES };
   const evidence = report.evidence.map((result, index) => {
-    const entry = parsed.entries[index], found = targets[index];
+    const entry = parsed.entries[index];
+    const found = entry && !("problem" in entry) ? crossStoreTarget(entry.source) : undefined;
     if (!entry || "problem" in entry || !found) return result;
+    const sibling = config.vaults.find(v => v.id === found.vault);
+    if (!sibling) return result;
     const base: EvidenceResult = { ...result, status: "unsupported" };
     delete base.reason;
-    let bytes: Buffer, source: VaultSpec | "amem";
-    if (found.kind === "amem") {
-      const text = texts.get(found.id);
-      if (text === undefined) return { ...base, status: "missing" as const, reason: "source_not_found" as const };
-      bytes = Buffer.from(text); source = "amem";
-    } else {
-      const sibling = config.vaults.find(v => v.id === found.vault);
-      if (!sibling) return result;
-      const read = siblingNote(sibling, found.stem, denyPaths, budget);
-      if (typeof read === "string") return read === "source_not_found" ? { ...base, status: "missing" as const, reason: read } : { ...base, reason: read };
-      bytes = read; source = sibling;
-    }
+    const read = siblingNote(sibling, found.stem, denyPaths, budget);
+    if (typeof read === "string") return read === "source_not_found" ? { ...base, status: "missing" as const, reason: read } : { ...base, reason: read };
     let text: string;
-    try { text = utf8.decode(bytes); } catch { return { ...base, reason: "invalid_utf8" as const }; }
-    if (!screened(text, source, vault, config)) return { ...base, reason: "pii_screen" as const };
-    const matched = matchSource(base, bytes, text, entry);
-    if (found.kind === "amem") return { ...matched, status: matched.status === "verified" ? "verified_amem" as const : "mismatch_amem" as const };
+    try { text = utf8.decode(read); } catch { return { ...base, reason: "invalid_utf8" as const }; }
+    if (!screened(text, sibling, vault, config)) return { ...base, reason: "pii_screen" as const };
+    const matched = matchSource(base, read, text, entry);
     return matched.status === "verified" ? { ...matched, status: "verified_sibling_vault" as const } : matched;
   });
   return { ...report, evidence };
