@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { addVault, loadRegistry } from "../src/registry.ts";
-import { crossStoreEvidenceReport, evidenceReport } from "../src/evidence.ts";
+import { crossStoreEvidenceReport, evidenceReport, siblingNote } from "../src/evidence.ts";
 import { run, runAsync } from "../src/cli.ts";
 import { createVaultMcp } from "../src/mcp-vault.ts";
 
@@ -134,4 +134,16 @@ test("the report and its cross-store entries come from one note snapshot", () =>
   const report = crossStoreEvidenceReport(f.spec("mine"), "c", { ...config, vaults });
   expect(report.note.sha256).toBe(sha(before.toString()));
   expect(report.evidence.map(e => [e.source, e.status])).toEqual([["https://example.invalid/a", "unverified_external"], ["vault:other/lantern", "verified_sibling_vault"]]);
+});
+
+test("a sibling ancestor replaced during the read is refused: the bytes are bound to the checked root and notes identities", () => {
+  for (const ancestor of ["", "notes"]) {
+    const f = fixture();
+    const target = join(f.root, "other", ancestor), outside = join(f.root, `outside-${ancestor || "root"}`);
+    const budget = () => ({ remainingBytes: 1 << 20, remainingFiles: 8 });
+    expect(Buffer.isBuffer(siblingNote(f.spec("other"), "lantern", [], budget()))).toBe(true);
+    // Swap the ancestor for a same-named copy with the same note: equal pathnames, different directory identity.
+    const swap = () => { const copy = `${target}.copy`; mkdirSync(join(copy, ancestor ? "" : "notes"), { recursive: true }); writeFileSync(join(copy, ancestor ? "" : "notes", "lantern.md"), SIBLING); renameSync(target, outside); renameSync(copy, target); };
+    expect(siblingNote(f.spec("other"), "lantern", [], budget(), swap)).toBe("outside_vault");
+  }
 });

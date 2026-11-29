@@ -82,7 +82,7 @@ export function parseEvidence(value: unknown, source: unknown): { entries: (Evid
 
 /** Read a plain file without following a final symlink, refusing over the note bound. */
 export interface EvidenceReadBudget { remainingBytes: number; remainingFiles: number }
-function boundedRead(file: string, budget?: EvidenceReadBudget): Buffer | "not_a_file" | "oversized" | "read_budget" {
+function boundedRead(file: string, budget?: EvidenceReadBudget, bound?: (fd: { dev: number; ino: number }) => boolean): Buffer | "not_a_file" | "oversized" | "read_budget" | "drift" {
   if (budget && budget.remainingBytes <= 0) return "read_budget";
   const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
@@ -94,6 +94,7 @@ function boundedRead(file: string, budget?: EvidenceReadBudget): Buffer | "not_a
     const buffer = Buffer.alloc(stat.size); let read = 0;
     while (read < stat.size) { const n = readSync(fd, buffer, read, stat.size - read, null); if (!n) break; read += n; }
     if (fstatSync(fd).size !== stat.size) return "oversized";
+    if (bound && !bound({ dev: Number(stat.dev), ino: Number(stat.ino) })) return "drift";
     return buffer.subarray(0, read);
   } finally { closeSync(fd); }
 }
@@ -141,6 +142,7 @@ export function verifyEvidenceEntry(vault: VaultSpec, entry: EvidenceEntry, inde
     data = cached ?? boundedRead(located.path, budget);
     if (!cached) reads?.set(located.path, data);
   } catch { return { ...base, status: "missing", reason: "source_not_found" }; }
+  if (data === "drift") return { ...base, reason: "outside_vault" };
   if (data === "not_a_file" || data === "oversized" || data === "read_budget") return { ...base, reason: data };
   let text: string;
   try { text = utf8.decode(data); } catch { return { ...base, reason: "invalid_utf8" }; }
@@ -248,19 +250,30 @@ function screened(text: string, source: VaultSpec, target: VaultSpec, config: Vm
   return !looser || !screenContent(text, target, config, "promotion").some(issue => issue.severity !== "warning");
 }
 /** One sibling-vault note's bytes, under the same flat-stem, deny-path, no-symlink and size rules as the report's own note. */
-function siblingNote(vault: VaultSpec, stem: string, denyPaths: readonly string[], budget: EvidenceReadBudget): Buffer | EvidenceReason {
+/** @internal `afterRead` runs between the read and the identity re-check; tests use it to replace an ancestor mid-read. */
+export function siblingNote(vault: VaultSpec, stem: string, denyPaths: readonly string[], budget: EvidenceReadBudget, afterRead?: () => void): Buffer | EvidenceReason {
   let root: string;
   try { root = realpathSync(vault.path); } catch { return "source_not_found"; }
   // The same guard as the report's own note: a registered root replaced by a symlink is refused, not followed.
   if (root !== resolve(vault.path)) return "outside_vault";
   const file = join(root, "notes", `${stem}.md`);
   if (isDenied(file, [...denyPaths])) return "denied";
-  for (const part of [join(root, "notes"), file]) {
-    try { if (lstatSync(part).isSymbolicLink()) return "outside_vault"; } catch { return "source_not_found"; }
+  // Node has no openat: bind the read to the checked identities instead. Root, notes directory and leaf are recorded by
+  // lstat before the open and re-checked after the read; the leaf must be the opened descriptor. Any drift is refused.
+  const parts = [root, join(root, "notes"), file];
+  const identities: Array<{ dev: number; ino: number }> = [];
+  for (const part of parts) {
+    try { const st = lstatSync(part); if (st.isSymbolicLink()) return "outside_vault"; identities.push({ dev: Number(st.dev), ino: Number(st.ino) }); } catch { return "source_not_found"; }
   }
+  const same = (a: { dev: number; ino: number } | undefined, b: { dev: number; ino: number }) => a !== undefined && a.dev === b.dev && a.ino === b.ino;
+  const stillBound = (opened: { dev: number; ino: number }) => (afterRead?.(), true) && same(identities[2], opened) && parts.every((part, i) => {
+    try { const st = lstatSync(part); return !st.isSymbolicLink() && same(identities[i], { dev: Number(st.dev), ino: Number(st.ino) }); } catch { return false; }
+  }) && (() => { try { return realpathSync(file) === file; } catch { return false; } })();
   if (budget.remainingFiles <= 0) return "read_budget";
   budget.remainingFiles--;
-  try { return boundedRead(file, budget); } catch { return "source_not_found"; }
+  let read: ReturnType<typeof boundedRead>;
+  try { read = boundedRead(file, budget, stillBound); } catch { return "source_not_found"; }
+  return read === "drift" ? "outside_vault" : read;
 }
 /**
  * `vmem evidence --cross-store` and `vmem_evidence` with crossStore: the same report, with `vault:<id>/<stem>` entries checked
