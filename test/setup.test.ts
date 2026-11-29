@@ -534,3 +534,26 @@ for (const variant of ["v1", "agy-v1"]) {
     });
   }
 }
+
+// OCR P2 on #334: a legacy receipt that cannot be removed after the host change committed keeps the committed action.
+test.each(["apply", "undo"] as const)("a failed legacy receipt removal reports the committed %s, not a refusal", mode => {
+  const f = fixture();
+  const sample = hostFixture<{ host: string; file: string; workspaceRoot?: string; receiptDir: string; mode: number; after: string; receipt: { installed: typeof entry } }>("receipts/vault-mem/v1.json", f.root);
+  mkdirSync(join(sample.file, ".."), { recursive: true });
+  writeFileSync(sample.file, sample.after, { mode: sample.mode });
+  mkdirSync(sample.receiptDir, { recursive: true });
+  const legacy = join(sample.receiptDir, `${sample.host}-${createHash("sha256").update(sample.file).digest("hex").slice(0, 16)}.json`);
+  writeFileSync(legacy, JSON.stringify(sample.receipt), { mode: 0o600 });
+  const options = { home: join(sample.receiptDir, ".."), env: { HOME: f.root, AGENTHUB_HOME: join(f.root, "hub") }, cwd: sample.workspaceRoot ?? f.work, entry };
+  const real = fs.rmSync, rm = spyOn(fs, "rmSync").mockImplementation(((path: fs.PathLike, opts?: fs.RmOptions) => {
+    if (String(path) === legacy) throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+    return real(path, opts);
+  }) as typeof fs.rmSync);
+  try {
+    const applied = runSetup(sample.host, mode, options);
+    expect(applied.actions[0]!.change).toBe(mode === "apply" ? "replace" : "restore");
+    expect(applied.actions[0]!.reason).toContain(`superseded legacy receipt could not be removed at ${legacy}`);
+    expect(applied.applied).toBe(true);
+    expect(existsSync(legacy)).toBe(true);
+  } finally { rm.mockRestore(); }
+});

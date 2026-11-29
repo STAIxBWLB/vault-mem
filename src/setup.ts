@@ -80,9 +80,14 @@ export function installRoot(root: string): InstallRoot {
   catch { throw new Error(`setup: ${root} has no bin/vmem.js`); }
   return { path, version: pkg.version };
 }
-function retireLegacyReceipt(file: string): void {
+/** Remove a superseded legacy receipt after the host change committed; a failure is reported, never turned into a refusal. */
+function retireLegacyReceipt(action: SetupAction, file: string): void {
   try { rmSync(file, { force: true }); }
-  catch (error) { throw new Error(`host entry operation succeeded but the legacy receipt could not be removed at ${file}; check the receipt directory permissions`, { cause: error }); }
+  catch {
+    // A later apply finds the package receipt and skips legacy lookup, so this file is not retried.
+    const note = `the host entry change was applied, but the superseded legacy receipt could not be removed at ${file}; fix the receipt directory permissions and delete that file`;
+    action.reason = action.reason ? `${action.reason}; ${note}` : note;
+  }
 }
 
 /**
@@ -123,7 +128,7 @@ export function runSetup(target: string, mode: SetupMode, options: { home: strin
             "entry-already-restored": "vmem entry already restored",
           }[undone.code];
         }
-        if (undone.legacy) retireLegacyReceipt(undone.receipt);
+        if (undone.legacy) retireLegacyReceipt(action, undone.receipt);
         continue;
       }
       const hostEntry = name === "opencode" ? { type: "local", command: [entry.command, ...entry.args], enabled: true } : { ...entry };
@@ -133,7 +138,7 @@ export function runSetup(target: string, mode: SetupMode, options: { home: strin
       action.change = plan.change;
       if (mode === "apply") {
         const applied = applyEntry(plan, { receiptDir, env });
-        if (applied.supersedes) retireLegacyReceipt(applied.supersedes);
+        if (applied.supersedes) retireLegacyReceipt(action, applied.supersedes);
       }
     } catch (error) {
       action.change = "refused";
