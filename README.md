@@ -76,7 +76,6 @@ Each installed directory has a `.vmem-skill.json` ownership marker with its pack
 - Evidence verification of URLs and of files outside a registered vault's `notes/`: those entries are stored and reported `unverified_external` or `unsupported`, never fetched. Registered sibling vault notes (`vault:<id>/<stem>`) are checked only with the opt-in `vmem evidence --cross-store` (MCP `crossStore`). Agent-mem ids (`mem:`, `amem:`) are not looked up: that waits for a read-only curated read in agent-mem.
 - Scheduled or automatic sync and push.
 - Rewriting assertion bytes out of Git history, other clones or remotes: `vmem assertions purge` removes a payload from the journal in the working tree, and complete erasure needs a history rewrite outside vmem.
-- An event-filtered capture read for skill mining.
 - A console bin: vault-mem ships only the plugin module for the `acon` console of [agent-console](https://github.com/STAIxBWLB/agent-console).
 
 ## Library

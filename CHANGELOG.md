@@ -14,6 +14,7 @@
 - Update cli-output to 0.1.4.
 - Use `@staix/agent-hosts@0.2.0` for setup, including workspace Antigravity and legacy setup receipts. OpenCode and Gemini register MCP entries as user targets. `QWEN_HOME` expands `~` for MCP setup, an empty `JCODE_HOME` is refused, and JSON setup reports include host refusal codes. Requires Bun 1.4.4.
 - Add `vmem graph snapshot [<vault>] [--page TOKEN] [--semantic-k 1..20 --min-score 0..1] [--json]`. It returns the console Graph panel's `GraphSnapshotPage`/`SemanticGraphPage` pages with `capabilities.actions` on the CLI, so desktop callers can page the graph without the console plugin (#331).
+- `vmem skills mine` reads only matching capture event kinds and timestamps within its bounded window with agent-mem 0.43.0. Older compatible hosts use the existing bounded read (#329).
 
 ## [0.15.1] - 2026-11-24
 
