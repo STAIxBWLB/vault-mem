@@ -7,6 +7,7 @@ import { addVault, changeSettings } from "../src/registry.ts";
 import { intakeEnrichment } from "../src/enrichment.ts";
 import { run } from "../src/cli.ts";
 import { plugin } from "../src/ui/plugin.ts";
+import { CONSOLE_ACTIONS, PAGE_RESERVE } from "../src/ui/graph-snapshot.ts";
 import { COMMANDS } from "../src/commands-table.ts";
 
 // #331: `vmem graph snapshot` pages are the console provider's pages plus capabilities.actions.
@@ -105,4 +106,12 @@ test("manifest lists graph snapshot", () => {
   const r = run(["manifest", "--json"], f.env);
   expect(r.code).toBe(0);
   expect(r.text).toContain("graph snapshot");
+});
+
+// OCR P2 on #336: the 1 MiB page budget reserves what `--json` appends, so a full page plus capabilities stays within 1 MiB.
+test("the page budget reserves the CLI capabilities field", () => {
+  const page = { kind: "nodes", next: null };
+  const added = Buffer.byteLength(JSON.stringify({ ...page, capabilities: { actions: [...CONSOLE_ACTIONS] } })) - Buffer.byteLength(JSON.stringify(page));
+  expect(PAGE_RESERVE).toBeGreaterThanOrEqual(added);
+  expect(PAGE_RESERVE).toBeGreaterThanOrEqual(32);
 });

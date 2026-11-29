@@ -19,7 +19,9 @@ export function loadGraphAssembly(home: string, vault: string, expectedVault?: V
   const snapshot = analysisInput(home, vault, expectedVault ? { expectedVault } : {}).snapshot;
   return assembleGraphSnapshot(snapshot, vault, graphEnrichmentInputs(home, vault, snapshot));
 }
-const MAX_BYTES = 1_048_576 - 32;
+/** Bytes a serialized page may gain after pagination: the console's polling cursor (32) or, on the CLI, `,"capabilities":{"actions":[...]}`. */
+export const PAGE_RESERVE = 32 + Buffer.byteLength(`,${JSON.stringify({ capabilities: { actions: CONSOLE_ACTIONS } }).slice(1, -1)}`);
+const MAX_BYTES = 1_048_576 - PAGE_RESERVE;
 const MAX_NODES = 10_000, MAX_EDGES = 100_000;
 // ponytail: exact all-pairs search is bounded here; larger vaults need ANN or precomputed neighbors.
 const MAX_SEMANTIC_EMBEDDINGS = 3_000;
