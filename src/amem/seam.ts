@@ -56,19 +56,45 @@ export async function openAmem(options: AmemOptions = {}): Promise<AmemSeam> {
   };
 }
 /** Result of a cross-store curated lookup: screened texts by id, whether the answer may be partial, and whether agent-mem has the read-only API. */
-export interface AmemCuratedTexts { texts: Map<string, string>; incomplete: boolean; supported: boolean }
+export interface AmemCuratedTexts { texts: Map<string, string>; incomplete: boolean; supported: boolean; overBudget?: boolean }
+/** Host bound on what one lookup may make agent-mem read: the curated logs and indexes of the home, by stat size, before any open. */
+export const AMEM_LOOKUP_MAX_BYTES = 64 * 1024 * 1024, AMEM_LOOKUP_MAX_ENTRIES = 4096;
+/**
+ * Stat-only pre-check, read-only: the bytes of every log segment and index (with -wal) under the agent-mem home. agent-mem's
+ * freshness proof scans segments for their last newline and reads every row of a fresh index, so the host caps both here;
+ * a larger home, or more than AMEM_LOOKUP_MAX_ENTRIES directory entries, is not looked up at all.
+ */
+async function amemHomeWithinBound(base: string, maxBytes = AMEM_LOOKUP_MAX_BYTES): Promise<boolean> {
+  const { lstatSync, readdirSync } = await import("node:fs"), { join } = await import("node:path");
+  let bytes = 0, entries = 0;
+  const walk = (dir: string, depth: number): boolean => {
+    let names: import("node:fs").Dirent[];
+    try { names = readdirSync(dir, { withFileTypes: true }); } catch { return true; }
+    for (const entry of names) {
+      if (++entries > AMEM_LOOKUP_MAX_ENTRIES) return false;
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) { if (depth < 6 && !walk(path, depth + 1)) return false; continue; }
+      if (!entry.isFile() || !/\.(jsonl|db|db-wal)$/.test(entry.name)) continue;
+      try { bytes += lstatSync(path).size; } catch { continue; }
+      if (bytes > maxBytes) return false;
+    }
+    return true;
+  };
+  return walk(base, 0);
+}
 /**
  * Cross-store evidence (#329): curated entry texts by id through agent-mem's read-only `readCuratedEntries` (0.43.0 or later).
  * It opens no MemoryStore or shard store and writes nothing; agent-mem opens its indexes read-only. An older agent-mem without
  * the export answers `supported: false`. Ids are 32 hex with an optional `amem:`/`mem:` prefix; a policy-declined id is absent.
  */
-export async function readAmemCuratedTexts(ids: readonly string[], options: { env?: NodeJS.ProcessEnv; piiPatterns?: string[] } = {}): Promise<AmemCuratedTexts> {
+export async function readAmemCuratedTexts(ids: readonly string[], options: { env?: NodeJS.ProcessEnv; piiPatterns?: string[]; maxBytes?: number } = {}): Promise<AmemCuratedTexts> {
   const texts = new Map<string, string>(), wanted = [...new Set(ids.map(id => id.replace(/^a?mem:/, "")).filter(id => ID.test(id)))];
   if (!wanted.length) return { texts, incomplete: false, supported: true };
   const amem = await loadAmem();
   const api = amem as unknown as { readCuratedEntries?: (base: string, ids: readonly string[], options: { policy: unknown }) => Promise<{ entries: Map<string, View>; incomplete: boolean }>; READ_CURATED_MAX_IDS?: number };
   if (typeof api.readCuratedEntries !== "function") return { texts, incomplete: true, supported: false };
   const base = amem.memoryHome(options.env ?? process.env);
+  if (!await amemHomeWithinBound(base, options.maxBytes)) return { texts, incomplete: true, supported: true, overBudget: true };
   const policy = amem.createStandalonePolicy({ ...(options.piiPatterns?.length ? { piiPatterns: [...options.piiPatterns] } : {}) });
   const chunk = api.READ_CURATED_MAX_IDS ?? 256;
   let incomplete = false;

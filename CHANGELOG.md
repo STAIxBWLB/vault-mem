@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- `vmem evidence --cross-store` (MCP `crossStore`) now checks `amem:`/`mem:` entries through agent-mem's read-only `readCuratedEntries`, available in agent-mem 0.43.0 or later: `verified_amem`, `mismatch_amem`, or `missing`/`amem_entry_absent`. An incomplete index or an older agent-mem keeps `unverified_external` (`amem_index_incomplete`, `amem_lookup_unsupported`). Nothing is written to the agent-mem home (#329).
+- `vmem evidence --cross-store` (MCP `crossStore`) now checks `amem:`/`mem:` entries through agent-mem's read-only `readCuratedEntries`, available in agent-mem 0.43.0 or later: `verified_amem`, `mismatch_amem`, or `missing`/`amem_entry_absent`. An incomplete index or an older agent-mem keeps `unverified_external` (`amem_index_incomplete`, `amem_lookup_unsupported`). A home over the 64 MiB host read bound is not looked up (`read_budget`). Nothing is written to the agent-mem home (#329).
 - Pin `@staix/mcp-stdio` 0.5.0 (exact), matching `@staix/agent-mem` 0.43.0. Unknown-argument refusals from the MCP core now name the accepted fields ("; allowed: ..." or "; no arguments accepted"). Other tool texts and results are unchanged.
 - `vmem evidence` binds the report's own note read to the checked vault root and notes directory identities, as `--cross-store` sibling reads already do. A note path swapped during the read is refused. Bash and Zsh completion offer `graph snapshot`. A setup receipt-cleanup warning no longer claims a host change when none was made.
 - Use `@staix/mcp-stdio` 0.4.0 (exact pin) as the MCP stdio server core and delete the local JSON-RPC loop and argument validator (#304). Tool names, arguments and results are unchanged, with these recorded protocol differences:

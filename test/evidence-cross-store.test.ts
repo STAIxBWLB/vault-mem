@@ -225,3 +225,19 @@ test("an incomplete index or an agent-mem without the lookup keeps unverified_ex
   expect(unsupported.evidence.map(e => [e.status, e.reason])).toEqual([["unverified_external", "amem_lookup_unsupported"], ["unverified_external", "amem_lookup_unsupported"]]);
   expect(existsSync(join(f.memoryDir, "index-v6.db"))).toBe(false);
 });
+
+test("an agent-mem home over the host read bound is not looked up: unverified_external/read_budget, nothing read or written", async () => {
+  const f = withAmem();
+  f.cite(f.mine, "c", [{ source: `amem:${f.id}`, sha256: sha(LESSON), quote: "immutable identity" }]);
+  const before = tree(f.memoryDir);
+  const report = await crossStoreEvidenceReport(f.spec("mine"), "c", loadRegistry(f.home), ids => readAmemCuratedTexts(ids, { env: f.env, maxBytes: 1 }));
+  expect(report.evidence.map(e => [e.status, e.reason])).toEqual([["unverified_external", "read_budget"]]);
+  expect(tree(f.memoryDir)).toEqual(before);
+});
+
+test("the CLI marks verified_amem as ok, like the other verified statuses", async () => {
+  const f = withAmem();
+  f.cite(f.mine, "c", [{ source: `amem:${f.id}`, sha256: sha(LESSON), quote: "immutable identity" }]);
+  const text = (await runAsync(["evidence", "mine", "c", "--cross-store"], { ...f.env, NO_COLOR: "1" })).text;
+  expect(text).toMatch(/\n  ok 0: verified_amem; /);
+});
