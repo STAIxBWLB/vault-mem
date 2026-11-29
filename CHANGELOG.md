@@ -8,6 +8,7 @@
   - The package also negotiates `2025-11-25` (schema failures become `isError` tool results) and the stateless `2026-07-28` revision.
   - Bun 1.4.4 is now the minimum runtime, matching `@staix/mcp-stdio` 0.4.0's engine floor.
 - Update cli-output to 0.1.4.
+- Use `@staix/agent-hosts@0.2.0` for setup, including workspace Antigravity and legacy setup receipts. OpenCode and Gemini register MCP entries as user targets. `QWEN_HOME` expands `~` for MCP setup, an empty `JCODE_HOME` is refused, and JSON setup reports include host refusal codes. Requires Bun 1.4.4.
 
 ## [0.15.1] - 2026-11-24
 

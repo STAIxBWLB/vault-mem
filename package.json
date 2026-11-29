@@ -12,6 +12,7 @@
     "bun": ">=1.4.4"
   },
   "dependencies": {
+    "@staix/agent-hosts": "0.2.0",
     "@staix/agent-mem": ">=0.33.0 <1.0.0",
     "@staix/cli-output": "0.1.4",
     "@staix/mcp-stdio": "0.4.0"
