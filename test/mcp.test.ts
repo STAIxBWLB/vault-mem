@@ -195,7 +195,7 @@ test("MCP names the first rejected argument or tool without echoing argument val
     call("vmem_create", { ...base, body: "x".repeat(65537) }),
   ]);
   // The final body exceeds the transport frame too; its frame refusal remains independent.
-  expect(responses[0].error).toEqual({ code: -32602, message: "unknown argument: bogus" });
+  expect(responses[0].error).toEqual({ code: -32602, message: "unknown argument: bogus; allowed: vault, stem, type, domain, topics, description, title, body, source, confidence, status, created, ..." });
   expect(responses[1].error.message).toBe("stem: required");
   expect(responses[2].error.message).toBe("paths[1]: expected string");
   expect(responses[3].error.message).toContain("extra.field: expected");
