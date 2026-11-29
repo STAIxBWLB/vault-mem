@@ -7,6 +7,7 @@
   - `vault-mem-handler-throw`: a thrown handler failure returns the opaque text "Operation unavailable or refused; no partial result is shown." at the core. vmem tool handlers already turn every thrown error into a structured `{refused, issues}` result with its message, so vmem tool results and skill receipts are unchanged; oversized results keep the LIMIT refusal.
   - The package also negotiates `2025-11-25` (schema failures become `isError` tool results) and the stateless `2026-07-28` revision.
   - Bun 1.4.4 is now the minimum runtime, matching `@staix/mcp-stdio` 0.4.0's engine floor.
+- Enrichment uses a checkpointed base and append-only delta. The first intake migrates a legacy sidecar one way. vmem 0.15.x cannot read the segmented sidecar. Upgrade all installs sharing the vmem home before intake. The new version refuses to use coexisting legacy and segmented stores. This format change requires a minor release.
 - Update cli-output to 0.1.4.
 - Use `@staix/agent-hosts@0.2.0` for setup, including workspace Antigravity and legacy setup receipts. OpenCode and Gemini register MCP entries as user targets. `QWEN_HOME` expands `~` for MCP setup, an empty `JCODE_HOME` is refused, and JSON setup reports include host refusal codes. Requires Bun 1.4.4.
 - Add `vmem graph snapshot [<vault>] [--page TOKEN] [--semantic-k 1..20 --min-score 0..1] [--json]`. It returns the console Graph panel's `GraphSnapshotPage`/`SemanticGraphPage` pages with `capabilities.actions` on the CLI, so desktop callers can page the graph without the console plugin (#331).
