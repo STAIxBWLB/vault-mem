@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { AnalysisSnapshot } from "./analysis-types.ts";
 import { authoredLinkOffsets, noteKey } from "./links.ts";
+import { REPLY_ID_BYTES, STATELESS_RESULT } from "./assertions.ts";
 import { buildGraph, codePointCompare, graphBody, graphPath, legacyTarget, linkRelation, LEGACY_LINK, type GraphEdge, type GraphPathOptions } from "./vault-graph.ts";
 
 /** Occurrences kept per hop, and the bound on the complete encoded result (envelope and escaping included). */
@@ -128,11 +129,10 @@ function locate(notes: Map<string, { source: string; sha256: string }>, kept: Ca
 }
 /**
  * Bytes of the largest encoding a caller receives: the MCP JSON-RPC response wrapping the result as text content (a
- * superset of the CLI `--json` line), with room for a request id of up to ENVELOPE_ID_BYTES.
+ * superset of the CLI `--json` line), with room for the largest encoded request id and the stateless envelope.
  */
-const ENVELOPE_ID_BYTES = 128;
 export function encodedBytes(result: GraphExplanation): number {
-  return bytes(JSON.stringify({ jsonrpc: "2.0", id: "x".repeat(ENVELOPE_ID_BYTES), result: { content: [{ type: "text", text: JSON.stringify(result) }] } })) + 1;
+  return bytes(JSON.stringify({ jsonrpc: "2.0", id: "x".repeat(REPLY_ID_BYTES), result: { ...STATELESS_RESULT, content: [{ type: "text", text: JSON.stringify(result) }] } })) + 1;
 }
 
 /**

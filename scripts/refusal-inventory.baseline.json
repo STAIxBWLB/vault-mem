@@ -464,10 +464,6 @@
     "message": "unterminated grep class"
   },
   {
-    "file": "mcp.ts",
-    "message": "tool returned no result"
-  },
-  {
     "file": "org-commands.ts",
     "message": "promote: requires personal vault id, note and --to <org vault>"
   },
@@ -721,10 +717,6 @@
   },
   {
     "file": "setup.ts",
-    "message": "invalid TOML escape"
-  },
-  {
-    "file": "setup.ts",
     "message": "setup: --root must be an absolute path"
   },
   {
@@ -746,10 +738,6 @@
   {
     "file": "setup.ts",
     "message": "setup: ‹› is not a vault-mem install root"
-  },
-  {
-    "file": "setup.ts",
-    "message": "setup: ‹› must be absolute"
   },
   {
     "file": "setup.ts",
@@ -778,18 +766,6 @@
   {
     "file": "setup.ts",
     "message": "‹›: expected a plain file (links are refused)"
-  },
-  {
-    "file": "setup.ts",
-    "message": "‹›: expected an object"
-  },
-  {
-    "file": "setup.ts",
-    "message": "‹›: receipt belongs to ‹›, not ‹›"
-  },
-  {
-    "file": "setup.ts",
-    "message": "‹›: unreadable setup receipt"
   },
   {
     "file": "skills-install.ts",
