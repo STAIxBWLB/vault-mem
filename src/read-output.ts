@@ -118,8 +118,9 @@ export function pathText(r: GraphPath, o: TextOptions, c: { vault: string; maxHo
 export function evidenceText(r: EvidenceReport, o: TextOptions): string {
   const out = report("evidence", o).section("Evidence").kv([["Vault", r.vault], ["Note", r.note.path], ["Entries", r.evidence.length]]);
   if (!r.evidence.length) out.note("no evidence metadata");
-  for (const e of [...r.evidence].sort((a,b) => Number(b.status !== "verified") - Number(a.status !== "verified"))) {
-    const marker = e.status === "verified" ? "ok" : e.status === "unverified_external" ? "unknown" : e.status === "unsupported" ? "fail" : "warn";
+  const ok = (status: string) => status === "verified" || status === "verified_sibling_vault";
+  for (const e of [...r.evidence].sort((a,b) => Number(!ok(b.status)) - Number(!ok(a.status)))) {
+    const marker = ok(e.status) ? "ok" : e.status === "unverified_external" ? "unknown" : e.status === "unsupported" ? "fail" : "warn";
     out.bullet(marker, `${e.index}: ${e.status}${e.reason ? `; ${e.reason}` : ""}${e.match ? `; bytes ${e.match.start}..${e.match.end}` : ""}${e.source ? `; ${e.source}` : ""}`);
   }
   return done(out, o);

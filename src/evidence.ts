@@ -1,7 +1,9 @@
 import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
-import type { VaultSpec } from "./config.ts";
+import { unenforceablePii, type VaultSpec, type VmemConfig } from "./config.ts";
+import { loosenedCells, piiPolicy } from "./pii.ts";
+import { screenContent } from "./write-validation.ts";
 import { parseFrontmatter } from "./frontmatter.ts";
 import { canonicalPath, isDenied } from "./platform.ts";
 import { sourceReferences, sourceWorkspaceRoot, type SourceReference } from "./source.ts";
@@ -11,9 +13,9 @@ import { MAX_NOTE_BYTES, h2Sections } from "./vault-index.ts";
 export interface EvidenceEntry { source: string; sha256: string; quote: string; section?: string }
 export const EVIDENCE_SCHEMA_VERSION = 1;
 export const MAX_EVIDENCE_ENTRIES = 16, MAX_EVIDENCE_BYTES = 16 * 1024, MAX_QUOTE_BYTES = 2048, MAX_SECTION_BYTES = 1024;
-export type EvidenceStatus = "verified" | "stale" | "missing" | "ambiguous" | "unverified_external" | "unsupported";
+export type EvidenceStatus = "verified" | "stale" | "missing" | "ambiguous" | "unverified_external" | "unsupported" | "verified_sibling_vault";
 export type EvidenceReason = "sha_mismatch" | "source_not_found" | "quote_not_found" | "section_not_found" | "section_ambiguous" | "quote_ambiguous"
-  | "outside_vault" | "denied" | "oversized" | "invalid_utf8" | "not_a_file" | "unresolved_source_root" | "invalid_metadata" | "external_reference" | "read_budget";
+  | "outside_vault" | "denied" | "oversized" | "invalid_utf8" | "not_a_file" | "unresolved_source_root" | "invalid_metadata" | "external_reference" | "read_budget" | "pii_screen";
 export interface EvidenceResult {
   index: number;
   source: string | null;
@@ -80,7 +82,7 @@ export function parseEvidence(value: unknown, source: unknown): { entries: (Evid
 
 /** Read a plain file without following a final symlink, refusing over the note bound. */
 export interface EvidenceReadBudget { remainingBytes: number; remainingFiles: number }
-function boundedRead(file: string, budget?: EvidenceReadBudget): Buffer | "not_a_file" | "oversized" | "read_budget" {
+function boundedRead(file: string, budget?: EvidenceReadBudget, bound?: (fd: { dev: number; ino: number }) => boolean): Buffer | "not_a_file" | "oversized" | "read_budget" | "drift" {
   if (budget && budget.remainingBytes <= 0) return "read_budget";
   const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
@@ -92,6 +94,7 @@ function boundedRead(file: string, budget?: EvidenceReadBudget): Buffer | "not_a
     const buffer = Buffer.alloc(stat.size); let read = 0;
     while (read < stat.size) { const n = readSync(fd, buffer, read, stat.size - read, null); if (!n) break; read += n; }
     if (fstatSync(fd).size !== stat.size) return "oversized";
+    if (bound && !bound({ dev: Number(stat.dev), ino: Number(stat.ino) })) return "drift";
     return buffer.subarray(0, read);
   } finally { closeSync(fd); }
 }
@@ -139,9 +142,14 @@ export function verifyEvidenceEntry(vault: VaultSpec, entry: EvidenceEntry, inde
     data = cached ?? boundedRead(located.path, budget);
     if (!cached) reads?.set(located.path, data);
   } catch { return { ...base, status: "missing", reason: "source_not_found" }; }
+  if (data === "drift") return { ...base, reason: "outside_vault" };
   if (data === "not_a_file" || data === "oversized" || data === "read_budget") return { ...base, reason: data };
   let text: string;
   try { text = utf8.decode(data); } catch { return { ...base, reason: "invalid_utf8" }; }
+  return matchSource(base, data, text, entry);
+}
+/** Hash, section and quote checks of one entry against one source's bytes. */
+function matchSource(base: EvidenceResult, data: Buffer, text: string, entry: EvidenceEntry): EvidenceResult {
   const observed = sha256(data), seen = { ...base, observedSha256: observed };
   let start = 0, end = text.length;
   if (entry.section !== undefined) {
@@ -188,14 +196,18 @@ function noteFile(vault: VaultSpec, target: string, denyPaths: readonly string[]
  * Shared read provider for `vmem evidence` and `vmem_evidence`. Pass the vault spec freshly loaded from the registry:
  * the source root is rebound on every call. Writes nothing, takes no lock and keeps no cache.
  */
-export function evidenceReport(vault: VaultSpec, target: string, denyPaths: readonly string[] = []): EvidenceReport {
+/** One read of the report's note: its bytes, path and parsed frontmatter. Both reports derive from this one snapshot. */
+function noteSnapshot(vault: VaultSpec, target: string, denyPaths: readonly string[]): { path: string; data: Buffer; fm: Record<string, unknown> } {
   const file = noteFile(vault, target, denyPaths), data = boundedRead(file);
   if (typeof data === "string") throw Object.assign(new Error(`note: ${data === "oversized" ? "exceeds the 2 MiB read bound; split the note" : "not a regular file"}`), { code: "V09" });
   let text: string;
   try { text = utf8.decode(data); } catch { throw Object.assign(new Error(`note: not valid UTF-8; validate it with vmem check ${vault.id} <file>`), { code: "V01" }); }
   let fm: Record<string, unknown>;
   try { fm = parseFrontmatter(text).data; } catch { throw Object.assign(new Error(`note: frontmatter is not parseable; validate it with vmem check ${vault.id} <file>`), { code: "V01" }); }
-  const path = `notes/${file.slice(file.lastIndexOf(sep) + 1)}`;
+  return { path: `notes/${file.slice(file.lastIndexOf(sep) + 1)}`, data, fm };
+}
+export function evidenceReport(vault: VaultSpec, target: string, denyPaths: readonly string[] = []): EvidenceReport {
+  const { path, data, fm } = noteSnapshot(vault, target, denyPaths);
   return { schemaVersion: 1, vault: vault.id, note: { path, sha256: sha256(data) }, evidence: verifyNoteEvidence(vault, fm, denyPaths), truncated: false };
 }
 
@@ -219,4 +231,77 @@ export function screenEvidenceForTarget(value: unknown, source: unknown, target:
     else removed.push({ index, reason: located.reason === "denied" ? "denied" : "not_in_destination" });
   }
   return { kept: kept.length ? kept : undefined, removed };
+}
+
+/**
+ * Cross-store reference form (#329): `vault:<id>/<stem>` for a registered vault's flat note. `amem:` ids are not looked up:
+ * agent-mem has no read-only curated read yet (STAIxBWLB/agent-mem#680), so they keep their plain status.
+ */
+export function crossStoreTarget(source: string): { kind: "vault"; vault: string; stem: string } | undefined {
+  const vault = /^vault:([A-Za-z0-9][A-Za-z0-9_-]{0,63})\/([^/\\\0]{1,200})$/.exec(source);
+  if (vault && !vault[2]!.startsWith(".")) return { kind: "vault", vault: vault[1]!, stem: vault[2]!.replace(/\.md$/, "") };
+  return undefined;
+}
+/** Text from a looser-policy store may reach a stricter vault's report only after it passes that vault's screen. */
+function screened(text: string, source: VaultSpec, target: VaultSpec, config: VmemConfig): boolean {
+  // A policy this vmem cannot enforce is never relied on, on either side.
+  if (unenforceablePii(target) || unenforceablePii(source)) return false;
+  const looser = (source.kind === "personal" && target.kind === "org") || loosenedCells(piiPolicy(target), piiPolicy(source)).length > 0;
+  return !looser || !screenContent(text, target, config, "promotion").some(issue => issue.severity !== "warning");
+}
+/** One sibling-vault note's bytes, under the same flat-stem, deny-path, no-symlink and size rules as the report's own note. */
+/** @internal `afterRead` runs between the read and the identity re-check; tests use it to replace an ancestor mid-read. */
+export function siblingNote(vault: VaultSpec, stem: string, denyPaths: readonly string[], budget: EvidenceReadBudget, afterRead?: () => void): Buffer | EvidenceReason {
+  let root: string;
+  try { root = realpathSync(vault.path); } catch { return "source_not_found"; }
+  // The same guard as the report's own note: a registered root replaced by a symlink is refused, not followed.
+  if (root !== resolve(vault.path)) return "outside_vault";
+  const file = join(root, "notes", `${stem}.md`);
+  if (isDenied(file, [...denyPaths])) return "denied";
+  // Node has no openat: bind the read to the checked identities instead. Root, notes directory and leaf are recorded by
+  // lstat before the open and re-checked after the read; the leaf must be the opened descriptor. Any drift is refused.
+  const parts = [root, join(root, "notes"), file];
+  const identities: Array<{ dev: number; ino: number }> = [];
+  for (const part of parts) {
+    try { const st = lstatSync(part); if (st.isSymbolicLink()) return "outside_vault"; identities.push({ dev: Number(st.dev), ino: Number(st.ino) }); } catch { return "source_not_found"; }
+  }
+  const same = (a: { dev: number; ino: number } | undefined, b: { dev: number; ino: number }) => a !== undefined && a.dev === b.dev && a.ino === b.ino;
+  const stillBound = (opened: { dev: number; ino: number }) => (afterRead?.(), true) && same(identities[2], opened) && parts.every((part, i) => {
+    try { const st = lstatSync(part); return !st.isSymbolicLink() && same(identities[i], { dev: Number(st.dev), ino: Number(st.ino) }); } catch { return false; }
+  }) && (() => { try { return realpathSync(file) === file; } catch { return false; } })();
+  if (budget.remainingFiles <= 0) return "read_budget";
+  budget.remainingFiles--;
+  let read: ReturnType<typeof boundedRead>;
+  try { read = boundedRead(file, budget, stillBound); } catch { return "source_not_found"; }
+  return read === "drift" ? "outside_vault" : read;
+}
+/**
+ * `vmem evidence --cross-store` and `vmem_evidence` with crossStore: the same report, with `vault:<id>/<stem>` entries checked
+ * against a registered vault's flat note (`verified_sibling_vault`). Text from a looser-policy vault is used for a stricter
+ * vault only after that vault's PII screen (else `unsupported`/`pii_screen`). URLs, memory ids and unregistered vaults keep
+ * their plain status. Read-only and offline: no network I/O, no store opened, nothing written.
+ */
+export function crossStoreEvidenceReport(vault: VaultSpec, target: string, config: VmemConfig): EvidenceReport {
+  const denyPaths = config.denyPaths ?? [], { path, data, fm } = noteSnapshot(vault, target, denyPaths);
+  const report: EvidenceReport = { schemaVersion: 1, vault: vault.id, note: { path, sha256: sha256(data) }, evidence: verifyNoteEvidence(vault, fm, denyPaths), truncated: false };
+  const parsed = parseEvidence(fm.evidence, fm.source);
+  if (parsed.problem) return report;
+  const budget: EvidenceReadBudget = { remainingBytes: 16 * MAX_NOTE_BYTES, remainingFiles: MAX_EVIDENCE_ENTRIES };
+  const evidence = report.evidence.map((result, index) => {
+    const entry = parsed.entries[index];
+    const found = entry && !("problem" in entry) ? crossStoreTarget(entry.source) : undefined;
+    if (!entry || "problem" in entry || !found) return result;
+    const sibling = config.vaults.find(v => v.id === found.vault);
+    if (!sibling) return result;
+    const base: EvidenceResult = { ...result, status: "unsupported" };
+    delete base.reason;
+    const read = siblingNote(sibling, found.stem, denyPaths, budget);
+    if (typeof read === "string") return read === "source_not_found" ? { ...base, status: "missing" as const, reason: read } : { ...base, reason: read };
+    let text: string;
+    try { text = utf8.decode(read); } catch { return { ...base, reason: "invalid_utf8" as const }; }
+    if (!screened(text, sibling, vault, config)) return { ...base, reason: "pii_screen" as const };
+    const matched = matchSource(base, read, text, entry);
+    return matched.status === "verified" ? { ...matched, status: "verified_sibling_vault" as const } : matched;
+  });
+  return { ...report, evidence };
 }
