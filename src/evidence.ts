@@ -288,7 +288,7 @@ export function siblingNote(vault: VaultSpec, stem: string, denyPaths: readonly 
   return read === "drift" ? "outside_vault" : read;
 }
 /** The seam's read-only curated lookup (`readAmemCuratedTexts`), injected so this module never loads the agent-mem root. */
-export type AmemCuratedReader = (ids: string[]) => Promise<{ texts: Map<string, string>; incomplete: boolean; supported: boolean; overBudget?: boolean }>;
+export type AmemCuratedReader = (ids: string[]) => Promise<{ texts: Map<string, string>; incomplete: boolean; supported: boolean }>;
 /**
  * `vmem evidence --cross-store` and `vmem_evidence` with crossStore: the same report, with `amem:`/`mem:` entries checked
  * against agent-mem's read-only curated lookup (`verified_amem`, `mismatch_amem`, or `missing`/`amem_entry_absent` on a complete
@@ -315,7 +315,6 @@ export async function crossStoreEvidenceReport(vault: VaultSpec, target: string,
       const text = amem.texts.get(found.id);
       if (text === undefined) {
         // Absent on a complete answer is missing (policy-withheld looks the same); a partial or unavailable answer claims nothing.
-        if (amem.overBudget) return { ...result, status: "unverified_external" as const, reason: "read_budget" as const };
         if (!amem.supported) return { ...result, status: "unverified_external" as const, reason: "amem_lookup_unsupported" as const };
         if (amem.incomplete) return { ...result, status: "unverified_external" as const, reason: "amem_index_incomplete" as const };
         return { ...base, status: "missing" as const, reason: "amem_entry_absent" as const };

@@ -2,7 +2,12 @@
 
 ## [Unreleased]
 
-- `vmem evidence --cross-store` (MCP `crossStore`) now checks `amem:`/`mem:` entries through agent-mem's read-only `readCuratedEntries`, available in agent-mem 0.43.0 or later: `verified_amem`, `mismatch_amem`, or `missing`/`amem_entry_absent`. An incomplete index or an older agent-mem keeps `unverified_external` (`amem_index_incomplete`, `amem_lookup_unsupported`). A home over the 64 MiB host read bound is not looked up (`read_budget`). Nothing is written to the agent-mem home (#329).
+- `vmem evidence --cross-store` (MCP `crossStore`) now checks `amem:`/`mem:` entries through agent-mem's read-only `readCuratedEntries`, available in agent-mem 0.44.0 or later, the first release whose curated freshness scan is held to a per-call read budget: `verified_amem`, `mismatch_amem`, or `missing`/`amem_entry_absent`. An incomplete index (including a scan that runs out of budget) keeps `unverified_external` (`amem_index_incomplete`), and an older agent-mem keeps it with `amem_lookup_unsupported`. Nothing is written to the agent-mem home (#329).
+
+## [0.16.0] - 2026-11-29
+
+- N-1: 0.15.1 and 0.16.0 share the note and spec index files and config format 6. They do not share the enrichment sidecar: 0.16.0 migrates a legacy sidecar one way to a segmented base and delta on the first intake, and 0.15.x cannot read that sidecar, so upgrade every install sharing the vmem home before enrichment intake. 0.16.0 reads and retires 0.15.x per-host setup receipts. CLI: `vmem graph snapshot` and `vmem evidence --cross-store` are new; `--json` output and exit codes of existing commands are unchanged, except that a refused action in `vmem setup --json` can carry an optional host refusal `code`. MCP: tool names are unchanged, `vmem_evidence` adds `crossStore`, unknown-tool and unknown-argument refusal texts change as described below, and protocols `2025-11-25` and `2026-07-28` are added. Bun 1.4.4 is the minimum runtime.
+
 - Pin `@staix/mcp-stdio` 0.5.0 (exact), matching `@staix/agent-mem` 0.43.0. Unknown-argument refusals from the MCP core now name the accepted fields ("; allowed: ..." or "; no arguments accepted"). Other tool texts and results are unchanged.
 - `vmem evidence` binds the report's own note read to the checked vault root and notes directory identities, as `--cross-store` sibling reads already do. A note path swapped during the read is refused. Bash and Zsh completion offer `graph snapshot`. A setup receipt-cleanup warning no longer claims a host change when none was made.
 - Use `@staix/mcp-stdio` 0.4.0 (exact pin) as the MCP stdio server core and delete the local JSON-RPC loop and argument validator (#304). Tool names, arguments and results are unchanged, with these recorded protocol differences:
@@ -15,6 +20,7 @@
 - Update cli-output to 0.1.4.
 - Use `@staix/agent-hosts@0.2.0` for setup, including workspace Antigravity and legacy setup receipts. OpenCode and Gemini register MCP entries as user targets. `QWEN_HOME` expands `~` for MCP setup, an empty `JCODE_HOME` is refused, and JSON setup reports include host refusal codes. Requires Bun 1.4.4.
 - Add `vmem graph snapshot [<vault>] [--page TOKEN] [--semantic-k 1..20 --min-score 0..1] [--json]`. It returns the console Graph panel's `GraphSnapshotPage`/`SemanticGraphPage` pages with `capabilities.actions` on the CLI, so desktop callers can page the graph without the console plugin (#331).
+- `vmem skills mine` reads only matching capture event kinds and timestamps within its bounded window with agent-mem 0.43.0. Older compatible hosts use the existing bounded read (#329).
 
 ## [0.15.1] - 2026-11-24
 
