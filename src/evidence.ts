@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
-import type { VaultSpec, VmemConfig } from "./config.ts";
+import { unenforceablePii, type VaultSpec, type VmemConfig } from "./config.ts";
 import { loosenedCells, piiPolicy } from "./pii.ts";
 import { screenContent } from "./write-validation.ts";
 import { parseFrontmatter } from "./frontmatter.ts";
@@ -194,14 +194,18 @@ function noteFile(vault: VaultSpec, target: string, denyPaths: readonly string[]
  * Shared read provider for `vmem evidence` and `vmem_evidence`. Pass the vault spec freshly loaded from the registry:
  * the source root is rebound on every call. Writes nothing, takes no lock and keeps no cache.
  */
-export function evidenceReport(vault: VaultSpec, target: string, denyPaths: readonly string[] = []): EvidenceReport {
+/** One read of the report's note: its bytes, path and parsed frontmatter. Both reports derive from this one snapshot. */
+function noteSnapshot(vault: VaultSpec, target: string, denyPaths: readonly string[]): { path: string; data: Buffer; fm: Record<string, unknown> } {
   const file = noteFile(vault, target, denyPaths), data = boundedRead(file);
   if (typeof data === "string") throw Object.assign(new Error(`note: ${data === "oversized" ? "exceeds the 2 MiB read bound; split the note" : "not a regular file"}`), { code: "V09" });
   let text: string;
   try { text = utf8.decode(data); } catch { throw Object.assign(new Error(`note: not valid UTF-8; validate it with vmem check ${vault.id} <file>`), { code: "V01" }); }
   let fm: Record<string, unknown>;
   try { fm = parseFrontmatter(text).data; } catch { throw Object.assign(new Error(`note: frontmatter is not parseable; validate it with vmem check ${vault.id} <file>`), { code: "V01" }); }
-  const path = `notes/${file.slice(file.lastIndexOf(sep) + 1)}`;
+  return { path: `notes/${file.slice(file.lastIndexOf(sep) + 1)}`, data, fm };
+}
+export function evidenceReport(vault: VaultSpec, target: string, denyPaths: readonly string[] = []): EvidenceReport {
+  const { path, data, fm } = noteSnapshot(vault, target, denyPaths);
   return { schemaVersion: 1, vault: vault.id, note: { path, sha256: sha256(data) }, evidence: verifyNoteEvidence(vault, fm, denyPaths), truncated: false };
 }
 
@@ -237,6 +241,8 @@ export function crossStoreTarget(source: string): { kind: "amem"; id: string } |
 }
 /** Text from a looser-policy store may reach a stricter vault's report only after it passes that vault's screen. */
 function screened(text: string, source: VaultSpec | "amem", target: VaultSpec, config: VmemConfig): boolean {
+  // A policy this vmem cannot enforce is never relied on, on either side.
+  if (unenforceablePii(target) || (source !== "amem" && unenforceablePii(source))) return false;
   const looser = source === "amem" ? target.kind === "org" : (source.kind === "personal" && target.kind === "org") || loosenedCells(piiPolicy(target), piiPolicy(source)).length > 0;
   return !looser || !screenContent(text, target, config, "promotion").some(issue => issue.severity !== "warning");
 }
@@ -244,6 +250,8 @@ function screened(text: string, source: VaultSpec | "amem", target: VaultSpec, c
 function siblingNote(vault: VaultSpec, stem: string, denyPaths: readonly string[], budget: EvidenceReadBudget): Buffer | EvidenceReason {
   let root: string;
   try { root = realpathSync(vault.path); } catch { return "source_not_found"; }
+  // The same guard as the report's own note: a registered root replaced by a symlink is refused, not followed.
+  if (root !== resolve(vault.path)) return "outside_vault";
   const file = join(root, "notes", `${stem}.md`);
   if (isDenied(file, [...denyPaths])) return "denied";
   for (const part of [join(root, "notes"), file]) {
@@ -262,10 +270,9 @@ export type AmemEntryReader = (ids: string[]) => Promise<Map<string, string>>;
  * Offline: no network I/O; reads nothing it does not need, writes nothing.
  */
 export async function crossStoreEvidenceReport(vault: VaultSpec, target: string, config: VmemConfig, readAmem: AmemEntryReader): Promise<EvidenceReport> {
-  const denyPaths = config.denyPaths ?? [], report = evidenceReport(vault, target, denyPaths);
-  const file = noteFile(vault, target, denyPaths), data = boundedRead(file);
-  if (typeof data === "string") return report;
-  const fm = parseFrontmatter(utf8.decode(data)).data, parsed = parseEvidence(fm.evidence, fm.source);
+  const denyPaths = config.denyPaths ?? [], { path, data, fm } = noteSnapshot(vault, target, denyPaths);
+  const report: EvidenceReport = { schemaVersion: 1, vault: vault.id, note: { path, sha256: sha256(data) }, evidence: verifyNoteEvidence(vault, fm, denyPaths), truncated: false };
+  const parsed = parseEvidence(fm.evidence, fm.source);
   if (parsed.problem) return report;
   const targets = parsed.entries.map(entry => "problem" in entry ? undefined : crossStoreTarget(entry.source));
   const ids = [...new Set(targets.flatMap(t => t?.kind === "amem" ? [t.id] : []))];

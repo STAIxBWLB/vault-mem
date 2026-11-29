@@ -124,3 +124,36 @@ test("a note without cross-store entries does not load agent-mem", async () => {
   expect(called).toBe(0);
   expect(report.evidence[0]!.status).toBe("verified_sibling_vault");
 });
+
+test("an unenforceable PII policy on either side refuses cross-store text with pii_screen", async () => {
+  const f = await fixture();
+  const { readFileSync } = await import("node:fs");
+  const file = join(f.home, "vmem.config.json"), config = JSON.parse(readFileSync(file, "utf8"));
+  config.version = 99; config.vaults.find((v: { id: string }) => v.id === "other").pii = { email: "deny", futureCell: "deny" };
+  writeFileSync(file, JSON.stringify(config));
+  f.cite(f.mine, "c", [{ source: "vault:other/lantern", sha256: sha(SIBLING), quote: "Lanterns guide" }]);
+  const report = await crossStoreEvidenceReport(f.spec("mine"), "c", loadRegistry(f.home), f.reader);
+  expect(report.evidence.map(e => [e.status, e.reason])).toEqual([["unsupported", "pii_screen"]]);
+});
+
+test("a sibling vault whose registered root was replaced by a symlink is refused, not followed", async () => {
+  const f = await fixture();
+  const { renameSync, symlinkSync } = await import("node:fs");
+  const otherRoot = join(f.root, "other"), moved = join(f.root, "elsewhere");
+  renameSync(otherRoot, moved); symlinkSync(moved, otherRoot);
+  f.cite(f.mine, "c", [{ source: "vault:other/lantern", sha256: sha(SIBLING), quote: "Lanterns guide" }]);
+  const report = await crossStoreEvidenceReport(f.spec("mine"), "c", loadRegistry(f.home), f.reader);
+  expect(report.evidence.map(e => [e.status, e.reason])).toEqual([["unsupported", "outside_vault"]]);
+});
+
+test("the report and its cross-store entries come from one note snapshot", async () => {
+  const f = await fixture();
+  const first = [{ source: `amem:${f.id}`, sha256: sha(LESSON), quote: "immutable identity" }, { source: "vault:other/lantern", sha256: sha(SIBLING), quote: "Lanterns guide" }];
+  f.cite(f.mine, "c", first);
+  const { readFileSync } = await import("node:fs");
+  const before = readFileSync(join(f.mine, "c.md"));
+  // The note is rewritten (entries reordered) while the amem lookup runs; the result must still match the first snapshot.
+  const report = await crossStoreEvidenceReport(f.spec("mine"), "c", loadRegistry(f.home), async ids => { f.cite(f.mine, "c", [...first].reverse()); return f.reader(ids); });
+  expect(report.note.sha256).toBe(sha(before.toString()));
+  expect(report.evidence.map(e => [e.source, e.status])).toEqual([[`amem:${f.id}`, "verified_amem"], ["vault:other/lantern", "verified_sibling_vault"]]);
+});
