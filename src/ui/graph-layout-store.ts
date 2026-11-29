@@ -53,12 +53,12 @@ function parsePositions(input: unknown): Positions {
   return positions;
 }
 
-const inspect = () => new Error("graph layout cache is linked, changed, unreadable or not private; inspect VMEM_HOME/graph-layouts and retry");
+const inspect = (cause?: unknown) => new Error("graph layout cache is linked, changed, unreadable or not private; inspect VMEM_HOME/graph-layouts and retry", { cause });
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
 const owned = (stat: Stats) => (stat.mode & 0o077) === 0 && (typeof process.getuid !== "function" || stat.uid === process.getuid());
 const identity = (stat: Stats) => `${stat.dev}:${stat.ino}`;
 function statPath(path: string) {
-  try { return lstatSync(path); } catch (error) { if (missing(error)) return undefined; throw inspect(); }
+  try { return lstatSync(path); } catch (error) { if (missing(error)) return undefined; throw inspect(error); }
 }
 function inside(parent: string, child: string): boolean {
   const path = relative(parent, child);
@@ -68,11 +68,14 @@ function inside(parent: string, child: string): boolean {
 function location(home: string, vault: VaultSpec, config: VmemConfig, layout: GraphLayoutRequest) {
   if (!/^[a-z][a-z0-9-]{0,31}(?![\s\S])/.test(vault.id))
     throw new Error("graph layout vault id is invalid; select a registered vault");
-  const configured = resolve(home), homeStat = statPath(configured);
-  if (!homeStat?.isDirectory()) throw inspect();
+  const configured = resolve(home);
   let root: string, roots: string[];
-  try { root = realpathSync(configured); roots = config.vaults.map(item => realpathSync(item.path)); }
-  catch { throw new Error("graph layout home or a registered vault is unavailable; restore the directory and retry"); }
+  try { root = realpathSync(configured); }
+  catch (cause) { throw new Error("graph layout home is unavailable; restore VMEM_HOME and retry", { cause }); }
+  const homeStat = statPath(root);
+  if (!homeStat?.isDirectory()) throw new Error("graph layout home is not a directory; restore VMEM_HOME and retry");
+  try { roots = config.vaults.map(item => realpathSync(item.path)); }
+  catch (cause) { throw new Error("graph layout cannot resolve a registered vault root; restore the vault or unregister it and retry", { cause }); }
   const vaultStat = statPath(vault.path);
   if (!vaultStat?.isDirectory() || realpathSync(vault.path) !== vault.path)
     throw new Error("graph layout vault root is linked or changed; inspect the registered vault path");
@@ -97,7 +100,7 @@ function privateDirectories(loc: ReturnType<typeof location>, create: boolean) {
     let stat = statPath(directory);
     if (!stat && create) {
       try { mkdirSync(directory, { mode: 0o700 }); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw inspect(); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw inspect(error); }
       stat = statPath(directory);
     }
     if (!stat && !create) return undefined;
@@ -138,7 +141,7 @@ export function readGraphLayout(home: string, vault: VaultSpec, config: VmemConf
       if (binding !== loc.binding) return undefined;
       return { savedRevision, savedAt, positions: parsePositions(positions) };
     } finally { closeSync(fd); }
-  } catch { throw inspect(); }
+  } catch (error) { throw inspect(error); }
 }
 
 export function saveGraphLayout(home: string, vault: VaultSpec, config: VmemConfig, input: unknown): void {
@@ -169,9 +172,9 @@ export function saveGraphLayout(home: string, vault: VaultSpec, config: VmemConf
     fsyncSync(fd);
     validateTarget();
     publishFile(path, { kind: "rename", temp }, () => { published = true; });
-  } catch {
-    if (published) throw new Error("graph layout was published but its path changed; inspect VMEM_HOME/graph-layouts before retrying");
-    throw inspect();
+  } catch (cause) {
+    if (published) throw new Error("graph layout was published but its path changed; inspect VMEM_HOME/graph-layouts before retrying", { cause });
+    throw inspect(cause);
   } finally {
     if (fd !== undefined) {
       try {

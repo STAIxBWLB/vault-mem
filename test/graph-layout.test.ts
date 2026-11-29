@@ -52,10 +52,12 @@ test("invalid layouts and unsafe cache directories are refused before writing", 
   } finally { f.close(); }
 });
 
-test("console saves layouts in one action and serves surviving ids after revision drift", async () => {
+test.each(["direct", "symlinked"] as const)("console round trip and revision drift with a %s home", async (mode) => {
   const f = fixture(), prior = process.env.VMEM_HOME;
-  process.env.VMEM_HOME = f.home;
   try {
+    const alias = join(f.root, "home-link");
+    if (mode === "symlinked") symlinkSync(f.home, alias);
+    process.env.VMEM_HOME = mode === "symlinked" ? alias : f.home;
     for (const id of ["alpha", "beta"]) writeFileSync(join(f.notes, id + ".md"), "# Synthetic\n");
     const provider = await plugin.open({ home: f.root, log: () => {} });
     try {
