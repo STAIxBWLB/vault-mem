@@ -39,7 +39,7 @@ const ENVELOPE_ID_BYTES = 128;
 export const REPLY_ID_BYTES = 1200;
 /** Fields @staix/mcp-stdio adds to a stateless (2026-07-28) result after the handler returns, with room for a 64-byte server version. */
 export const STATELESS_RESULT = { resultType: "complete", _meta: { "io.modelcontextprotocol/serverInfo": { name: "vmem", version: "x".repeat(64) } } } as const;
-/** Bytes of `value` as a complete JSON-RPC frame (128-byte id, MCP text content, newline), as `src/graph-evidence.ts#encodedBytes`. */
+/** Bytes of `value` as a complete JSON-RPC frame (a 128-byte request id; a result echoes a REPLY_ID_BYTES id and carries STATELESS_RESULT; MCP text content, newline), as `src/graph-evidence.ts#encodedBytes`. */
 export function assertFrameBytes(value: unknown, kind: "request" | "result" = "request"): number {
   const frame = kind === "request" ? { jsonrpc: "2.0", id: "x".repeat(ENVELOPE_ID_BYTES), method: "tools/call", params: { name: "vmem_assert", arguments: value } }
     : { jsonrpc: "2.0", id: "x".repeat(REPLY_ID_BYTES), result: { ...STATELESS_RESULT, content: [{ type: "text", text: JSON.stringify(value) }] } };

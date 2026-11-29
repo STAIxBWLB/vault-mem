@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- `vmem evidence` binds the report's own note read to the checked vault root and notes directory identities, as `--cross-store` sibling reads already do. A note path swapped during the read is refused. Bash and Zsh completion offer `graph snapshot`. A setup receipt-cleanup warning no longer claims a host change when none was made.
 - Use `@staix/mcp-stdio` 0.4.0 (exact pin) as the MCP stdio server core and delete the local JSON-RPC loop and argument validator (#304). Tool names, arguments and results are unchanged, with these recorded protocol differences:
   - `vault-mem-unknown-tool`: an unknown tool is refused with the package text "Invalid tool name or arguments" instead of "unknown tool: <name>".
   - `vault-mem-handler-throw`: a thrown handler failure returns the opaque text "Operation unavailable or refused; no partial result is shown." at the core. vmem tool handlers already turn every thrown error into a structured `{refused, issues}` result with its message, so vmem tool results and skill receipts are unchanged; oversized results keep the LIMIT refusal.

@@ -85,7 +85,7 @@ function retireLegacyReceipt(action: SetupAction, file: string): void {
   try { rmSync(file, { force: true }); }
   catch {
     // A later apply finds the package receipt and skips legacy lookup, so this file is not retried.
-    const note = `the host entry change was applied, but the superseded legacy receipt could not be removed at ${file}; fix the receipt directory permissions and delete that file`;
+    const note = `the superseded legacy receipt could not be removed at ${file}; fix the receipt directory permissions and delete that file`;
     action.reason = action.reason ? `${action.reason}; ${note}` : note;
   }
 }
