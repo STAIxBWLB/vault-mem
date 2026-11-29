@@ -189,8 +189,9 @@ test("amem entries verify, mismatch or are missing, and the agent-mem home is no
     { source: `mem:${f.id}`, sha256: "0".repeat(64), quote: "immutable identity" },
     { source: `amem:${"c".repeat(32)}`, sha256: sha(LESSON), quote: "immutable identity" },
   ]);
+  // Whether -wal/-shm survive the writer's close varies by platform, so the proof is the unchanged tree, not their presence.
   const before = tree(f.memoryDir);
-  expect(before.some(line => line.includes("-wal "))).toBe(true);
+  expect(before.length).toBeGreaterThan(0);
   const report = await crossStoreEvidenceReport(f.spec("mine"), "c", loadRegistry(f.home), f.reader);
   expect(report.evidence.map(e => [e.status, e.reason])).toEqual([["verified_amem", undefined], ["mismatch_amem", "sha_mismatch"], ["missing", "amem_entry_absent"]]);
   expect(JSON.stringify(report)).not.toContain("immutable identity stable");
