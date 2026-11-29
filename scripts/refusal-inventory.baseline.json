@@ -41,10 +41,6 @@
   },
   {
     "file": "analysis-commands.ts",
-    "message": "graph: use build <vault>, neighbors <vault> <stem>, path <vault> <from> <to> or explain <vault> <from> <to>"
-  },
-  {
-    "file": "analysis-commands.ts",
     "message": "lint: requires one vault id"
   },
   {

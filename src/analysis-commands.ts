@@ -4,6 +4,7 @@ import { analysisWriteText, explainText, lintText, neighborsText, pathText } fro
 import { buildGraph, graphNeighbors, graphPath } from "./vault-graph.ts";
 import { explainGraphPath } from "./graph-evidence.ts";
 import { writeAnalysisReports } from "./analysis-reports.ts";
+import { runGraphSnapshot } from "./graph-snapshot-command.ts";
 import { PLAIN, UsageError, type TextOptions } from "./text-output.ts";
 
 const OPTION_SCOPE: Record<string, string> = {
@@ -11,6 +12,7 @@ const OPTION_SCOPE: Record<string, string> = {
   "--note": "lint", "--write": "lint", "--workspace": "graph build", "--dry-run": "lint --write and graph build",
 };
 export function runAnalysisCommand(command: string, args: string[], home: string, env: NodeJS.ProcessEnv = process.env, text: TextOptions = PLAIN): { text: string; code: number } {
+  if (command === "graph" && args[0] === "snapshot") return runGraphSnapshot(args.slice(1), home, text);
   const values: Record<string,string> = {}, flags = new Set<string>(), positional: string[] = [];
   for (let i=0;i<args.length;i++) {
     const word = args[i]!;
@@ -55,7 +57,7 @@ export function runAnalysisCommand(command: string, args: string[], home: string
     const result = graphPath(buildGraph(snapshot),positional[1]!,positional[2]!,{maxHops,viaHubs,...(relation === undefined ? {} : {relation})});
     return {text:flags.has("--json") ? JSON.stringify(result) : pathText(result,text,{vault:positional[0]!,maxHops,viaHubs,relation}),code:0};
   }
-  if (action !== "neighbors" || positional.length !== 2) throw new UsageError("graph: use build <vault>, neighbors <vault> <stem>, path <vault> <from> <to> or explain <vault> <from> <to>");
+  if (action !== "neighbors" || positional.length !== 2) throw new UsageError("graph: use build <vault>, neighbors <vault> <stem>, path <vault> <from> <to>, explain <vault> <from> <to> or snapshot [<vault>]; see vmem help graph");
   const hops = Number(values["--hops"] ?? 1), limit = Number(values["--limit"] ?? 50);
   if ((hops !== 1 && hops !== 2) || !Number.isInteger(limit) || limit < 1 || limit > 500) throw new UsageError("graph neighbors: hops 1..2, limit 1..500");
   const {snapshot} = analysisInput(home,positional[0]!);
