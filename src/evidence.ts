@@ -13,9 +13,10 @@ import { MAX_NOTE_BYTES, h2Sections } from "./vault-index.ts";
 export interface EvidenceEntry { source: string; sha256: string; quote: string; section?: string }
 export const EVIDENCE_SCHEMA_VERSION = 1;
 export const MAX_EVIDENCE_ENTRIES = 16, MAX_EVIDENCE_BYTES = 16 * 1024, MAX_QUOTE_BYTES = 2048, MAX_SECTION_BYTES = 1024;
-export type EvidenceStatus = "verified" | "stale" | "missing" | "ambiguous" | "unverified_external" | "unsupported" | "verified_sibling_vault";
+export type EvidenceStatus = "verified" | "stale" | "missing" | "ambiguous" | "unverified_external" | "unsupported" | "verified_amem" | "mismatch_amem" | "verified_sibling_vault";
 export type EvidenceReason = "sha_mismatch" | "source_not_found" | "quote_not_found" | "section_not_found" | "section_ambiguous" | "quote_ambiguous"
-  | "outside_vault" | "denied" | "oversized" | "invalid_utf8" | "not_a_file" | "unresolved_source_root" | "invalid_metadata" | "external_reference" | "read_budget" | "pii_screen";
+  | "outside_vault" | "denied" | "oversized" | "invalid_utf8" | "not_a_file" | "unresolved_source_root" | "invalid_metadata" | "external_reference" | "read_budget" | "pii_screen"
+  | "amem_entry_absent" | "amem_index_incomplete" | "amem_lookup_unsupported";
 export interface EvidenceResult {
   index: number;
   source: string | null;
@@ -253,20 +254,19 @@ export function screenEvidenceForTarget(value: unknown, source: unknown, target:
   return { kept: kept.length ? kept : undefined, removed };
 }
 
-/**
- * Cross-store reference form (#329): `vault:<id>/<stem>` for a registered vault's flat note. `amem:` ids are not looked up:
- * agent-mem has no read-only curated read yet (STAIxBWLB/agent-mem#680), so they keep their plain status.
- */
-export function crossStoreTarget(source: string): { kind: "vault"; vault: string; stem: string } | undefined {
+/** Cross-store reference forms (#329): `amem:<32 hex>` or `mem:<32 hex>` for a curated agent-mem entry, `vault:<id>/<stem>` for a registered vault's flat note. */
+export function crossStoreTarget(source: string): { kind: "amem"; id: string } | { kind: "vault"; vault: string; stem: string } | undefined {
+  const amem = /^a?mem:([a-f0-9]{32})$/.exec(source);
+  if (amem) return { kind: "amem", id: amem[1]! };
   const vault = /^vault:([A-Za-z0-9][A-Za-z0-9_-]{0,63})\/([^/\\\0]{1,200})$/.exec(source);
   if (vault && !vault[2]!.startsWith(".")) return { kind: "vault", vault: vault[1]!, stem: vault[2]!.replace(/\.md$/, "") };
   return undefined;
 }
 /** Text from a looser-policy store may reach a stricter vault's report only after it passes that vault's screen. */
-function screened(text: string, source: VaultSpec, target: VaultSpec, config: VmemConfig): boolean {
-  // A policy this vmem cannot enforce is never relied on, on either side.
-  if (unenforceablePii(target) || unenforceablePii(source)) return false;
-  const looser = (source.kind === "personal" && target.kind === "org") || loosenedCells(piiPolicy(target), piiPolicy(source)).length > 0;
+function screened(text: string, source: VaultSpec | "amem", target: VaultSpec, config: VmemConfig): boolean {
+  // A policy this vmem cannot enforce is never relied on, on either side. Agent memory counts as personal.
+  if (unenforceablePii(target) || (source !== "amem" && unenforceablePii(source))) return false;
+  const looser = source === "amem" ? target.kind === "org" : (source.kind === "personal" && target.kind === "org") || loosenedCells(piiPolicy(target), piiPolicy(source)).length > 0;
   return !looser || !screenContent(text, target, config, "promotion").some(issue => issue.severity !== "warning");
 }
 /** One sibling-vault note's bytes, under the same flat-stem, deny-path, no-symlink and size rules as the report's own note. */
@@ -287,32 +287,51 @@ export function siblingNote(vault: VaultSpec, stem: string, denyPaths: readonly 
   try { read = boundedRead(file, budget, binding.bound); } catch { return "source_not_found"; }
   return read === "drift" ? "outside_vault" : read;
 }
+/** The seam's read-only curated lookup (`readAmemCuratedTexts`), injected so this module never loads the agent-mem root. */
+export type AmemCuratedReader = (ids: string[]) => Promise<{ texts: Map<string, string>; incomplete: boolean; supported: boolean }>;
 /**
- * `vmem evidence --cross-store` and `vmem_evidence` with crossStore: the same report, with `vault:<id>/<stem>` entries checked
- * against a registered vault's flat note (`verified_sibling_vault`). Text from a looser-policy vault is used for a stricter
- * vault only after that vault's PII screen (else `unsupported`/`pii_screen`). URLs, memory ids and unregistered vaults keep
- * their plain status. Read-only and offline: no network I/O, no store opened, nothing written.
+ * `vmem evidence --cross-store` and `vmem_evidence` with crossStore: the same report, with `amem:`/`mem:` entries checked
+ * against agent-mem's read-only curated lookup (`verified_amem`, `mismatch_amem`, or `missing`/`amem_entry_absent` on a complete
+ * answer) and `vault:<id>/<stem>` entries against a registered vault's flat note (`verified_sibling_vault`). An incomplete answer
+ * or an agent-mem without the lookup keeps `unverified_external`. Text from a looser-policy source is used for a stricter vault
+ * only after that vault's PII screen (else `unsupported`/`pii_screen`). Read-only and offline: no network I/O, nothing written.
  */
-export function crossStoreEvidenceReport(vault: VaultSpec, target: string, config: VmemConfig): EvidenceReport {
+export async function crossStoreEvidenceReport(vault: VaultSpec, target: string, config: VmemConfig, readAmem?: AmemCuratedReader): Promise<EvidenceReport> {
   const denyPaths = config.denyPaths ?? [], { path, data, fm } = noteSnapshot(vault, target, denyPaths);
   const report: EvidenceReport = { schemaVersion: 1, vault: vault.id, note: { path, sha256: sha256(data) }, evidence: verifyNoteEvidence(vault, fm, denyPaths), truncated: false };
   const parsed = parseEvidence(fm.evidence, fm.source);
   if (parsed.problem) return report;
+  const targets = parsed.entries.map(entry => "problem" in entry ? undefined : crossStoreTarget(entry.source));
+  const ids = [...new Set(targets.flatMap(t => t?.kind === "amem" ? [t.id] : []))];
+  const amem = ids.length && readAmem ? await readAmem(ids) : { texts: new Map<string, string>(), incomplete: true, supported: false };
   const budget: EvidenceReadBudget = { remainingBytes: 16 * MAX_NOTE_BYTES, remainingFiles: MAX_EVIDENCE_ENTRIES };
   const evidence = report.evidence.map((result, index) => {
-    const entry = parsed.entries[index];
-    const found = entry && !("problem" in entry) ? crossStoreTarget(entry.source) : undefined;
+    const entry = parsed.entries[index], found = targets[index];
     if (!entry || "problem" in entry || !found) return result;
-    const sibling = config.vaults.find(v => v.id === found.vault);
-    if (!sibling) return result;
     const base: EvidenceResult = { ...result, status: "unsupported" };
     delete base.reason;
-    const read = siblingNote(sibling, found.stem, denyPaths, budget);
-    if (typeof read === "string") return read === "source_not_found" ? { ...base, status: "missing" as const, reason: read } : { ...base, reason: read };
+    let bytes: Buffer, source: VaultSpec | "amem";
+    if (found.kind === "amem") {
+      const text = amem.texts.get(found.id);
+      if (text === undefined) {
+        // Absent on a complete answer is missing (policy-withheld looks the same); a partial or unavailable answer claims nothing.
+        if (!amem.supported) return { ...result, status: "unverified_external" as const, reason: "amem_lookup_unsupported" as const };
+        if (amem.incomplete) return { ...result, status: "unverified_external" as const, reason: "amem_index_incomplete" as const };
+        return { ...base, status: "missing" as const, reason: "amem_entry_absent" as const };
+      }
+      bytes = Buffer.from(text); source = "amem";
+    } else {
+      const sibling = config.vaults.find(v => v.id === found.vault);
+      if (!sibling) return result;
+      const read = siblingNote(sibling, found.stem, denyPaths, budget);
+      if (typeof read === "string") return read === "source_not_found" ? { ...base, status: "missing" as const, reason: read } : { ...base, reason: read };
+      bytes = read; source = sibling;
+    }
     let text: string;
-    try { text = utf8.decode(read); } catch { return { ...base, reason: "invalid_utf8" as const }; }
-    if (!screened(text, sibling, vault, config)) return { ...base, reason: "pii_screen" as const };
-    const matched = matchSource(base, read, text, entry);
+    try { text = utf8.decode(bytes); } catch { return { ...base, reason: "invalid_utf8" as const }; }
+    if (!screened(text, source, vault, config)) return { ...base, reason: "pii_screen" as const };
+    const matched = matchSource(base, bytes, text, entry);
+    if (found.kind === "amem") return { ...matched, status: matched.status === "verified" ? "verified_amem" as const : "mismatch_amem" as const };
     return matched.status === "verified" ? { ...matched, status: "verified_sibling_vault" as const } : matched;
   });
   return { ...report, evidence };

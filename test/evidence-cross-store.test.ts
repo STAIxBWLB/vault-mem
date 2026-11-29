@@ -1,9 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { addVault, loadRegistry } from "../src/registry.ts";
+import { MemoryStore } from "@staix/agent-mem";
+import { readAmemCuratedTexts } from "../src/amem/seam.ts";
 import { crossStoreEvidenceReport, evidenceReport, noteSnapshot, siblingNote } from "../src/evidence.ts";
 import { run, runAsync } from "../src/cli.ts";
 import { createVaultMcp } from "../src/mcp-vault.ts";
@@ -36,7 +38,7 @@ function fixture() {
   return { root, home, env, mine, team, other, cite, spec };
 }
 
-test("without --cross-store output is unchanged; with it sibling entries verify and amem ids keep their plain status", async () => {
+test("without --cross-store output is unchanged; with it sibling entries verify and amem ids are looked up", async () => {
   const f = fixture();
   f.cite(f.mine, "c", [
     { source: `amem:${AMEM_ID}`, sha256: sha("x"), quote: "immutable identity" },
@@ -51,31 +53,33 @@ test("without --cross-store output is unchanged; with it sibling entries verify 
   const mcp = createVaultMcp(f.home, f.env);
   expect(await mcp.handlers.vmem_evidence!({ vault: "mine", path: "c" })).toEqual(plain);
 
-  const report = crossStoreEvidenceReport(f.spec("mine"), "c", loadRegistry(f.home));
+  const report = await crossStoreEvidenceReport(f.spec("mine"), "c", loadRegistry(f.home));
   expect(report.evidence.map(e => [e.status, e.reason])).toEqual([
-    ["unverified_external", "external_reference"], ["unverified_external", "external_reference"], ["verified_sibling_vault", undefined],
+    ["unverified_external", "amem_lookup_unsupported"], ["unverified_external", "amem_lookup_unsupported"], ["verified_sibling_vault", undefined],
     ["unverified_external", "external_reference"], ["unverified_external", "external_reference"],
   ]);
-  expect(report.evidence.slice(0, 2)).toEqual(plain.evidence.slice(0, 2));
+  // The CLI and MCP pass the seam's lookup; with no agent-mem home that answer is complete, so the ids are missing.
+  const looked = await crossStoreEvidenceReport(f.spec("mine"), "c", loadRegistry(f.home), ids => readAmemCuratedTexts(ids, { env: f.env }));
+  expect(looked.evidence.slice(0, 2).map(e => [e.status, e.reason])).toEqual([["missing", "amem_entry_absent"], ["missing", "amem_entry_absent"]]);
   expect(JSON.stringify(report)).not.toContain("Lanterns guide");
-  expect(JSON.parse((await runAsync(["evidence", "mine", "c", "--cross-store", "--json"], f.env)).text)).toEqual(report);
-  expect(await mcp.handlers.vmem_evidence!({ vault: "mine", path: "c", crossStore: true })).toEqual(report);
+  expect(JSON.parse((await runAsync(["evidence", "mine", "c", "--cross-store", "--json"], f.env)).text)).toEqual(looked);
+  expect(await mcp.handlers.vmem_evidence!({ vault: "mine", path: "c", crossStore: true })).toEqual(looked);
   expect((await runAsync(["evidence", "mine", "c", "--cross-store"], f.env)).text).toContain("verified_sibling_vault");
 });
 
-test("org target: personal text is used only after the org PII screen", () => {
+test("org target: personal text is used only after the org PII screen", async () => {
   const f = fixture();
   f.cite(f.team, "c", [
     { source: "vault:mine/contact", sha256: sha(PRIVATE), quote: "Reach the crew" },
     { source: "vault:mine/lantern", sha256: sha(SIBLING), quote: "Lanterns guide" },
   ]);
-  const report = crossStoreEvidenceReport(f.spec("team"), "c", loadRegistry(f.home));
+  const report = await crossStoreEvidenceReport(f.spec("team"), "c", loadRegistry(f.home));
   expect(report.evidence.map(e => [e.status, e.reason])).toEqual([["unsupported", "pii_screen"], ["verified_sibling_vault", undefined]]);
   expect(report.evidence[0]!.observedSha256).toBeUndefined();
   expect(JSON.stringify(report)).not.toContain("crew@example.com");
 });
 
-test("sibling reads keep deny paths, flat stems and the no-symlink rule", () => {
+test("sibling reads keep deny paths, flat stems and the no-symlink rule", async () => {
   const f = fixture();
   symlinkSync(join(f.other, "lantern.md"), join(f.other, "linked.md"));
   f.cite(f.mine, "c", [
@@ -83,7 +87,7 @@ test("sibling reads keep deny paths, flat stems and the no-symlink rule", () => 
     { source: "vault:other/absent", sha256: sha(SIBLING), quote: "Lanterns guide" },
     { source: "vault:other/lantern", sha256: sha(SIBLING), quote: "not in the note" },
   ]);
-  const report = crossStoreEvidenceReport(f.spec("mine"), "c", loadRegistry(f.home));
+  const report = await crossStoreEvidenceReport(f.spec("mine"), "c", loadRegistry(f.home));
   expect(report.evidence.map(e => [e.status, e.reason])).toEqual([["unsupported", "outside_vault"], ["missing", "source_not_found"], ["missing", "quote_not_found"]]);
 });
 
@@ -98,32 +102,32 @@ test("cross-store evidence never reaches the network and creates no agent-mem ho
   globalThis.fetch = (() => { throw new Error("network I/O reached"); }) as unknown as typeof fetch;
   try {
     const report = JSON.parse((await runAsync(["evidence", "mine", "c", "--cross-store", "--json"], f.env)).text);
-    expect(report.evidence.map((e: { status: string }) => e.status)).toEqual(["unverified_external", "unverified_external", "verified_sibling_vault"]);
+    expect(report.evidence.map((e: { status: string }) => e.status)).toEqual(["unverified_external", "missing", "verified_sibling_vault"]);
   } finally { globalThis.fetch = original; }
   const { existsSync } = await import("node:fs");
   expect(existsSync(f.env.AMEM_HOME)).toBe(false);
 });
 
-test("an unenforceable PII policy on either side refuses cross-store text with pii_screen", () => {
+test("an unenforceable PII policy on either side refuses cross-store text with pii_screen", async () => {
   const f = fixture();
   const file = join(f.home, "vmem.config.json"), config = JSON.parse(readFileSync(file, "utf8"));
   config.version = 99; config.vaults.find((v: { id: string }) => v.id === "other").pii = { email: "deny", futureCell: "deny" };
   writeFileSync(file, JSON.stringify(config));
   f.cite(f.mine, "c", [{ source: "vault:other/lantern", sha256: sha(SIBLING), quote: "Lanterns guide" }]);
-  const report = crossStoreEvidenceReport(f.spec("mine"), "c", loadRegistry(f.home));
+  const report = await crossStoreEvidenceReport(f.spec("mine"), "c", loadRegistry(f.home));
   expect(report.evidence.map(e => [e.status, e.reason])).toEqual([["unsupported", "pii_screen"]]);
 });
 
-test("a sibling vault whose registered root was replaced by a symlink is refused, not followed", () => {
+test("a sibling vault whose registered root was replaced by a symlink is refused, not followed", async () => {
   const f = fixture();
   const otherRoot = join(f.root, "other"), moved = join(f.root, "elsewhere");
   renameSync(otherRoot, moved); symlinkSync(moved, otherRoot);
   f.cite(f.mine, "c", [{ source: "vault:other/lantern", sha256: sha(SIBLING), quote: "Lanterns guide" }]);
-  const report = crossStoreEvidenceReport(f.spec("mine"), "c", loadRegistry(f.home));
+  const report = await crossStoreEvidenceReport(f.spec("mine"), "c", loadRegistry(f.home));
   expect(report.evidence.map(e => [e.status, e.reason])).toEqual([["unsupported", "outside_vault"]]);
 });
 
-test("the report and its cross-store entries come from one note snapshot", () => {
+test("the report and its cross-store entries come from one note snapshot", async () => {
   const f = fixture();
   const entries = [{ source: "https://example.invalid/a", sha256: "1".repeat(64), quote: "anything" }, { source: "vault:other/lantern", sha256: sha(SIBLING), quote: "Lanterns guide" }];
   f.cite(f.mine, "c", entries);
@@ -131,7 +135,7 @@ test("the report and its cross-store entries come from one note snapshot", () =>
   // Rewriting the note (entries reordered) during the sibling read must not attach a result to the wrong entry.
   const config = loadRegistry(f.home);
   const vaults = config.vaults.map(v => v.id !== "other" ? v : new Proxy(v, { get(target, key) { if (key === "path") f.cite(f.mine, "c", [...entries].reverse()); return Reflect.get(target, key); } }));
-  const report = crossStoreEvidenceReport(f.spec("mine"), "c", { ...config, vaults });
+  const report = await crossStoreEvidenceReport(f.spec("mine"), "c", { ...config, vaults });
   expect(report.note.sha256).toBe(sha(before.toString()));
   expect(report.evidence.map(e => [e.source, e.status])).toEqual([["https://example.invalid/a", "unverified_external"], ["vault:other/lantern", "verified_sibling_vault"]]);
 });
@@ -158,4 +162,66 @@ test("the report's own note read is bound to the checked root and notes identiti
     const swap = () => { const copy = `${target}.copy`; mkdirSync(ancestor ? copy : join(copy, "notes"), { recursive: true }); writeFileSync(join(ancestor ? copy : join(copy, "notes"), "c.md"), body); renameSync(target, outside); renameSync(copy, target); };
     expect(() => noteSnapshot(f.spec("mine"), "c", [], swap)).toThrow("the note path changed during the read");
   }
+});
+
+// agent-mem entries through the read-only readCuratedEntries (agent-mem 0.43.0 or later).
+const LESSON = "Explicit generation witnesses keep immutable identity stable across rebuilds.";
+function withAmem() {
+  const f = fixture(), memoryDir = f.env.AMEM_HOME;
+  const store = new MemoryStore({ memoryDir, deferPromotions: true });
+  const id = store.note({ op: "note", project: "github.com/synthetic/evidence-lab", scope: "project", tier: "long", kind: "decision", peer: "person", title: "Witnesses", text: LESSON, about: ["path:src/storage.ts"], source: "person" });
+  store.close();
+  const reader = (ids: string[]) => readAmemCuratedTexts(ids, { env: f.env });
+  return { ...f, id, memoryDir, reader };
+}
+/** Names, sizes and mtimes of every file under the agent-mem home, -wal and -shm included. */
+function tree(dir: string, prefix = ""): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap(e => {
+    const path = join(dir, e.name), stat = lstatSync(path);
+    return e.isDirectory() ? [`${prefix}${e.name}/ ${stat.mtimeMs}`, ...tree(path, `${prefix}${e.name}/`)] : [`${prefix}${e.name} ${stat.size} ${stat.mtimeMs}`];
+  }).sort();
+}
+
+test("amem entries verify, mismatch or are missing, and the agent-mem home is not written", async () => {
+  const f = withAmem();
+  f.cite(f.mine, "c", [
+    { source: `amem:${f.id}`, sha256: sha(LESSON), quote: "immutable identity" },
+    { source: `mem:${f.id}`, sha256: "0".repeat(64), quote: "immutable identity" },
+    { source: `amem:${"c".repeat(32)}`, sha256: sha(LESSON), quote: "immutable identity" },
+  ]);
+  const before = tree(f.memoryDir);
+  expect(before.some(line => line.includes("-wal "))).toBe(true);
+  const report = await crossStoreEvidenceReport(f.spec("mine"), "c", loadRegistry(f.home), f.reader);
+  expect(report.evidence.map(e => [e.status, e.reason])).toEqual([["verified_amem", undefined], ["mismatch_amem", "sha_mismatch"], ["missing", "amem_entry_absent"]]);
+  expect(JSON.stringify(report)).not.toContain("immutable identity stable");
+  expect(JSON.parse((await runAsync(["evidence", "mine", "c", "--cross-store", "--json"], f.env)).text)).toEqual(report);
+  expect(await createVaultMcp(f.home, f.env).handlers.vmem_evidence!({ vault: "mine", path: "c", crossStore: true })).toEqual(report);
+  expect(tree(f.memoryDir)).toEqual(before);
+});
+
+test("org target refuses personal agent-mem text that fails the org PII screen", async () => {
+  const f = fixture(), memoryDir = f.env.AMEM_HOME;
+  const text = "Reach the crew at crew@example.com about the witnesses.";
+  const store = new MemoryStore({ memoryDir, deferPromotions: true });
+  const id = store.note({ op: "note", project: "github.com/synthetic/evidence-lab", scope: "project", tier: "long", kind: "decision", peer: "person", title: "Contact", text, about: ["path:src/storage.ts"], source: "person" });
+  store.close();
+  // A stub stands in for the lookup so the org vault's screen, not agent-mem's own policy, is what refuses.
+  f.cite(f.team, "c", [{ source: `amem:${id}`, sha256: sha(text), quote: "Reach the crew" }]);
+  const report = await crossStoreEvidenceReport(f.spec("team"), "c", loadRegistry(f.home), async () => ({ texts: new Map([[id, text]]), incomplete: false, supported: true }));
+  expect(report.evidence.map(e => [e.status, e.reason])).toEqual([["unsupported", "pii_screen"]]);
+  expect(report.evidence[0]!.observedSha256).toBeUndefined();
+  expect(JSON.stringify(report)).not.toContain("crew@example.com");
+});
+
+test("an incomplete index or an agent-mem without the lookup keeps unverified_external, never missing", async () => {
+  const f = withAmem();
+  f.cite(f.mine, "c", [{ source: `amem:${f.id}`, sha256: sha(LESSON), quote: "immutable identity" }, { source: `amem:${"c".repeat(32)}`, sha256: sha(LESSON), quote: "x" }]);
+  for (const name of readdirSync(f.memoryDir)) if (name.startsWith("index-")) rmSync(join(f.memoryDir, name));
+  const before = tree(f.memoryDir);
+  const incomplete = await crossStoreEvidenceReport(f.spec("mine"), "c", loadRegistry(f.home), f.reader);
+  expect(incomplete.evidence.map(e => [e.status, e.reason])).toEqual([["unverified_external", "amem_index_incomplete"], ["unverified_external", "amem_index_incomplete"]]);
+  expect(tree(f.memoryDir)).toEqual(before);
+  const unsupported = await crossStoreEvidenceReport(f.spec("mine"), "c", loadRegistry(f.home), async () => ({ texts: new Map(), incomplete: true, supported: false }));
+  expect(unsupported.evidence.map(e => [e.status, e.reason])).toEqual([["unverified_external", "amem_lookup_unsupported"], ["unverified_external", "amem_lookup_unsupported"]]);
+  expect(existsSync(join(f.memoryDir, "index-v6.db"))).toBe(false);
 });

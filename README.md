@@ -73,7 +73,7 @@ Each installed directory has a `.vmem-skill.json` ownership marker with its pack
 - Live cutover of an existing vault writer: outside this repository (see Status).
 - File watching, model calls and embeddings: reads and writes are deterministic and offline.
 - Cross-vault links: `[[x]]` always resolves inside its own vault.
-- Evidence verification of URLs and of files outside a registered vault's `notes/`: those entries are stored and reported `unverified_external` or `unsupported`, never fetched. Registered sibling vault notes (`vault:<id>/<stem>`) are checked only with the opt-in `vmem evidence --cross-store` (MCP `crossStore`). Agent-mem ids (`mem:`, `amem:`) are not looked up: that waits for a read-only curated read in agent-mem.
+- Evidence verification of URLs and of files outside a registered vault's `notes/`: those entries are stored and reported `unverified_external` or `unsupported`, never fetched. Registered sibling vault notes (`vault:<id>/<stem>`) are checked only with the opt-in `vmem evidence --cross-store` (MCP `crossStore`). With the same flag, agent-mem ids (`mem:`, `amem:`) are checked read-only and offline through agent-mem 0.43.0 or later; with an older agent-mem or an incomplete index they stay `unverified_external`.
 - Scheduled or automatic sync and push.
 - Rewriting assertion bytes out of Git history, other clones or remotes: `vmem assertions purge` removes a payload from the journal in the working tree, and complete erasure needs a history rewrite outside vmem.
 - An event-filtered capture read for skill mining.
