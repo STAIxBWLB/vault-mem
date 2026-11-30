@@ -2,6 +2,7 @@
  * Console plugin (api 1) for acon: STAIxBWLB/agent-console contract, UX per vault-mem#48.
  * The provider reuses the `vmem mcp` handlers in process, so the console acts with exactly the MCP rights and checks.
  */
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { ActionResult, Change, ConsolePlugin, ConsoleProvider } from "@staix/agent-console/contract";
 import { analysisInput } from "../analysis-input.ts";
@@ -11,9 +12,10 @@ import { validArguments } from "../mcp.ts";
 import { listPromotionCandidates } from "../promote.ts";
 import { changeSettings, settingsSnapshot, loadRegistry } from "../registry.ts";
 import { createSnapshotRevision, createPromoteSnapshot, nextSnapshotCursor } from "./snapshot-cache.ts";
-import { CONSOLE_ACTIONS, loadGraphAssembly, resolveGraphPage, assembleSemanticPages, resolveSemanticPage } from "./graph-snapshot.ts";
+import { CONSOLE_ACTIONS, loadGraphAssembly, resolveGraphPage, assembleSemanticPages, resolveSemanticPage, resolveLayoutPage } from "./graph-snapshot.ts";
 import type { GraphSnapshotAssembly } from "./graph-snapshot.ts";
-import type { SemanticGraphPage } from "./panel-types.ts";
+import { graphLayoutRequest, readGraphLayout, saveGraphLayout, type SavedGraphLayout } from "./graph-layout-store.ts";
+import type { GraphLayoutRequest, LayoutGraphPage, SemanticGraphPage } from "./panel-types.ts";
 import { enrichmentStoreStamp } from "../enrichment-store.ts";
 import { assertionCoverageWarnings } from "./panel-types.ts";
 import type { AssertionsReadResult } from "../assertion-read.ts";
@@ -28,7 +30,7 @@ const VERSION = (JSON.parse(asset("../../package.json")) as { version: string })
 const LINT_ERRORS: LintCode[] = ["L01", "L02", "L13"];
 const CACHE_MS = 60_000;
 /** Revision-bound assemblies, shared between concurrent requests and bounded to two vaults. */
-export function createGraphSnapshotCache(revision: (vault: string) => number | string, load: (vault: string) => Promise<GraphSnapshotAssembly>, now: () => number = Date.now) {
+export function createGraphSnapshotCache(revision: (vault: string) => number | string, load: (vault: string) => Promise<GraphSnapshotAssembly>, now: () => number = Date.now, readLayout?: (vault: string, layout: GraphLayoutRequest) => SavedGraphLayout | undefined) {
   type Entry = { stamp: number | string; at: number; assembly: GraphSnapshotAssembly; cursors: Map<string, number>; semantic: Map<string, SemanticGraphPage[]> };
   const cache = new Map<string, Entry>(), flights = new Map<string, Promise<Entry>>();
   return {
@@ -50,9 +52,14 @@ export function createGraphSnapshotCache(revision: (vault: string) => number | s
       cache.delete(vault); cache.set(vault, entry);
       while (cache.size > 2) cache.delete(cache.keys().next().value!);
       if (args.page !== undefined && typeof args.page !== "string") throw new Error("graph page is invalid; restart from the first page");
-      let page: ReturnType<typeof resolveGraphPage> | SemanticGraphPage;
+      let page: ReturnType<typeof resolveGraphPage> | SemanticGraphPage | LayoutGraphPage;
       let query = "";
-      if (args.semantic !== undefined) {
+      if (args.layout !== undefined) {
+        if (args.semantic !== undefined) throw new Error("graph layout and semantic edge requests cannot be combined; request positions or edges separately");
+        const layout = graphLayoutRequest(args.layout);
+        page = resolveLayoutPage(entry.assembly, layout, readLayout?.(vault, layout), args.page as string | undefined);
+        query = createHash("sha256").update(JSON.stringify(page)).digest("hex");
+      } else if (args.semantic !== undefined) {
         const options = args.semantic;
         if (!options || typeof options !== "object" || Array.isArray(options) || Object.keys(options).some(key => key !== "k" && key !== "minScore")) throw new Error("graph semantic: supply k and minScore; correct the parameters and restart");
         const { k, minScore } = options as Record<string, unknown>;
@@ -217,6 +224,10 @@ export const plugin: ConsolePlugin = {
     };
     const graph = createGraphSnapshotCache(graphStamp, async id => {
       return loadGraphAssembly(home, id, mcp.vaults.find(v => v.id === id)!);
+    }, Date.now, (id, layout) => {
+      const config = loadRegistry(home), vault = config.vaults.find(v => v.id === id);
+      if (!vault) throw new Error("graph layout vault is no longer registered; select a registered vault");
+      return readGraphLayout(home, vault, config, layout);
     });
     const inbox = createInboxSnapshot(home, mcp.vaults, ctx.log, undefined, revision.current);
     // One cursor for the whole Promote failure: a fresh one per failed scan would rebuild the panel every poll.
@@ -383,6 +394,16 @@ export const plugin: ConsolePlugin = {
       async action(input) {
         const args = input as Args, confirmed = input.confirmed === true, fingerprint = str(input.fingerprint);
         switch (input.action) {
+          case "graph-layout-save": {
+            try {
+              const config = loadRegistry(home), vault = config.vaults.find(v => v.id === args.vault);
+              if (!vault) return { ok: false, error: "graph layout vault is missing or unregistered; send a registered vault id" };
+              saveGraphLayout(home, vault, config, args);
+              return { ok: true };
+            } catch (error) {
+              return { ok: false, error: error instanceof Error ? error.message : "graph layout save failed; inspect VMEM_HOME and retry" };
+            }
+          }
           case "settings": {
             const vault = vaultOf(args);
             if (!vault) return { ok: false, error: "settings: no selected vault; select a registered vault" };
@@ -487,5 +508,5 @@ export const plugin: ConsolePlugin = {
 };
 
 export default plugin;
-export type { ProposalState, ProposalsSnapshot, AssertionsSnapshot, HistorySnapshot, CoverageWarning, GraphSnapshotPage, GraphPanelPage, GraphNodeColumns, GraphEdgeColumns, SemanticGraphPage } from "./panel-types.ts";
+export type { ProposalState, ProposalsSnapshot, AssertionsSnapshot, HistorySnapshot, CoverageWarning, GraphSnapshotPage, GraphPanelPage, GraphNodeColumns, GraphEdgeColumns, SemanticGraphPage, GraphLayoutRequest, LayoutGraphPage } from "./panel-types.ts";
 export { assertionCoverageWarnings } from "./panel-types.ts";

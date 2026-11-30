@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Serve cached graph coordinates in the console as paged positions. The `graph-layout-save` action stores client-computed layouts privately and keeps coordinates for surviving nodes after graph changes (#343).
+
 ## [0.16.0] - 2026-11-29
 
 - N-1: 0.15.1 and 0.16.0 share the note and spec index files and config format 6. They do not share the enrichment sidecar: 0.16.0 migrates a legacy sidecar one way to a segmented base and delta on the first intake, and 0.15.x cannot read that sidecar, so upgrade every install sharing the vmem home before enrichment intake. 0.16.0 reads and retires 0.15.x per-host setup receipts. CLI: `vmem graph snapshot` and `vmem evidence --cross-store` are new; `--json` output and exit codes of existing commands are unchanged, except that a refused action in `vmem setup --json` can carry an optional host refusal `code`. MCP: tool names are unchanged, `vmem_evidence` adds `crossStore`, unknown-tool and unknown-argument refusal texts change as described below, and protocols `2025-11-25` and `2026-07-28` are added. Bun 1.4.4 is the minimum runtime.

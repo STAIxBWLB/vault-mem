@@ -65,3 +65,13 @@ export interface SemanticGraphPage {
 }
 /** The provider attaches a numeric cursor for console conditional polling. */
 export type GraphPanelPage = GraphSnapshotPage & { cursor: number };
+
+export type GraphLayoutRequest = { kind: "structural" } | { kind: "semantic"; k: number; minScore: number };
+export interface LayoutGraphPage {
+  schema: 1; vault: string; revision: string; kind: "positions";
+  layout: GraphLayoutRequest["kind"]; params: { k: number; minScore: number } | null;
+  savedRevision: string; savedAt: string;
+  offset: number; count: number;
+  positions: { id: string[]; x: number[]; y: number[] };
+  next: string | null;
+}
