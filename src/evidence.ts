@@ -294,7 +294,8 @@ export type AmemCuratedReader = (ids: string[]) => Promise<{ texts: Map<string, 
  * against agent-mem's read-only curated lookup (`verified_amem`, `mismatch_amem`, or `missing`/`amem_entry_absent` on a complete
  * answer) and `vault:<id>/<stem>` entries against a registered vault's flat note (`verified_sibling_vault`). An incomplete answer
  * or an agent-mem without the lookup keeps `unverified_external`. Text from a looser-policy source is used for a stricter vault
- * only after that vault's PII screen (else `unsupported`/`pii_screen`). Read-only and offline: no network I/O, nothing written.
+ * only after that vault's PII screen (else `unsupported`/`pii_screen`). Offline, with no network I/O. Nothing is written to a vault or
+ * the agent-mem home; agent-mem may read a WAL-pending index through a private temporary copy that it removes.
  */
 export async function crossStoreEvidenceReport(vault: VaultSpec, target: string, config: VmemConfig, readAmem?: AmemCuratedReader): Promise<EvidenceReport> {
   const denyPaths = config.denyPaths ?? [], { path, data, fm } = noteSnapshot(vault, target, denyPaths);
