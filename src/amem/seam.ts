@@ -55,6 +55,32 @@ export async function openAmem(options: AmemOptions = {}): Promise<AmemSeam> {
     close() { store.close(); },
   };
 }
+/** Result of a cross-store curated lookup: screened texts by id, whether the answer may be partial, and whether agent-mem has the read-only API. */
+export interface AmemCuratedTexts { texts: Map<string, string>; incomplete: boolean; supported: boolean }
+/** First agent-mem release whose curated freshness scan is charged to the per-call read budget (agent-mem#692); older ones are not looked up. */
+export const AMEM_CURATED_MIN_VERSION = "0.44.0";
+/**
+ * Cross-store evidence (#329): curated entry texts by id through agent-mem's read-only `readCuratedEntries` (AMEM_CURATED_MIN_VERSION or later).
+ * It opens no MemoryStore or shard store and writes nothing to the memory home. An agent-mem below that version, a prerelease, or one
+ * without the export answers `supported: false`. Ids are 32 hex with an optional `amem:`/`mem:` prefix; a policy-declined id is absent.
+ */
+export async function readAmemCuratedTexts(ids: readonly string[], options: { env?: NodeJS.ProcessEnv; piiPatterns?: string[]; version?: string } = {}): Promise<AmemCuratedTexts> {
+  const texts = new Map<string, string>(), wanted = [...new Set(ids.map(id => id.replace(/^a?mem:/, "")).filter(id => ID.test(id)))];
+  if (!wanted.length) return { texts, incomplete: false, supported: true };
+  const amem = await loadAmem();
+  const api = amem as unknown as { readCuratedEntries?: (base: string, ids: readonly string[], options: { policy: unknown }) => Promise<{ entries: Map<string, View>; incomplete: boolean }>; READ_CURATED_MAX_IDS?: number };
+  if (typeof api.readCuratedEntries !== "function" || !Bun.semver.satisfies(options.version ?? amemVersion(), `>=${AMEM_CURATED_MIN_VERSION}`)) return { texts, incomplete: true, supported: false };
+  const base = amem.memoryHome(options.env ?? process.env);
+  const policy = amem.createStandalonePolicy({ ...(options.piiPatterns?.length ? { piiPatterns: [...options.piiPatterns] } : {}) });
+  const chunk = api.READ_CURATED_MAX_IDS ?? 256;
+  let incomplete = false;
+  for (let at = 0; at < wanted.length; at += chunk) {
+    const result = await api.readCuratedEntries(base, wanted.slice(at, at + chunk), { policy });
+    if (result.incomplete) incomplete = true;
+    for (const [id, entry] of result.entries) texts.set(id, entry.text);
+  }
+  return { texts, incomplete, supported: true };
+}
 export interface MineAmemRecord { source: "curated" | "capture"; kind: string; at: string; text: string; project: string }
 /** `recordOutside*`: main-session `Record` rows below a truncated shard's read window, summed over shards; `Capped` and `Unavailable` count shards whose answer is a lower bound or absent. */
 export interface MineAmemRead { records: MineAmemRecord[]; projects: string[]; screened: number; truncatedCapture: number; unreadable: number; malformedRecord: number; recordOutsideWindow: number; recordOutsideCapped: number; recordOutsideUnavailable: number }

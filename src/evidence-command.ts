@@ -3,7 +3,7 @@ import { evidenceText } from "./read-output.ts";
 import { loadRegistry } from "./registry.ts";
 import { PLAIN, UsageError, type TextOptions } from "./text-output.ts";
 
-/** `vmem evidence <vault> <note> --cross-store [--json]` (#329): sibling-vault entries only, read-only. */
+/** `vmem evidence <vault> <note> --cross-store [--json]` (#329), read-only. The agent-mem root loads only when an entry names a memory id. */
 export async function runCrossStoreEvidence(args: string[], home: string, env: NodeJS.ProcessEnv = process.env, text: TextOptions = PLAIN): Promise<{ text: string; code: number }> {
   const flags = new Set<string>(), positional: string[] = [];
   for (const arg of args) {
@@ -14,6 +14,9 @@ export async function runCrossStoreEvidence(args: string[], home: string, env: N
   if (positional.length !== 2) throw new UsageError("evidence: requires vault id and query/target; use vmem evidence <vault> <note> --cross-store");
   const registry = loadRegistry(home), vault = registry.vaults.find(v => v.id === positional[0]);
   if (!vault) throw new Error("evidence: unknown vault id; list registered vaults with vmem status");
-  const report = crossStoreEvidenceReport(vault, positional[1]!, registry);
+  const report = await crossStoreEvidenceReport(vault, positional[1]!, registry, async ids => {
+    const { readAmemCuratedTexts } = await import("./amem/seam.ts");
+    return readAmemCuratedTexts(ids, { env, ...(registry.piiPatterns?.length ? { piiPatterns: registry.piiPatterns } : {}) });
+  });
   return { text: flags.has("--json") ? JSON.stringify(report) : evidenceText(report, text), code: 0 };
 }
