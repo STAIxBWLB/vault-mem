@@ -3,7 +3,6 @@
 ## [Unreleased]
 
 - Pin agent-console to the revision that accepts plugin action JSON bodies up to 4 MiB so the browser can save a 10,000-position graph layout in one request (#343).
-
 - Serve cached graph coordinates in the console as paged positions. The `graph-layout-save` action stores client-computed layouts privately and keeps coordinates for surviving nodes after graph changes (#343).
 
 ## [0.16.0] - 2026-11-29
