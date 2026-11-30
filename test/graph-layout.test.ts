@@ -97,6 +97,60 @@ test.each(["direct", "symlinked"] as const)("console round trip and revision dri
   }
 });
 
+test("the pinned console action route saves 10,000 graph positions in one request", async () => {
+  // The console typechecks its server with DOM types. Keep its source out of vmem's typecheck.
+  const consoleServer = "../node_modules/@staix/agent-console/src/server.ts";
+  type Provider = Awaited<ReturnType<typeof plugin.open>>;
+  const { startServer } = await import(consoleServer) as {
+    startServer(options: {
+      plugins: { tool: string; file: string; status: "ready"; manifest: typeof plugin.manifest; provider: Provider }[];
+      version: string;
+      pluginsDir: string;
+      log: () => void;
+    }): { origin: string; issue(): string; stop(): Promise<void> };
+  };
+  const f = fixture(), prior = process.env.VMEM_HOME;
+  let provider: Provider | undefined;
+  let server: ReturnType<typeof startServer> | undefined;
+  try {
+    process.env.VMEM_HOME = f.home;
+    provider = await plugin.open({ home: f.root, log: () => {} });
+    server = startServer({
+      plugins: [{ tool: "vmem", file: "fixture", status: "ready", manifest: plugin.manifest, provider }],
+      version: "test",
+      pluginsDir: f.root,
+      log: () => {},
+    });
+    const { origin } = server;
+    const headers = { Origin: origin, "Content-Type": "application/json" };
+    const ticket = new URL(server.issue()).hash.slice(1);
+    const session = await fetch(origin + "/session", {
+      method: "POST", headers, body: JSON.stringify({ ticket }),
+    });
+    expect(session.status).toBe(200);
+    const cookie = session.headers.get("set-cookie")?.split(";", 1)[0];
+    expect(cookie).toBeString();
+    const id = Array.from({ length: 10_000 }, (_, index) => `node-${index}`);
+    const positions = { id, x: id.map((_, index) => index), y: id.map((_, index) => -index - 1) };
+    const body = JSON.stringify({ ...save, action: "graph-layout-save", positions });
+    expect(Buffer.byteLength(body)).toBeGreaterThan(32 * 1024);
+    const response = await fetch(origin + "/p/vmem/action", {
+      method: "POST", headers: { ...headers, Cookie: cookie! }, body,
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true });
+    expect(readGraphLayout(f.home, f.vault, f.config, structural)).toMatchObject({ savedRevision: revision, positions });
+  } finally {
+    try {
+      if (server) await server.stop();
+      else await provider?.close?.();
+    } finally {
+      if (prior === undefined) delete process.env.VMEM_HOME; else process.env.VMEM_HOME = prior;
+      f.close();
+    }
+  }
+});
+
 test("positions paginate by bytes and cursors bind revision, layout, parameters and saved data", () => {
   const id = Array.from({ length: 10_000 }, (_, i) => `node-${i}-${"a".repeat(120)}`);
   const positions = { id, x: id.map(() => 1), y: id.map(() => 2) };

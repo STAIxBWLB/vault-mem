@@ -18,7 +18,7 @@
     "@staix/mcp-stdio": "0.5.0"
   },
   "devDependencies": {
-    "@staix/agent-console": "github:STAIxBWLB/agent-console#c978b31",
+    "@staix/agent-console": "github:STAIxBWLB/agent-console#84bcac0b86227e83cbcd3e7608c6ae3a058ed4b7",
     "@types/bun": "^1.3.0",
     "typescript": "^5.8.0"
   },
