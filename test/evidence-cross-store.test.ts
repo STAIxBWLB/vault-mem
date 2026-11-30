@@ -1,18 +1,18 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { addVault, loadRegistry } from "../src/registry.ts";
 import { MemoryStore } from "@staix/agent-mem";
-import { AMEM_CURATED_MIN_VERSION, amemVersionAtLeast, readAmemCuratedTexts } from "../src/amem/seam.ts";
+import { readAmemCuratedTexts } from "../src/amem/seam.ts";
 import { crossStoreEvidenceReport, evidenceReport, noteSnapshot, siblingNote } from "../src/evidence.ts";
 import { run, runAsync } from "../src/cli.ts";
 import { createVaultMcp } from "../src/mcp-vault.ts";
 import { evidenceText } from "../src/read-output.ts";
 import type { TextOptions } from "../src/text-output.ts";
 
-// #329 T2a: opt-in, read-only cross-store evidence for registered sibling vaults. amem: lookups wait for agent-mem#680.
+// #329 T2a: opt-in, read-only cross-store evidence for registered sibling vaults and agent-mem entries.
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -61,12 +61,11 @@ test("without --cross-store output is unchanged; with it sibling entries verify 
     ["unverified_external", "external_reference"], ["unverified_external", "external_reference"],
   ]);
   // The CLI and MCP pass the seam's lookup; with no agent-mem home that answer is complete, so the ids are missing.
-  const looked = await crossStoreEvidenceReport(f.spec("mine"), "c", loadRegistry(f.home), ids => readAmemCuratedTexts(ids, { env: f.env, version: AMEM_CURATED_MIN_VERSION }));
+  const looked = await crossStoreEvidenceReport(f.spec("mine"), "c", loadRegistry(f.home), ids => readAmemCuratedTexts(ids, { env: f.env }));
   expect(looked.evidence.slice(0, 2).map(e => [e.status, e.reason])).toEqual([["missing", "amem_entry_absent"], ["missing", "amem_entry_absent"]]);
   expect(JSON.stringify(report)).not.toContain("Lanterns guide");
-  // The installed agent-mem (0.43.0) is below AMEM_CURATED_MIN_VERSION, so the CLI and MCP do not look the ids up.
-  expect(JSON.parse((await runAsync(["evidence", "mine", "c", "--cross-store", "--json"], f.env)).text)).toEqual(report);
-  expect(await mcp.handlers.vmem_evidence!({ vault: "mine", path: "c", crossStore: true })).toEqual(report);
+  expect(JSON.parse((await runAsync(["evidence", "mine", "c", "--cross-store", "--json"], f.env)).text)).toEqual(looked);
+  expect(await mcp.handlers.vmem_evidence!({ vault: "mine", path: "c", crossStore: true })).toEqual(looked);
   expect((await runAsync(["evidence", "mine", "c", "--cross-store"], f.env)).text).toContain("verified_sibling_vault");
 });
 
@@ -105,7 +104,7 @@ test("cross-store evidence never reaches the network and creates no agent-mem ho
   globalThis.fetch = (() => { throw new Error("network I/O reached"); }) as unknown as typeof fetch;
   try {
     const report = JSON.parse((await runAsync(["evidence", "mine", "c", "--cross-store", "--json"], f.env)).text);
-    expect(report.evidence.map((e: { status: string }) => e.status)).toEqual(["unverified_external", "unverified_external", "verified_sibling_vault"]);
+    expect(report.evidence.map((e: { status: string }) => e.status)).toEqual(["unverified_external", "missing", "verified_sibling_vault"]);
   } finally { globalThis.fetch = original; }
   const { existsSync } = await import("node:fs");
   expect(existsSync(f.env.AMEM_HOME)).toBe(false);
@@ -167,14 +166,14 @@ test("the report's own note read is bound to the checked root and notes identiti
   }
 });
 
-// agent-mem entries through the read-only readCuratedEntries (agent-mem 0.44.0 or later). The installed 0.43.0 has the export, so these tests pass version 0.44.0 to exercise it.
+// agent-mem entries through the installed package's read-only readCuratedEntries (agent-mem 0.44.0 or later).
 const LESSON = "Explicit generation witnesses keep immutable identity stable across rebuilds.";
 function withAmem() {
   const f = fixture(), memoryDir = f.env.AMEM_HOME;
   const store = new MemoryStore({ memoryDir, deferPromotions: true });
   const id = store.note({ op: "note", project: "github.com/synthetic/evidence-lab", scope: "project", tier: "long", kind: "decision", peer: "person", title: "Witnesses", text: LESSON, about: ["path:src/storage.ts"], source: "person" });
   store.close();
-  const reader = (ids: string[]) => readAmemCuratedTexts(ids, { env: f.env, version: AMEM_CURATED_MIN_VERSION });
+  const reader = (ids: string[]) => readAmemCuratedTexts(ids, { env: f.env });
   return { ...f, id, memoryDir, reader };
 }
 /** Names, sizes and mtimes of every file under the agent-mem home, -wal and -shm included. */
@@ -199,7 +198,7 @@ test("amem entries verify, mismatch or are missing, and the agent-mem home is no
   expect(report.evidence.map(e => [e.status, e.reason])).toEqual([["verified_amem", undefined], ["mismatch_amem", "sha_mismatch"], ["missing", "amem_entry_absent"]]);
   expect(JSON.stringify(report)).not.toContain("immutable identity stable");
   const cli = JSON.parse((await runAsync(["evidence", "mine", "c", "--cross-store", "--json"], f.env)).text);
-  expect(cli.evidence.map((e: { status: string; reason?: string }) => [e.status, e.reason])).toEqual(Array(3).fill(["unverified_external", "amem_lookup_unsupported"]));
+  expect(cli).toEqual(report);
   expect(await createVaultMcp(f.home, f.env).handlers.vmem_evidence!({ vault: "mine", path: "c", crossStore: true })).toEqual(cli);
   expect(tree(f.memoryDir)).toEqual(before);
 });
@@ -231,16 +230,34 @@ test("an incomplete index or an agent-mem without the lookup keeps unverified_ex
   expect(existsSync(join(f.memoryDir, "index-v6.db"))).toBe(false);
 });
 
-test("an agent-mem below the minimum version is not looked up even with the export: unverified_external/amem_lookup_unsupported", async () => {
+test("a freshness scan over agent-mem's 16 MiB read budget is incomplete through the CLI and MCP, never missing", async () => {
+  const f = withAmem();
+  f.cite(f.mine, "c", [{ source: `amem:${f.id}`, sha256: sha(LESSON), quote: "immutable identity" }, { source: `amem:${"c".repeat(32)}`, sha256: sha(LESSON), quote: "x" }]);
+  const segments = ["log", "local"].flatMap(dir => { const path = join(f.memoryDir, dir); return existsSync(path) ? readdirSync(path).filter(name => name.endsWith(".jsonl")).map(name => join(path, name)) : []; });
+  const segment = segments.find(file => readFileSync(file, "utf8").includes(LESSON))!;
+  const statuses = async () => {
+    const before = tree(f.memoryDir);
+    const cli = JSON.parse((await runAsync(["evidence", "mine", "c", "--cross-store", "--json"], f.env)).text);
+    expect(await createVaultMcp(f.home, f.env).handlers.vmem_evidence!({ vault: "mine", path: "c", crossStore: true })).toEqual(cli);
+    expect(tree(f.memoryDir)).toEqual(before);
+    return cli.evidence.map((e: { status: string; reason?: string }) => [e.status, e.reason]);
+  };
+  // Control: a short partial line is not indexable, so the index stays fresh. Without a budget the long one would give the same answer.
+  appendFileSync(segment, "x");
+  expect(await statuses()).toEqual([["verified_amem", undefined], ["missing", "amem_entry_absent"]]);
+  appendFileSync(segment, Buffer.alloc(16 * 1024 * 1024, "x"));
+  expect(await statuses()).toEqual(Array(2).fill(["unverified_external", "amem_index_incomplete"]));
+});
+
+test("an agent-mem below the minimum version or a prerelease is not looked up even with the export: unverified_external/amem_lookup_unsupported", async () => {
   const f = withAmem();
   f.cite(f.mine, "c", [{ source: `amem:${f.id}`, sha256: sha(LESSON), quote: "immutable identity" }]);
   const before = tree(f.memoryDir);
-  const report = await crossStoreEvidenceReport(f.spec("mine"), "c", loadRegistry(f.home), ids => readAmemCuratedTexts(ids, { env: f.env, version: "0.43.0" }));
-  expect(report.evidence.map(e => [e.status, e.reason])).toEqual([["unverified_external", "amem_lookup_unsupported"]]);
+  for (const version of ["0.43.9", "0.44.0-rc.1", "0.45.0-rc.1"]) {
+    const report = await crossStoreEvidenceReport(f.spec("mine"), "c", loadRegistry(f.home), ids => readAmemCuratedTexts(ids, { env: f.env, version }));
+    expect(report.evidence.map(e => [e.status, e.reason])).toEqual([["unverified_external", "amem_lookup_unsupported"]]);
+  }
   expect(tree(f.memoryDir)).toEqual(before);
-  expect(amemVersionAtLeast("0.44.0", AMEM_CURATED_MIN_VERSION)).toBe(true);
-  expect(amemVersionAtLeast("1.0.0-rc.1", AMEM_CURATED_MIN_VERSION)).toBe(true);
-  expect(amemVersionAtLeast("0.43.9", AMEM_CURATED_MIN_VERSION)).toBe(false);
 });
 
 test("the CLI marks verified_amem as ok, like the other verified statuses", async () => {

@@ -59,28 +59,17 @@ export async function openAmem(options: AmemOptions = {}): Promise<AmemSeam> {
 export interface AmemCuratedTexts { texts: Map<string, string>; incomplete: boolean; supported: boolean }
 /** First agent-mem release whose curated freshness scan is charged to the per-call read budget (agent-mem#692); older ones are not looked up. */
 export const AMEM_CURATED_MIN_VERSION = "0.44.0";
-/** True when `version` (x.y.z, prerelease ignored) is at least `min`. */
-export function amemVersionAtLeast(version: string, min: string): boolean {
-  const parse = (v: string) => (v.split("-")[0] ?? "").split(".").map(n => Number.parseInt(n, 10));
-  const have = parse(version), need = parse(min);
-  for (let i = 0; i < 3; i++) {
-    const h = have[i] ?? 0, n = need[i] ?? 0;
-    if (!Number.isFinite(h)) return false;
-    if (h !== n) return h > n;
-  }
-  return true;
-}
 /**
  * Cross-store evidence (#329): curated entry texts by id through agent-mem's read-only `readCuratedEntries` (AMEM_CURATED_MIN_VERSION or later).
- * It opens no MemoryStore or shard store and writes nothing; agent-mem opens its indexes read-only. An agent-mem below that version, or
- * without the export, answers `supported: false`. Ids are 32 hex with an optional `amem:`/`mem:` prefix; a policy-declined id is absent.
+ * It opens no MemoryStore or shard store and writes nothing to the memory home. An agent-mem below that version, a prerelease, or one
+ * without the export answers `supported: false`. Ids are 32 hex with an optional `amem:`/`mem:` prefix; a policy-declined id is absent.
  */
 export async function readAmemCuratedTexts(ids: readonly string[], options: { env?: NodeJS.ProcessEnv; piiPatterns?: string[]; version?: string } = {}): Promise<AmemCuratedTexts> {
   const texts = new Map<string, string>(), wanted = [...new Set(ids.map(id => id.replace(/^a?mem:/, "")).filter(id => ID.test(id)))];
   if (!wanted.length) return { texts, incomplete: false, supported: true };
   const amem = await loadAmem();
   const api = amem as unknown as { readCuratedEntries?: (base: string, ids: readonly string[], options: { policy: unknown }) => Promise<{ entries: Map<string, View>; incomplete: boolean }>; READ_CURATED_MAX_IDS?: number };
-  if (typeof api.readCuratedEntries !== "function" || !amemVersionAtLeast(options.version ?? amemVersion(), AMEM_CURATED_MIN_VERSION)) return { texts, incomplete: true, supported: false };
+  if (typeof api.readCuratedEntries !== "function" || !Bun.semver.satisfies(options.version ?? amemVersion(), `>=${AMEM_CURATED_MIN_VERSION}`)) return { texts, incomplete: true, supported: false };
   const base = amem.memoryHome(options.env ?? process.env);
   const policy = amem.createStandalonePolicy({ ...(options.piiPatterns?.length ? { piiPatterns: [...options.piiPatterns] } : {}) });
   const chunk = api.READ_CURATED_MAX_IDS ?? 256;

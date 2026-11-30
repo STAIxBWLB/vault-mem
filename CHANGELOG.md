@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- `vmem evidence --cross-store` (MCP `crossStore`) now checks `amem:`/`mem:` entries through agent-mem's read-only `readCuratedEntries`, available in agent-mem 0.44.0 or later, the first release whose curated freshness scan is held to a per-call read budget: `verified_amem`, `mismatch_amem`, or `missing`/`amem_entry_absent`. An incomplete index (including a scan that runs out of budget) keeps `unverified_external` (`amem_index_incomplete`), and an older agent-mem keeps it with `amem_lookup_unsupported`. Nothing is written to the agent-mem home (#329).
+- `vmem evidence --cross-store` (MCP `crossStore`) now checks `amem:`/`mem:` entries through agent-mem's read-only `readCuratedEntries`, available in agent-mem 0.44.0 or later, the first release whose curated freshness scan is held to a per-call read budget: `verified_amem`, `mismatch_amem`, or `missing`/`amem_entry_absent`. An incomplete index (including a scan that runs out of budget) keeps `unverified_external` (`amem_index_incomplete`), and an older or prerelease agent-mem keeps it with `amem_lookup_unsupported`. Nothing is written to the agent-mem home (#329).
 
 ## [0.16.0] - 2026-11-29
 
