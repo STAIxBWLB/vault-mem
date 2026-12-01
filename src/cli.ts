@@ -23,7 +23,7 @@ import { piiPolicy } from "./pii.ts";
 import { vaultStats } from "./vault-stats.ts";
 import { errorLine, paint, EXIT, terminalText } from "@staix/cli-output";
 import { PLAIN, UsageError, shellWord, takeColorFlag, textOptions, type TextOptions } from "./text-output.ts";
-import { renderDoctor, renderManifest, renderRecover, renderSettings, renderSkillsExport, renderRemove, renderSetup, renderSpecAdd, renderSpecsList, renderStats, renderStatus, renderVaultAdd, renderVaultPii, renderVaultsList, type StatusResult } from "./cli-output.ts";
+import { renderDoctor, renderManifest, renderRecover, renderSettings, renderSkillsExport, renderRemove, renderSetup, renderSpecAdd, renderSpecsList, renderStats, renderStatus, renderVaultAdd, renderVaultPii, renderVaultsList, type Manifest, type StatusResult } from "./cli-output.ts";
 function parse(args: string[], allowed: string[], values: string[]) {
   const flags: Record<string, string | boolean> = {}, positional: string[] = [];
   for (let i = 0; i < args.length; i++) {
@@ -70,7 +70,7 @@ function runWith(args: string[], env: NodeJS.ProcessEnv, text: TextOptions = PLA
     // Read-only tools are published as { name, readOnly: true } so installers can approve them without a hard-coded list.
     const readOnly = new Set([...vaultTools([]), ...specTools()].filter(t => t.annotations.readOnlyHint).map(t => t.name));
     const tools = VMEM_TOOL_NAMES.map(name => readOnly.has(name) ? { name, readOnly: true } : name);
-    const manifest = { name: "@staix/vault-mem", version, configVersion: CONFIG_VERSION, mcp: { server: "vmem", tools }, commands: COMMANDS.map(c => c.name) };
+    const manifest: Manifest = { name: "@staix/vault-mem", version, configVersion: CONFIG_VERSION, mcp: { server: "vmem", tools }, commands: COMMANDS.map(c => c.name), instructionBlock: "vault-instructions.md" };
     return { text: flags["--json"] ? JSON.stringify(manifest) : renderManifest(manifest, text), code: 0 };
   }
   if (args[0] === "setup") {

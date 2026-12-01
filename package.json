@@ -33,6 +33,7 @@
     "src/",
     "bin/",
     "skills/",
+    "vault-instructions.md",
     "README.md",
     "CHANGELOG.md",
     "LICENSE"

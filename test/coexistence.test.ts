@@ -137,7 +137,7 @@ test("AC5: `vmem manifest --json` lists the version, the MCP tools and the CLI c
   const manifest = JSON.parse(result.stdout.toString());
   const names = manifest.mcp.tools.map((t: string | { name: string }) => typeof t === "string" ? t : t.name);
   expect({ ...manifest, mcp: { ...manifest.mcp, tools: names } }).toEqual({ name: "@staix/vault-mem", version: JSON.parse(readFileSync(join(REPO, "package.json"), "utf8")).version,
-    configVersion: CONFIG_VERSION, mcp: { server: "vmem", tools: [...VMEM_TOOL_NAMES] }, commands: COMMANDS.map(c => c.name) });
+    configVersion: CONFIG_VERSION, mcp: { server: "vmem", tools: [...VMEM_TOOL_NAMES] }, commands: COMMANDS.map(c => c.name), instructionBlock: "vault-instructions.md" });
   expect(() => run(["manifest", "extra"])).toThrow("unexpected arguments");
 });
 
