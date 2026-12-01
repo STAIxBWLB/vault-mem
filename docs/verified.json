@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "documents": {
     "README.md": {
-      "verifiedAgainst": "0fd3ed6db81cadb2ae588e54e9ecb2ac29450ac2",
+      "verifiedAgainst": "bb9bae21aec848d39c885d536fe1d9df2d578060",
       "paths": [
         "src/",
         "bin/",
@@ -40,15 +40,16 @@
       ]
     },
     "docs/release-workflow.md": {
-      "verifiedAgainst": "d4f184af6611fae27c97066016efd2fc4c9c6eb0",
+      "verifiedAgainst": "bb9bae21aec848d39c885d536fe1d9df2d578060",
       "paths": [
         ".github/workflows/release.yml",
         "scripts/release-tag.ts",
-        "scripts/release-ci.ts"
+        "scripts/release-ci.ts",
+        "bun.lock"
       ]
     },
     "docs/reference/analysis.md": {
-      "verifiedAgainst": "0fd3ed6db81cadb2ae588e54e9ecb2ac29450ac2",
+      "verifiedAgainst": "bb9bae21aec848d39c885d536fe1d9df2d578060",
       "paths": [
         "src/",
         "bin/",
@@ -65,7 +66,7 @@
       ]
     },
     "docs/reference/configuration.md": {
-      "verifiedAgainst": "0fd3ed6db81cadb2ae588e54e9ecb2ac29450ac2",
+      "verifiedAgainst": "bb9bae21aec848d39c885d536fe1d9df2d578060",
       "paths": [
         "src/",
         "bin/",
@@ -82,7 +83,7 @@
       ]
     },
     "docs/reference/mcp-and-setup.md": {
-      "verifiedAgainst": "0fd3ed6db81cadb2ae588e54e9ecb2ac29450ac2",
+      "verifiedAgainst": "bb9bae21aec848d39c885d536fe1d9df2d578060",
       "paths": [
         "src/",
         "bin/",
@@ -99,7 +100,7 @@
       ]
     },
     "docs/reference/promotion-and-sync.md": {
-      "verifiedAgainst": "0fd3ed6db81cadb2ae588e54e9ecb2ac29450ac2",
+      "verifiedAgainst": "bb9bae21aec848d39c885d536fe1d9df2d578060",
       "paths": [
         "src/",
         "bin/",
@@ -116,7 +117,7 @@
       ]
     },
     "docs/reference/reads.md": {
-      "verifiedAgainst": "0fd3ed6db81cadb2ae588e54e9ecb2ac29450ac2",
+      "verifiedAgainst": "bb9bae21aec848d39c885d536fe1d9df2d578060",
       "paths": [
         "src/",
         "bin/",
@@ -133,7 +134,7 @@
       ]
     },
     "docs/reference/specs.md": {
-      "verifiedAgainst": "0fd3ed6db81cadb2ae588e54e9ecb2ac29450ac2",
+      "verifiedAgainst": "bb9bae21aec848d39c885d536fe1d9df2d578060",
       "paths": [
         "src/",
         "bin/",
@@ -150,7 +151,7 @@
       ]
     },
     "docs/reference/writes.md": {
-      "verifiedAgainst": "0fd3ed6db81cadb2ae588e54e9ecb2ac29450ac2",
+      "verifiedAgainst": "bb9bae21aec848d39c885d536fe1d9df2d578060",
       "paths": [
         "src/",
         "bin/",
