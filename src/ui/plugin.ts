@@ -1,6 +1,8 @@
 /**
  * Console plugin (api 1) for acon: STAIxBWLB/agent-console contract, UX per vault-mem#48.
- * The provider reuses the `vmem mcp` handlers in process, so the console acts with exactly the MCP rights and checks.
+ * MCP-backed actions reuse the in-process handlers and enforce the same write: mcp checks.
+ * Settings uses a preview and fingerprint-confirmed registry update. Graph layout saves write only the private
+ * VMEM_HOME cache and work with vault write mode none. Read-only console nodes refuse all actions.
  */
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
