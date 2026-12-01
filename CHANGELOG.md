@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- Pin `@staix/agent-hosts` to 0.6.0. Setup undo preserves suite-owned MCP entries and reports suite receipt and path refusals.
+- Pin `@staix/agent-hosts` to 0.6.0. Setup undo preserves suite-owned MCP entries and reports suite receipt and path refusals. With a vmem setup receipt, `vmem setup <host> --undo` now exits 1 on `suite-managed`, `invalid-receipt` or `relative-override` from suite receipt checks where 0.17.0 succeeded, unless another setup step makes progress.
 
 ## [0.17.0] - 2026-12-01
 
