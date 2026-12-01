@@ -148,7 +148,8 @@ export function runSetup(target: string, mode: SetupMode, options: { home: strin
         if (error.code === "invalid-receipt") action.reason += "; inspect the receipt and check its permissions, or restore it before retrying setup";
         action.file = error.file ?? action.file;
         if (mode === "undo" && error.code === "suite-managed") {
-          action.reason = `${action.file}: this entry is managed by asuite; leave the entry and the vmem setup receipt in place, and retry undo after asuite releases ownership`;
+          const workspace = name === "agy" ? ` --workspace ${shellWord(resolve(options.cwd ?? process.cwd()))}` : "";
+          action.reason = `${action.file}: this entry is managed by asuite; to keep it, leave the entry and the vmem setup receipt in place; to remove it, run asuite sync --hosts ${name} --tools vmem --undo${workspace}, then rerun vmem setup ${name} --undo`;
         }
       }
     }

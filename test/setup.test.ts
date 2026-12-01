@@ -524,8 +524,7 @@ test("setup reports suite undo refusals and gives invalid suite receipts recover
   const file = f.files.jcode!, before = readFileSync(file), suiteBefore = readFileSync(receipt);
   const undo = setup("undo");
   expect(undo).toMatchObject({ file, change: "refused", code: "suite-managed" });
-  expect(undo?.reason).toContain("retry undo after asuite releases ownership");
-  expect(undo?.reason).not.toContain("asuite sync");
+  expect(undo?.reason).toContain("run asuite sync --hosts jcode --tools vmem --undo, then rerun vmem setup jcode --undo");
   expect(setup("undo", relativeSuite)).toMatchObject({ file, change: "refused", code: "relative-override", reason: expect.stringContaining("AGENT_SUITE_HOME") });
   expect(readFileSync(receipt)).toEqual(suiteBefore);
   writeFileSync(receipt, "{");
