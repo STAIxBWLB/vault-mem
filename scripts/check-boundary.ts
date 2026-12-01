@@ -47,6 +47,6 @@ function inspectSkills(dir: string) {
 }
 inspectSkills(join(root, "skills"));
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-if (JSON.stringify(pkg.dependencies) !== JSON.stringify({ "@staix/agent-hosts": "0.2.0", "@staix/agent-mem": ">=0.33.0 <1.0.0", "@staix/cli-output": "0.1.4", "@staix/mcp-stdio": "0.5.0" })) errors.push("runtime dependencies must be exactly @staix/agent-mem >=0.33.0 <1.0.0, @staix/cli-output 0.1.4 and @staix/mcp-stdio 0.5.0, plus @staix/agent-hosts 0.2.0");
+if (JSON.stringify(pkg.dependencies) !== JSON.stringify({ "@staix/agent-hosts": "0.5.0", "@staix/agent-mem": ">=0.33.0 <1.0.0", "@staix/cli-output": "0.1.4", "@staix/mcp-stdio": "0.5.0" })) errors.push("runtime dependencies must be exactly @staix/agent-mem >=0.33.0 <1.0.0, @staix/cli-output 0.1.4 and @staix/mcp-stdio 0.5.0, plus @staix/agent-hosts 0.5.0");
 if (errors.length) { console.error(errors.join("\n")); process.exit(1); }
 console.log("boundary: ok");
