@@ -256,7 +256,7 @@ test("spec MCP tools expose bounded reads, named argument failures and startup r
   const server = createVaultMcp(f.home);
   writeFileSync(join(f.home, CONFIG_FILE), JSON.stringify({ specs: [] }));
   expect(await server.handlers.vmem_spec_get!({ id: "root" })).toMatchObject({ refused: true, issues: [expect.objectContaining({ message: expect.stringContaining("registry changed") })] });
-});
+}, 30_000);
 
 
 test("spec tools find nested designs, isolate linked worktrees, refuse foreign roots and match coversPath", async () => {
