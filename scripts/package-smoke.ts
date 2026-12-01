@@ -18,13 +18,20 @@ export async function runPackageSmoke(archive = process.env.VMEM_SMOKE_TARBALL):
     mkdirSync(consumer);mkdirSync(notes,{recursive:true});mkdirSync(env.HOME,{recursive:true});
     if(!archive)command([process.execPath,"pm","pack","--ignore-scripts","--filename",tarball],repo,env);
     const entries=command(["tar","-tzf",tarball],repo,env).split("\n").filter(Boolean);
-    requireOk(entries.every(name=>/^package\/(?:package\.json|LICENSE|README\.md|CHANGELOG\.md|bin\/vmem\.js|src\/(?:[a-z0-9-]+\/)*[a-z0-9-]+\.ts|src\/ui\/panel\.(?:js|css)|skills\/(?:[a-z0-9_-]+\/)*[A-Za-z0-9_-]+\.(?:md|yaml))$/.test(name)),"unexpected package contents");
+    requireOk(entries.every(name=>/^package\/(?:package\.json|LICENSE|README\.md|CHANGELOG\.md|vault-instructions\.md|bin\/vmem\.js|src\/(?:[a-z0-9-]+\/)*[a-z0-9-]+\.ts|src\/ui\/panel\.(?:js|css)|skills\/(?:[a-z0-9_-]+\/)*[A-Za-z0-9_-]+\.(?:md|yaml))$/.test(name)),"unexpected package contents");
     for(const required of ["package/package.json","package/bin/vmem.js","package/src/index.ts","package/src/ui/plugin.ts","package/src/ui/panel.js","package/src/ui/panel.css","package/CHANGELOG.md","package/skills/_shared/vault-adapter.md","package/skills/vault-connect/SKILL.md"])requireOk(entries.includes(required),"missing artifact "+required);
     writeFileSync(join(consumer,"package.json"),JSON.stringify({private:true,dependencies:{"@staix/vault-mem":"file:"+tarball}}));
     command([process.execPath,"install","--production","--ignore-scripts"],consumer,env);
     const installed=join(consumer,"node_modules","@staix","vault-mem"),bin=join(consumer,"node_modules",".bin","vmem");
     for(const name of entries){const relative=name.slice("package/".length);requireOk(readFileSync(join(installed,relative)).equals(readFileSync(join(repo,relative))),"installed content mismatch");}
     requireOk(command([bin,"--version"],consumer,env)===version,"version mismatch");
+    const manifest=JSON.parse(command([bin,"manifest","--json"],consumer,env));
+    const block=manifest.instructionBlock;
+    requireOk(block==="vault-instructions.md" && entries.includes("package/"+block),"manifest instruction block missing from package");
+    const blockBytes=readFileSync(join(installed,block));
+    requireOk(blockBytes.length>0 && blockBytes.length<=1024*1024,"instruction block size must be within 1 MiB");
+    const instructions=new TextDecoder("utf-8",{fatal:true}).decode(blockBytes);
+    requireOk(!/<!--\s*dotfiles:/.test(instructions),"instruction block contains dotfiles markers");
     const exported=join(root,"exported"), exportResult=JSON.parse(command([bin,"skills","export",exported,"--json"],consumer,env));
     requireOk(exportResult.actions.length===14 && exportResult.actions.every((a:{change:string})=>a.change==="install"),"installed package skill export failed");
     requireOk(existsSync(join(exported,"vault-connect","references","vault-adapter.md")),"exported skill adapter missing");

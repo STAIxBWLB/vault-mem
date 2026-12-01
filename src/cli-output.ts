@@ -18,7 +18,7 @@ export type VaultRow = Omit<VaultSpec, "pii"> & { pii: string; healthy?: boolean
   tidy?: { pending: Record<string, number>; notes: number; unparsable: string[]; hint: string } };
 export type SpecRow = SpecSourceSpec & { healthy?: boolean; issue?: string };
 export interface StatusResult extends ResolvedHome { version: string; agentMem?: { version: string; hostApi: number; hostApiMin: number }; healthy: boolean; vaults: VaultRow[]; specs?: SpecRow[] }
-export interface Manifest { name: string; version: string; configVersion: number; mcp: { server: string; tools: (string | { name: string; readOnly: boolean })[] }; commands: string[] }
+export interface Manifest { name: string; version: string; configVersion: number; mcp: { server: string; tools: (string | { name: string; readOnly: boolean })[] }; commands: string[]; instructionBlock: string }
 
 const report = (name: string, o: TextOptions) => new Report(o.columns, o.ascii).header("vmem", name);
 const render = (r: Report, o: TextOptions) => r.render(o.color).join("\n");
