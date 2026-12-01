@@ -199,10 +199,14 @@ export function installSkills(root: string, mode: SetupMode, packageRoot = PACKA
   }
   return { root: actual ?? requested, actions };
 }
+function skillOverride(target: SetupTarget, value: string | undefined): string | undefined {
+  return target === "kimi" ? value : value?.trim();
+}
+
 export function skillRoot(target: SetupTarget, env: NodeJS.ProcessEnv): string | undefined {
   const map: Partial<Record<SetupTarget, [string, string]>> = { claude: ["CLAUDE_CONFIG_DIR", ".claude"], codex: ["CODEX_HOME", ".codex"], kimi: ["KIMI_CODE_HOME", ".kimi-code"], qwen: ["QWEN_HOME", ".qwen"] };
   const spec = map[target]; if (!spec) return undefined;
-  const value = env[spec[0]]?.trim(), home = env.HOME?.trim() || homedir();
+  const value = skillOverride(target, env[spec[0]]), home = env.HOME?.trim() || homedir();
   if (value && !isAbsolute(value)) throw new Error(`setup: ${spec[0]} must be absolute; set an absolute host configuration directory`);
   return join(value ? resolve(value) : join(home, spec[1]), "skills");
 }
@@ -220,7 +224,7 @@ export function resolveHostSkillRoot(target: SetupTarget, env: NodeJS.ProcessEnv
   const skipped = () => ({ reason: `skill root links to ${targetText}, which vmem does not manage; skills not installed; use vmem skills export <dir> to install them elsewhere` });
   const vars: Partial<Record<SetupTarget, string>> = { claude: "CLAUDE_CONFIG_DIR", codex: "CODEX_HOME", kimi: "KIMI_CODE_HOME", qwen: "QWEN_HOME" };
   const variable = vars[target];
-  if (!variable || !env[variable]?.trim()) return skipped();
+  if (!variable || !skillOverride(target, env[variable])) return skipped();
   const defaults = { ...env }; delete defaults[variable];
   const defaultRoot = skillRoot(target, defaults)!;
   let defaultInfo: Stats, actual: string;

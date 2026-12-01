@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Read `KIMI_CODE_HOME` literally for Kimi skill setup, matching MCP setup and preventing installs into a different profile (#351).
 - Pin `@staix/agent-hosts` to 0.5.0. MCP setup respects suite-owned entries and uses Kimi's `KIMI_CODE_HOME` literally.
 - `vmem evidence --cross-store` (MCP `crossStore`) now checks `amem:`/`mem:` entries through agent-mem's read-only `readCuratedEntries`, available in agent-mem 0.44.0 or later, the first release whose curated freshness scan is held to a per-call read budget: `verified_amem`, `mismatch_amem`, or `missing`/`amem_entry_absent`. An incomplete index (including a scan that runs out of budget) keeps `unverified_external` (`amem_index_incomplete`), and an older or prerelease agent-mem keeps it with `amem_lookup_unsupported`. Nothing is written to the agent-mem home (#329).
 - Pin agent-console to the revision that accepts plugin action JSON bodies up to 4 MiB so the browser can save a 10,000-position graph layout in one request (#343).
