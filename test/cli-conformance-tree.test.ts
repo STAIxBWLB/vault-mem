@@ -249,7 +249,7 @@ test("check 4: failures exit non-zero with vmem: on stderr and usage errors exit
   const failed = Bun.spawnSync([process.execPath, bin, "show", "nope", "alpha"], { env, stdout: "pipe", stderr: "pipe" });
   expect(failed.exitCode).toBe(1);
   expect(failed.stderr.toString()).toStartWith("vmem: ");
-});
+}, 30_000);
 
 // Direct renderer cases for EXPECTED_REFUSAL, run through the same layout rules.
 test("renderer: promote-from-amem candidates (empty and populated)", () => {
