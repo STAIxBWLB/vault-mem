@@ -540,6 +540,38 @@ test("setup reports suite-managed and preserves the suite-owned entry", () => {
   expect(fs.readlinkSync(receipt)).toBe(linkedTarget);
 });
 
+test("setup reports suite undo refusals and gives invalid suite receipts recovery guidance in every mode", () => {
+  const f = fixture(), env = { ...f.env, AGENT_SUITE_HOME: join(f.root, "suite") };
+  const setup = (mode: "dry-run" | "apply" | "undo", vars = env) => runSetup("jcode", mode, { home: f.state, env: vars, entry }).actions[0];
+  const relativeSuite = { ...env, AGENT_SUITE_HOME: "relative-suite" };
+  const noReceipt = setup("undo", relativeSuite);
+  expect(noReceipt).toMatchObject({ change: "none", reason: "no setup receipt" });
+  expect(noReceipt).not.toHaveProperty("code");
+  expect(setup("apply")?.change).toBe("add");
+  const receiptDir = join(f.state, "setup");
+  const vmemReceipt = join(receiptDir, readdirSync(receiptDir).find(name => name.endsWith(".json"))!);
+  const vmemBefore = readFileSync(vmemReceipt);
+  const paths = resolveHostPaths({ home: f.home, env, hosts: ["jcode"], redirectManagedProfiles: false });
+  const plan = planEntry({ host: "jcode", paths, name: "vmem", owner: "asuite", entry: { ...entry, args: ["suite"] } });
+  const { receipt } = applyEntry(plan, { receiptDir: paths.suiteReceipts!, env });
+  const file = f.files.jcode!, before = readFileSync(file), suiteBefore = readFileSync(receipt);
+  const undo = setup("undo");
+  expect(undo).toMatchObject({ file, change: "refused", code: "suite-managed" });
+  expect(undo?.reason).toContain("run asuite sync --hosts jcode --tools vmem --undo, then rerun vmem setup jcode --undo");
+  expect(setup("undo", relativeSuite)).toMatchObject({ file, change: "refused", code: "relative-override", reason: expect.stringContaining("AGENT_SUITE_HOME") });
+  expect(readFileSync(receipt)).toEqual(suiteBefore);
+  writeFileSync(receipt, "{");
+  for (const mode of ["dry-run", "apply", "undo"] as const) {
+    const action = setup(mode);
+    expect(action).toMatchObject({ file, change: "refused", code: "invalid-receipt" });
+    expect(action?.reason).toContain("cannot read the suite receipt");
+    expect(action?.reason).toContain("inspect the receipt and check its permissions, or restore it before retrying setup");
+  }
+  expect(readFileSync(file)).toEqual(before);
+  expect(readFileSync(receipt, "utf8")).toBe("{");
+  expect(readFileSync(vmemReceipt)).toEqual(vmemBefore);
+});
+
 const packageFixtures = new URL("../fixtures/", import.meta.resolve("@staix/agent-hosts"));
 type CopyImage = { text: string; mode: number };
 type CopyCase = {
