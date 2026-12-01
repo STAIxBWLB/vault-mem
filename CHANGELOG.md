@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-01
+
+- N-1: 0.16.0 and 0.17.0 share the note and spec index files, the enrichment sidecar and config format 6. 0.17.0 adds a private `graph-layouts/` cache under the vmem home that only its console reads and writes; 0.16.0 ignores it. CLI: commands, options, `--json` shapes and exit codes are unchanged. `vmem evidence --cross-store` now resolves `amem:`/`mem:` entries with agent-mem 0.44.0 or later instead of always reporting `unverified_external`. `vmem setup` follows agent-hosts 0.5.0: an asuite-owned entry is refused with `suite-managed`, and `KIMI_CODE_HOME` is read literally. MCP: tool names and arguments are unchanged; `vmem_evidence` with `crossStore` returns the same new statuses as the CLI.
+
 - Pin `@staix/agent-hosts` to 0.5.0. MCP setup respects suite-owned entries and uses Kimi's `KIMI_CODE_HOME` literally.
 - `vmem evidence --cross-store` (MCP `crossStore`) now checks `amem:`/`mem:` entries through agent-mem's read-only `readCuratedEntries`, available in agent-mem 0.44.0 or later, the first release whose curated freshness scan is held to a per-call read budget: `verified_amem`, `mismatch_amem`, or `missing`/`amem_entry_absent`. An incomplete index (including a scan that runs out of budget) keeps `unverified_external` (`amem_index_incomplete`), and an older or prerelease agent-mem keeps it with `amem_lookup_unsupported`. Nothing is written to the agent-mem home (#329).
 - Pin agent-console to the revision that accepts plugin action JSON bodies up to 4 MiB so the browser can save a 10,000-position graph layout in one request (#343).
