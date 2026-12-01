@@ -1,3 +1,4 @@
+import { applyEntry, planEntry, resolveHostPaths } from "@staix/agent-hosts";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
@@ -447,6 +448,33 @@ test("modified skill reports the actual host repair command", () => {
   expect(undoAction?.reason).toContain("Remove it by hand, or restore it and rerun vmem setup kimi --undo");
   expect(undoAction?.reason).not.toContain("--apply");
   expect(readFileSync(file, "utf8")).toBe("local edit");
+});
+
+test("Kimi MCP setup treats KIMI_CODE_HOME literally", () => {
+  const f = fixture(), override = join(f.home, "kimi-profile");
+  const action = (value: string) => runSetup("kimi", "dry-run", {
+    home: f.state, env: { ...f.env, KIMI_CODE_HOME: value }, entry,
+  }).actions[0];
+  for (const value of [" " + override, " "]) {
+    expect(action(value)).toMatchObject({ change: "refused", code: "relative-override", reason: expect.stringContaining("KIMI_CODE_HOME") });
+  }
+  expect(action("")).toMatchObject({ change: "add", file: f.files.kimi });
+  expect(action(override)).toMatchObject({ change: "add", file: join(override, "mcp.json") });
+});
+
+test("setup reports suite-managed and preserves the suite-owned entry", () => {
+  const f = fixture(), env = { ...f.env, AGENT_SUITE_HOME: join(f.root, "suite") };
+  const paths = resolveHostPaths({ home: f.home, env, hosts: ["jcode"], redirectManagedProfiles: false });
+  const plan = planEntry({ host: "jcode", paths, name: "vmem", owner: "asuite", entry });
+  const { receipt } = applyEntry(plan, { receiptDir: paths.suiteReceipts!, env });
+  const before = readFileSync(f.files.jcode!), receiptBefore = readFileSync(receipt);
+  for (const flags of [[], ["--apply"]]) {
+    const report = JSON.parse(run(["setup", "jcode", ...flags, "--json"], env).text);
+    expect(report.actions[0]).toMatchObject({ change: "refused", code: "suite-managed", reason: expect.stringContaining("asuite sync") });
+  }
+  expect(run(["setup", "jcode"], env).text).toContain("asuite sync");
+  expect(readFileSync(f.files.jcode!)).toEqual(before);
+  expect(readFileSync(receipt)).toEqual(receiptBefore);
 });
 
 const packageFixtures = new URL("../fixtures/", import.meta.resolve("@staix/agent-hosts"));
