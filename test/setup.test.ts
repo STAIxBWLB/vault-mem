@@ -5,7 +5,7 @@ import * as fs from "node:fs";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { runSetup, SETUP_TARGETS, stableRuntime } from "../src/setup.ts";
+import { consoleManifest, runSetup, SETUP_TARGETS, stableRuntime } from "../src/setup.ts";
 import { completionDefinitions, completionScript, COMMANDS, help } from "../src/commands-table.ts";
 import { run } from "../src/cli.ts";
 const roots: string[] = [];
@@ -460,6 +460,36 @@ test("Kimi MCP setup treats KIMI_CODE_HOME literally", () => {
   }
   expect(action("")).toMatchObject({ change: "add", file: f.files.kimi });
   expect(action(override)).toMatchObject({ change: "add", file: join(override, "mcp.json") });
+});
+
+test.each(["leading space", "spaces only"])("Kimi setup refuses both steps with %s in KIMI_CODE_HOME", mode => {
+  const f = fixture(), profile = join(f.home, "kimi-profile");
+  const env = { ...f.env, KIMI_CODE_HOME: mode === "leading space" ? " " + profile : "   " };
+  // Register the independent console manifest before measuring refusal side effects.
+  const manifest = consoleManifest("apply", env);
+  expect(manifest.change).toBe("add");
+  const before = readFileSync(manifest.file);
+  const result = runSetup("kimi", "apply", { home: f.state, env, entry });
+  expect(result.actions[0]).toMatchObject({ change: "refused", code: "relative-override" });
+  expect(result.skills?.[0]).toMatchObject({ refused: true, reason: expect.stringContaining("KIMI_CODE_HOME must be absolute") });
+  expect(result.applied).toBe(false);
+  expect(result.console?.change).toBe("unchanged");
+  expect(readFileSync(manifest.file)).toEqual(before);
+  expect(readdirSync(f.home)).toEqual([".agenthub"]);
+  expect(existsSync(f.state)).toBe(false);
+});
+
+test.each(["empty", "unset", "absolute"])("Kimi setup installs skills in the %s home", mode => {
+  const f = fixture(), profile = join(f.home, "kimi-profile ");
+  const env = {
+    ...f.env,
+    ...(mode === "unset" ? {} : { KIMI_CODE_HOME: mode === "empty" ? "" : profile }),
+  };
+  const result = runSetup("kimi", "apply", { home: f.state, env, entry });
+  const root = join(mode === "absolute" ? profile : join(f.home, ".kimi-code"), "skills");
+  expect(result.skills?.[0]?.report?.root).toBe(root);
+  expect(existsSync(join(root, "vault-connect", "SKILL.md"))).toBe(true);
+  expect(result.actions[0]).toMatchObject({ change: "add", file: join(root, "..", "mcp.json") });
 });
 
 test("setup reports suite-managed and preserves the suite-owned entry", () => {
