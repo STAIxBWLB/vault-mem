@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Pin `@staix/cli-output` to 0.1.5 so terminal text strips astral characters after a stray escape without leaving a lone surrogate.
 - Pin `@staix/agent-hosts` to 0.6.0. Setup undo preserves suite-owned MCP entries and reports suite receipt and path refusals.
 
 ## [0.17.0] - 2026-12-01
