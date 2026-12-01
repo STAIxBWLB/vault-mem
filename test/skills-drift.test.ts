@@ -34,11 +34,12 @@ describe("bundled skill drift", () => {
     expect(commandReferences("`vmem imaginary` and `vmem graph imaginary` and `vmem lint <vault>`\nvmem bogus <vault>\nrun vmem graph missing"))
       .toEqual(["imaginary", "graph imaginary", "lint", "bogus", "graph missing"]);
   });
-  test("all tool and CLI references exist in the live tables", () => {
+  test("all tool and CLI references in bundled skills and Vault instructions exist in the live tables", () => {
     const tools = new Set<string>(VMEM_TOOL_NAMES);
     const commands = new Set(COMMANDS.map(command => command.name));
     const errors: string[] = [];
-    for (const file of files(skillRoot).filter(file => file.endsWith(".md"))) {
+    const documents = [...files(skillRoot).filter(file => file.endsWith(".md")), join(root, "vault-instructions.md")];
+    for (const file of documents) {
       const text = readFileSync(file, "utf8");
       for (const match of text.matchAll(/\bvmem_[a-z][a-z0-9_]*/g)) {
         if (!tools.has(match[0])) errors.push(`${file}: unknown tool ${match[0]}`);
