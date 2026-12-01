@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Pin `@staix/cli-output` to 0.1.5 so terminal text strips astral characters after a stray escape without leaving a lone surrogate.
 - Give recovery guidance when MCP setup refuses an invalid receipt and when undo encounters an asuite-owned entry (#356).
 - Pin `@staix/agent-hosts` to 0.6.0. Setup undo preserves suite-owned MCP entries and reports suite receipt and path refusals.
 - With a vmem setup receipt, `vmem setup <host> --undo` now exits 1 on `suite-managed`, `invalid-receipt` or `relative-override` from suite receipt checks unless another setup step makes progress. In 0.17.0, undo skipped suite receipt checks and could remove or restore an entry that still matched the vmem setup receipt.
