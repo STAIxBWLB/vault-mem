@@ -322,7 +322,7 @@ describe("follow-ups", () => {
     for (const version of ["0.32.1", "1.0.0"]) expect(Bun.semver.satisfies(version, ">=0.33.0 <1.0.0")).toBe(false);
   });
   test("boundary check rejects forbidden imports in negative fixtures", () => {
-    const pin = JSON.stringify({ dependencies: { "@staix/agent-hosts": "0.5.0", "@staix/agent-mem": ">=0.33.0 <1.0.0", "@staix/cli-output": "0.1.4", "@staix/mcp-stdio": "0.5.0" } });
+    const pin = JSON.stringify({ dependencies: { "@staix/agent-hosts": "0.6.0", "@staix/agent-mem": ">=0.33.0 <1.0.0", "@staix/cli-output": "0.1.4", "@staix/mcp-stdio": "0.5.0" } });
     const cases: [string, Record<string, string>, string, string?][] = [
       ["host package outside setup", { "src/a.ts": "import \"@staix/agent-hosts\";" }, "forbidden dependency @staix/agent-hosts"],
       ["third-party", { "src/a.ts": "import x from \"left-pad\";" }, "forbidden dependency left-pad"],
