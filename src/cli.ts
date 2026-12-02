@@ -13,15 +13,17 @@ import { runOrgCommand } from "./org-commands.ts";
 import { isWriteCommand, runWriteCommand } from "./write-commands.ts";
 import { isReadCommand, runReadCommand } from "./read-commands.ts";
 import { version } from "../package.json";
-import { COMMANDS, commandUsage, completionScript, help, usageLines } from "./commands-table.ts";
+import { acceptsExpectedRoot, COMMANDS, commandUsage, completionDefinitions, completionScript, help, usageLines } from "./commands-table.ts";
 import { VMEM_TOOL_NAMES, vaultTools } from "./mcp-vault.ts";
 import { CONFIG_VERSION, effectiveDomains } from "./config.ts";
 import { runSetup, type SetupMode } from "./setup.ts";
-import { resolveHome } from "./home.ts";
+import { resolveHome, type ResolvedHome } from "./home.ts";
 import { changeSettings, settingsSnapshot, addVault, addSpec, removeSpec, specStatus, effectivePii, loadRegistry, recoverRegistry, registryStatus, removeVault, setVaultPii } from "./registry.ts";
 import { piiPolicy } from "./pii.ts";
 import { vaultStats } from "./vault-stats.ts";
 import { errorLine, paint, EXIT, terminalText } from "@staix/cli-output";
+import { absoluteExpectedRoot, ExpectedRootError, expectedRootFlags, withExpectedRoot } from "./expected-root.ts";
+import { renderWriteReceipt } from "./write-output.ts";
 import { PLAIN, UsageError, shellWord, takeColorFlag, textOptions, type TextOptions } from "./text-output.ts";
 import { renderDoctor, renderManifest, renderRecover, renderSettings, renderSkillsExport, renderRemove, renderSetup, renderSpecAdd, renderSpecsList, renderStats, renderStatus, renderVaultAdd, renderVaultPii, renderVaultsList, type Manifest, type StatusResult } from "./cli-output.ts";
 function parse(args: string[], allowed: string[], values: string[]) {
@@ -52,14 +54,66 @@ function commandHelp(args: string[], o: TextOptions): string | undefined {
   if (!name) return undefined;
   return commandUsage(name, o);
 }
+type CliResult = { text: string; code: number };
+
+/** The option is stripped at dispatch. Existing command parsers still validate their own flags and operands. */
+function guardWriteArgs<T extends CliResult | Promise<CliResult>>(args: string[], env: NodeJS.ProcessEnv, text: TextOptions, work: (forward: string[], boundHome?: ResolvedHome) => T): T {
+  if (!args.includes("--expected-root")) return work(args);
+  const definitions = completionDefinitions();
+  // Analysis accepts options before its subcommand. The other grouped parsers take it first.
+  if (args[0] === "graph" && args[1]?.startsWith("--")) {
+    const build = definitions.find(item => item.path.join(" ") === "graph build")!;
+    let at = 1;
+    while (args[at]?.startsWith("--")) {
+      const value = build.options[args[at]!]?.value;
+      at += value && args[at + 1] !== undefined && !args[at + 1]!.startsWith("--") ? 2 : 1;
+    }
+    if (args[at] === "build") args = ["graph", "build", ...args.slice(1, at), ...args.slice(at + 1)];
+  }
+  const command = COMMANDS.find(item => acceptsExpectedRoot(item) && (item.name === args[0] || item.name === args.slice(0, 2).join(" ")));
+  if (!command) return work(args);
+  const definition = definitions.find(item => item.path.join(" ") === command.name)!;
+  const forward = args.slice(0, definition.path.length);
+  let expectedRoot: string | undefined, vault: string | undefined, promotionTarget: string | undefined, json = false;
+  for (let i = definition.path.length; i < args.length; i++) {
+    const word = args[i]!;
+    if (word === "--expected-root") {
+      if (expectedRoot !== undefined) throw new UsageError("--expected-root: option repeated; pass it once with the absolute vault directory");
+      const value = args[++i];
+      if (!absoluteExpectedRoot(value)) throw new UsageError("--expected-root: expected an absolute vault directory; pass the path from the preview");
+      expectedRoot = value;
+      continue;
+    }
+    forward.push(word);
+    if (word === "--json") json = true;
+    if (definition.options[word]?.value && args[i + 1] !== undefined && !args[i + 1]!.startsWith("--")) {
+      const value = args[++i]!;
+      forward.push(value);
+      if (word === "--to") promotionTarget = value;
+    } else if (!word.startsWith("-")) vault ??= word;
+  }
+  if (expectedRoot === undefined) return work(args);
+  const target = command.name === "promote" ? promotionTarget : vault;
+  if (!target) return work(forward);
+  const boundHome = resolveHome(env);
+  try { return withExpectedRoot(boundHome.home, target, expectedRoot, () => work(forward, boundHome)); }
+  catch (error) {
+    if (!(error instanceof ExpectedRootError)) throw error;
+    const receipt = { ok: false, applied: false, changes: [], indexUpdated: false, issues: [{ code: error.code, severity: "error" as const, message: error.message }] };
+    return { text: json ? JSON.stringify(receipt) : renderWriteReceipt(receipt, text, { argv: args, positional: [target] }), code: 1 } as T;
+  }
+}
 /** Where the text goes; library callers and tests default to a non-terminal, `main` passes the real stdout. */
 export interface Stdout { isTTY?: boolean; columns?: number }
 /** Runs one command; `--color=auto|always|never` is taken off first and decides the text options for `stdout`. */
 export function run(args: string[], env: NodeJS.ProcessEnv = process.env, stdout: Stdout = {}): { text: string; code: number } {
   const taken = takeColorFlag(args);
-  return runWith(taken.args, env, textOptions(taken.color, env, stdout, taken.ascii));
+  const text = textOptions(taken.color, env, stdout, taken.ascii);
+  const usage = commandHelp(taken.args, text);
+  return usage ? { text: usage, code: 0 } : guardWriteArgs(taken.args, env, text, (args, boundHome) => runWith(args, env, text, boundHome));
 }
-function runWith(args: string[], env: NodeJS.ProcessEnv, text: TextOptions = PLAIN): { text: string; code: number } {
+function runWith(args: string[], env: NodeJS.ProcessEnv, text: TextOptions = PLAIN, boundHome?: ResolvedHome): { text: string; code: number } {
+  const homeSelection = () => boundHome ?? resolveHome(env);
   if (!args.length || (args.length === 1 && ["--help", "-h", "help"].includes(args[0]!))) return { text: help(text), code: 0 };
   const usage = commandHelp(args, text);
   if (usage) return { text: usage, code: 0 };
@@ -77,7 +131,7 @@ function runWith(args: string[], env: NodeJS.ProcessEnv, text: TextOptions = PLA
     const { flags, positional } = parse(args.slice(1), ["--apply", "--undo", "--json", "--root"], ["--root"]);
     if (positional.length !== 1 || (flags["--apply"] && flags["--undo"])) throw new UsageError("setup: requires one target and at most one of --apply/--undo");
     const mode: SetupMode = flags["--apply"] ? "apply" : flags["--undo"] ? "undo" : "dry-run";
-    const report = runSetup(positional[0]!, mode, { home: resolveHome(env).home, env, ...(typeof flags["--root"] === "string" ? { root: flags["--root"] } : {}) });
+    const report = runSetup(positional[0]!, mode, { home: homeSelection().home, env, ...(typeof flags["--root"] === "string" ? { root: flags["--root"] } : {}) });
     const apply = ["vmem", "setup", positional[0]!, "--apply", ...(typeof flags["--root"] === "string" ? ["--root", flags["--root"]] : [])].map(shellWord).join(" ");
     const failed = [...report.actions, report.console].some(a => a?.change === "refused") || (report.skills ?? []).some(s => s.refused || s.report?.actions.some(a => ["refused", "foreign", "modified"].includes(a.change)));
     const progress = report.applied || (mode === "dry-run" && (report.actions.some(a => ["add", "replace"].includes(a.change)) || (report.skills ?? []).some(s => s.report?.actions.some(a => ["install", "replace"].includes(a.change)))));
@@ -90,7 +144,7 @@ function runWith(args: string[], env: NodeJS.ProcessEnv, text: TextOptions = PLA
   if (args[0] === "settings") {
     const { flags, positional } = parse(args.slice(1), ["--set", "--confirm", "--fingerprint", "--json"], ["--set", "--fingerprint"]);
     if (positional.length !== 1) throw new UsageError("settings: supply one vault id; use vmem settings <vault> [--set JSON]");
-    const home = resolveHome(env).home, value = flags["--set"];
+    const home = homeSelection().home, value = flags["--set"];
     if (value === undefined) {
       if (flags["--confirm"] || flags["--fingerprint"]) throw new UsageError("settings: confirmation requires changes; use --set JSON with a preview fingerprint");
       const result = settingsSnapshot(home, positional[0]!);
@@ -100,25 +154,25 @@ function runWith(args: string[], env: NodeJS.ProcessEnv, text: TextOptions = PLA
     try { changes = JSON.parse(String(value)); } catch { throw new UsageError("settings: invalid JSON; supply an object to --set"); }
     if (Boolean(flags["--confirm"]) !== Boolean(flags["--fingerprint"])) throw new UsageError("settings: --confirm and --fingerprint must be supplied together; preview first");
     const result = changeSettings(home, { vault: positional[0]!, changes: changes as import("./registry.ts").SettingsChanges, confirm: flags["--confirm"] === true, ...(typeof flags["--fingerprint"] === "string" ? { fingerprint: flags["--fingerprint"] } : {}) });
-    const next = result.applied ? undefined : ["vmem", "settings", positional[0]!, "--set", String(value), "--confirm", "--fingerprint", result.fingerprint].map(shellWord).join(" ");
+    const next = result.applied ? undefined : ["vmem", "settings", positional[0]!, "--set", String(value), "--confirm", "--fingerprint", result.fingerprint, ...expectedRootFlags()].map(shellWord).join(" ");
     return { text: flags["--json"] ? JSON.stringify({ ...result, ...(next ? { next } : {}) }) : renderSettings(result, text, next), code: 0 };
   }
   if (args[0] === "spec") return runSpecCommand(args.slice(1), env, text);
-  if (args[0] === "proposal") return runProposalCommand(args.slice(1), resolveHome(env).home, env, text);
-  if (args[0] === "lint" || args[0] === "graph") return runAnalysisCommand(args[0],args.slice(1),resolveHome(env).home,env,text);
-  if (args[0] === "promote" || args[0] === "sync") return runOrgCommand(args[0], args.slice(1), resolveHome(env).home, env, text);
-  if (args[0] === "log") return runLogCommand(args.slice(1), resolveHome(env).home, env, text);
-  if (args[0] === "assertions") return runAssertionsCommand(args.slice(1), resolveHome(env).home, env, text);
-  if (args[0] === "assert") return runAssertCommand(args.slice(1), resolveHome(env).home, env, text);
-  if (isWriteCommand(args[0]!)) return runWriteCommand(args[0]!, args.slice(1), resolveHome(env).home, env, text);
-  if (args[0] === "brief") return runBriefCommand(args.slice(1), resolveHome(env).home, text);
-  if (isReadCommand(args[0]!)) return runReadCommand(args[0]!, args.slice(1), resolveHome(env).home, text);
+  if (args[0] === "proposal") return runProposalCommand(args.slice(1), homeSelection().home, env, text);
+  if (args[0] === "lint" || args[0] === "graph") return runAnalysisCommand(args[0],args.slice(1),homeSelection().home,env,text);
+  if (args[0] === "promote" || args[0] === "sync") return runOrgCommand(args[0], args.slice(1), homeSelection().home, env, text);
+  if (args[0] === "log") return runLogCommand(args.slice(1), homeSelection().home, env, text);
+  if (args[0] === "assertions") return runAssertionsCommand(args.slice(1), homeSelection().home, env, text);
+  if (args[0] === "assert") return runAssertCommand(args.slice(1), homeSelection().home, env, text);
+  if (isWriteCommand(args[0]!)) return runWriteCommand(args[0]!, args.slice(1), homeSelection().home, env, text);
+  if (args[0] === "brief") return runBriefCommand(args.slice(1), homeSelection().home, text);
+  if (isReadCommand(args[0]!)) return runReadCommand(args[0]!, args.slice(1), homeSelection().home, text);
   const group = args[0] === "vaults" || args[0] === "specs";
   const command = group ? `${args[0]} ${args[1] ?? ""}` : args[0];
   const tail = args.slice(group ? 2 : 1);
   const options = command === "vaults add" ? ["--kind", "--write", "--pii", "--remote", "--registry"] : command === "vaults pii" ? ["--set"] : command === "specs add" ? ["--write", "--pii"] : command === "stats" ? ["--days"] : [];
   const { flags, positional } = parse(tail, ["--json", ...options, ...(command === "vaults remove" || command === "specs remove" || command === "vaults pii" || command === "recover" ? ["--confirm"] : [])], options);
-  const home = resolveHome(env);
+  const home = homeSelection();
   let result: unknown, code = 0, render: () => string;
   switch (command) {
     case "status": case "doctor": {
@@ -216,7 +270,7 @@ function runWith(args: string[], env: NodeJS.ProcessEnv, text: TextOptions = PLA
       let value: unknown;
       if (typeof raw === "string") { if (raw === "allow" || raw === "deny") value = raw; else { try { value = JSON.parse(raw); } catch { throw new UsageError("vaults pii: --set expects allow, deny or a JSON policy object"); } } }
       const pii = setVaultPii(home.home, positional[0]!, value, flags["--confirm"] === true);
-      const confirm = typeof raw === "string" ? ["vmem", "vaults", "pii", positional[0]!, "--set", raw, "--confirm"].map(shellWord).join(" ") : undefined;
+      const confirm = typeof raw === "string" ? ["vmem", "vaults", "pii", positional[0]!, "--set", raw, "--confirm", ...expectedRootFlags()].map(shellWord).join(" ") : undefined;
       result = pii; render = () => renderVaultPii(pii, text, confirm);
       break;
     }
@@ -264,9 +318,9 @@ export async function runAsync(argv: string[], env: NodeJS.ProcessEnv = process.
     const { runCrossStoreEvidence } = await import("./evidence-command.ts");
     return runCrossStoreEvidence(args.slice(1), resolveHome(env).home, env, text);
   }
-  if (args[0] !== "promote-from-amem") return runWith(args, env, text);
+  if (args[0] !== "promote-from-amem") return guardWriteArgs(args, env, text, (forward, boundHome) => runWith(forward, env, text, boundHome));
   const { runPromoteCommand } = await import("./promote-command.ts");
-  return runPromoteCommand(args.slice(1), resolveHome(env).home, env, io, text);
+  return guardWriteArgs(args, env, text, (forward, boundHome) => runPromoteCommand(forward.slice(1), (boundHome ?? resolveHome(env)).home, env, io, text));
 }
 export async function mainAsync(args: string[]): Promise<number> {
   try { const output = await runAsync(args, process.env, { stdinIsTTY: process.stdin.isTTY === true, stdout: process.stdout }); console.log(output.text); return output.code; }

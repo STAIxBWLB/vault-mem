@@ -3,6 +3,8 @@
 ## [Unreleased]
 
 - Pin `@staix/mcp-stdio` to 1.2.1. N-1: stateless discovery and unsupported-version replies now advertise only `2026-07-28` as a supported stateless revision. Initialize-era negotiation is unchanged (#361).
+- Add `--expected-root` and MCP `expectedRoot` to bind vault writes to the directory the caller previewed (#348).
+- Include the Vault adapter in each bundled skill so direct links to packaged skill directories can resolve it (#349).
 
 ## [0.18.0] - 2026-12-02
 

@@ -1,3 +1,4 @@
+import { expectedRootFlags } from "./expected-root.ts";
 import { Report } from "@staix/cli-output";
 /**
  * Text renderers for the registry, health, setup and manifest commands (#114). Each is a pure function of the
@@ -116,7 +117,7 @@ export function renderSpecAdd(r: { spec: SpecSourceSpec }, o: TextOptions): stri
 export function renderRemove(group: "vaults" | "specs", r: { applied: boolean; vault?: { id: string; path: string }; spec?: { id: string; path: string } }, o: TextOptions): string {
   const entry = (r.vault ?? r.spec)!, out = report(`${group} remove`, o).section("Registration");
   out.bullet(r.applied ? "ok" : "pending", `${r.applied ? "unregistered" : "dry run: would unregister"} ${entry.id}; ${group === "vaults" ? "its files stay on disk" : "the repository stays on disk"}`).kv([["Path", entry.path]]);
-  if (!r.applied) out.next(`vmem ${group} remove ${shellWord(entry.id)} --confirm`);
+  if (!r.applied) out.next(["vmem", group, "remove", entry.id, "--confirm", ...expectedRootFlags()].map(shellWord).join(" "));
   return render(out, o);
 }
 

@@ -1,3 +1,4 @@
+import { ExpectedRootError, withExpectedRoot } from "./expected-root.ts";
 import { readAssertions, ASSERTIONS_PAGE_LIMIT } from "./assertion-read.ts";
 import { vaultBrief } from "./vault-brief.ts";
 import { applyProposal, confirmProposalReconciliation, listProposals, previewProposalApply, previewProposalReject, reconcileProposal, rejectProposal, showProposal, submitProposal, type ProposalContext } from "./proposal-provider.ts";
@@ -33,7 +34,7 @@ const string = (maxLength: number, minLength = 1) => ({ type: "string", minLengt
 const integer = (minimum: number, maximum: number) => ({ type: "integer", minimum, maximum });
 const object = (properties: Record<string, unknown>, required: string[] = []) => ({ type: "object", properties, required, additionalProperties: false });
 const tool = (name: string, description: string, inputSchema: Record<string, unknown>, kind: "read" | "write" | "confirm" = "read"): McpTool => ({
-  name, description, inputSchema, annotations: { readOnlyHint: kind === "read", destructiveHint: kind === "confirm", idempotentHint: kind === "read", openWorldHint: false },
+  name, description, inputSchema: kind === "read" ? inputSchema : { ...inputSchema, properties: { ...inputSchema.properties as Record<string, unknown>, expectedRoot: string(4096) } }, annotations: { readOnlyHint: kind === "read", destructiveHint: kind === "confirm", idempotentHint: kind === "read", openWorldHint: false },
 });
 const RELATIONS = ["supports", "contradicts", "extends", "applies-to", "context-for"];
 const LOG_TYPES = ["INGEST", "ROUTE", "EXTRACT", "CONNECT", "DIGEST", "LEARN", "LINT", "TASK", "GRAPH", "SYNC", "RETHINK", "SOURCE"];
@@ -351,10 +352,17 @@ export function createVaultMcp(home: string, env: NodeJS.ProcessEnv = process.en
   const specs = createSpecMcp(home, env);
   Object.assign(handlers, specs.handlers);
   // Every handler returns a structured value; provider errors become refusals, never protocol errors.
+  const tools = vaultTools(ids, vaults.filter(v => v.kind === "org").map(v => v.id));
+  const vaultWrites = new Set(tools.filter(tool => !tool.annotations.readOnlyHint).map(tool => tool.name));
   const guarded: Record<string, McpHandler> = {};
   for (const [name, handler] of Object.entries(handlers)) guarded[name] = async args => {
-    try { return await handler(args); }
-    catch (error) { return refusal((error as { code?: unknown }).code === "V04" ? "V04" : "REFUSED", error instanceof Error ? error.message.slice(0, 500) : "operation refused"); }
+    try {
+      if (!vaultWrites.has(name) || args.expectedRoot === undefined) return await handler(args);
+      const { expectedRoot, ...forward } = args;
+      const id = name === "vmem_promote" ? str(args.to)! : pick(args).id;
+      return await withExpectedRoot(home, id, expectedRoot, () => handler(forward));
+    }
+    catch (error) { return refusal(error instanceof ExpectedRootError ? error.code : (error as { code?: unknown }).code === "V04" ? "V04" : "REFUSED", error instanceof Error ? error.message.slice(0, 500) : "operation refused"); }
   };
-  return { tools: [...vaultTools(ids, vaults.filter(v => v.kind === "org").map(v => v.id)), ...specs.tools], handlers: guarded, vaults, defaultVault, instructions: VMEM_INSTRUCTIONS };
+  return { tools: [...tools, ...specs.tools], handlers: guarded, vaults, defaultVault, instructions: VMEM_INSTRUCTIONS };
 }

@@ -1,3 +1,4 @@
+import { expectedRootFlags } from "./expected-root.ts";
 import { Report } from "@staix/cli-output";
 /**
  * Text renderers for writes, two-step previews and promotion (#114): one result line, then changes, issues, the
@@ -45,7 +46,7 @@ export function confirmCommand(argv: readonly string[], fingerprint: string, dro
     if (word === "--fingerprint") { i++; continue; }
     if (!["--json", "--dry-run", "--confirm", ...drop].includes(word)) kept.push(word);
   }
-  return ["vmem", ...kept, "--confirm", "--fingerprint", fingerprint].map(shellWord).join(" ");
+  return ["vmem", ...kept, ...expectedRootFlags(), "--confirm", "--fingerprint", fingerprint].map(shellWord).join(" ");
 }
 const VERBS: Record<string, [string, string]> = {
   new: ["create", "created"], patch: ["patch", "patched"], append: ["append to", "appended to"], frontmatter: ["update the frontmatter of", "updated the frontmatter of"],
@@ -147,7 +148,7 @@ export function renderCandidates(r: Candidates, o: TextOptions, ctx: WriteContex
   const vault = ctx.positional[0] ?? "?", found = r.projects.filter(p => p.candidates.length), out = report("promote-from-amem", o);
   if (!found.length) out.section("Candidates").note("no promotion candidates");
   for (const project of found) { out.section(project.project, plural(project.candidates.length, "candidate")); out.table(["ID", "Kind", "At", "Title"], project.candidates.map(c => [c.id, c.kind, c.at, c.title ?? ""])); }
-  if (found.length) { const first = found[0]!.candidates[0]!; out.next(["vmem", "promote-from-amem", vault, first.id, "--project", first.project].map(shellWord).join(" ")); }
+  if (found.length) { const first = found[0]!.candidates[0]!; out.next(["vmem", "promote-from-amem", vault, first.id, "--project", first.project, ...expectedRootFlags()].map(shellWord).join(" ")); }
   return done(out, o);
 }
 

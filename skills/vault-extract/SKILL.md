@@ -7,6 +7,7 @@ description: Extract insights from a source document into vault notes
 # /vault-extract [source]
 
 > Before the first vmem call, read `references/vault-adapter.md` §Runtime Discovery and select and bind the vmem vault id; pass it as `vault` on every vmem tool call and as the `<vault>` argument of every `vmem` CLI command.
+> If you have the absolute vault directory from a reviewed plan, pass it as `expectedRoot` on vault writes (CLI `--expected-root PATH`). On `VAULT_DRIFT`, check `vmem vaults list` and preview again.
 
 Extract insights, decisions, observations from a source document and create vault notes.
 
