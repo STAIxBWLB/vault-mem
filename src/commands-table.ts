@@ -29,7 +29,7 @@ export const HELP_SECTIONS = ["Registry", "Read", "Write", "Log", "Analysis", "P
  * `description` the long text printed under Details; `examples` complete commands for a command that takes arguments.
  */
 interface CommandEntry { name: string; usage: string; mutates: boolean | string; section: typeof HELP_SECTIONS[number]; description: string; summary: string; examples: readonly string[] }
-export const COMMANDS = [
+const COMMAND_ENTRIES = [
   ...SPEC_COMMANDS.map(item => ({ name: `spec ${item.command}`, usage: item.usage, mutates: ["create", "update", "delete"].includes(item.command), section: "Design specs" as const, description: SPEC_HELP[item.command], summary: SPEC_SUMMARY[item.command][0], examples: SPEC_SUMMARY[item.command][1] })),
   { name: "proposal submit", usage: "proposal submit <vault> <file|-> [--agent-label TEXT] [--json]", mutates: true, section: "Write", description: "screen and save one create or exact-patch proposal from JSON", summary: "screen and save one note proposal from JSON", examples: ["vmem proposal submit personal proposal.json"] },
   { name: "proposal list", usage: "proposal list <vault> [--state STATE] [--limit 1..100] [--after ID] [--json]", mutates: false, section: "Read", description: "list screened proposal summaries, pending by default", summary: "list screened proposals, pending by default", examples: ["vmem proposal list personal --state pending"] },
@@ -92,6 +92,14 @@ export const COMMANDS = [
   { name: "completion", usage: "completion <bash|zsh|fish>", mutates: false, section: "Setup", description: "print a shell completion script built from this table", summary: "print a shell completion script", examples: ["vmem completion zsh"] },
   { name: "stats", usage: "stats <vault> [--days 1..3650] [--json]", mutates: false, section: "Read", description: "count notes by type, domain and status, note size and note-to-source ratio, recent edits and log events", summary: "count notes, sizes, recent edits and log events", examples: ["vmem stats personal --days 30"] },
 ] as const satisfies readonly CommandEntry[];
+
+/** A vault operand distinguishes vault writes from host, registry and spec-source mutations. */
+export function acceptsExpectedRoot(command: CommandEntry): boolean {
+  return !!command.mutates && command.mutates !== "cache" && (/^ <(?:vault|personal-vault)>/.test(command.usage.slice(command.name.length)) || (command.name.startsWith("vaults ") && command.name !== "vaults add" && command.usage.slice(command.name.length).startsWith(" <id>")));
+}
+export const COMMANDS = COMMAND_ENTRIES.map(command => acceptsExpectedRoot(command)
+  ? { ...command, usage: command.usage.replace(/(?= \[--json\])/, " [--expected-root PATH]") }
+  : command);
 const RELATIONS = ["supports", "contradicts", "extends", "applies-to", "context-for"] as const;
 const LOG_EVENT_TYPES = ["INGEST", "ROUTE", "EXTRACT", "CONNECT", "DIGEST", "LEARN", "LINT", "TASK", "GRAPH", "SYNC", "RETHINK", "SOURCE"] as const;
 const VALUE = /^--[a-z-]+ (?!\.\.\.)([A-Z]|[a-z0-9.|,-]+|file\|-|JSON|SHA|URL|PATH|TEXT)/;
@@ -199,6 +207,7 @@ export const FLAG_DESCRIPTIONS: Record<string, string> = {
   "--edits": "JSON replacements file, or - for stdin",
   "--enums": "tidy rule: map enum values",
   "--escapes": "tidy rule: repair escaped values",
+  "--expected-root": "require this absolute vault root",
   "--expected-sha": "refuse unless the file has this SHA-256",
   "--extra": "JSON object of extra frontmatter keys",
   "--fingerprint": "the fingerprint the preview printed",

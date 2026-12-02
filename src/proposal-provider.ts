@@ -1,3 +1,4 @@
+import { borrowExpectedRootLock } from "./expected-root.ts";
 /** Shared proposal submission, review, decision and reconciliation provider. */
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -128,12 +129,15 @@ export function submitProposal(home: string, request: ProposalSubmitRequest, opt
   const issues: WriteIssue[] = warningsOf(screen, preview.issues, evidence);
   const lock = join(home, LOCK_FILE);
   if (isDenied(lock, config.denyPaths ?? [])) throw new Error("proposal: registry lock path is denied; inspect the configured deny paths");
-  let fd: number;
-  try { fd = openSync(lock, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600); }
-  catch { throw new Error("proposal: registry lock is unavailable; stop concurrent registry updates and inspect the lock"); }
+  const borrowed = borrowExpectedRootLock(home);
+  let fd = borrowed;
+  if (fd === undefined) {
+    try { fd = openSync(lock, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600); }
+    catch { throw new Error("proposal: registry lock is unavailable; stop concurrent registry updates and inspect the lock"); }
+  }
   let attempted = false, stored: boolean | null = false, primary: unknown;
   try {
-    writeFileSync(fd, JSON.stringify({ pid: process.pid, host: hostname(), created: new Date().toISOString() }) + "\n"); fsyncSync(fd);
+    if (borrowed === undefined) { writeFileSync(fd, JSON.stringify({ pid: process.pid, host: hostname(), created: new Date().toISOString() }) + "\n"); fsyncSync(fd); }
     if (!matchesBinding(loadRegistry(home), vault.id, binding)) throw new Error("proposal: vault binding or policy changed during submit; request a new preview");
     const bindingIssues: WriteIssue[] = [];
     checkStoredBinding(home, vault.id, bindingDigest, config.denyPaths ?? [], bindingIssues);
@@ -149,8 +153,10 @@ export function submitProposal(home: string, request: ProposalSubmitRequest, opt
     if (stored && !matchesBinding(loadRegistry(home), vault.id, binding)) issues.push({ code: "VAULT_DRIFT", severity: "error", message: "proposal was stored but the vault binding or policy changed; inspect the proposal store and current policy" });
   } catch (error) { primary = error; }
   finally {
-    try { cleanupOwnedFile(lock, fd); } catch { issues.push({ code: "CLEANUP", severity: "error", message: "proposal registry lock cleanup failed; inspect the lock before retrying" }); }
-    finally { try { closeSync(fd); } catch { issues.push({ code: "CLEANUP", severity: "error", message: "proposal registry lock descriptor close failed; inspect the lock before retrying" }); } }
+    if (borrowed === undefined) {
+      try { cleanupOwnedFile(lock, fd); } catch { issues.push({ code: "CLEANUP", severity: "error", message: "proposal registry lock cleanup failed; inspect the lock before retrying" }); }
+      finally { try { closeSync(fd); } catch { issues.push({ code: "CLEANUP", severity: "error", message: "proposal registry lock descriptor close failed; inspect the lock before retrying" }); } }
+    }
   }
   if (!attempted && primary) throw primary;
   if (primary) issues.push({ code: "PROPOSAL_STORE", severity: "error", message: stored === true ? `proposal was stored but finalization failed: ${storageFailure(primary)}` : stored === false ? `proposal was not stored: ${storageFailure(primary)}` : `proposal storage outcome is unknown: ${storageFailure(primary)}; inspect the proposal store before retrying` });

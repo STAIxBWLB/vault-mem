@@ -1,3 +1,4 @@
+import { borrowExpectedRootLock } from "./expected-root.ts";
 import { capturePublicationPath, publishFile, cleanupOwnedFile, PublicationDrift, type PublicationPath } from "./write-files.ts";
 import { anchorIndex, normalizeTarget, noteKey, extractLinks } from "./links.ts";
 import { localDate } from "./local-date.ts";
@@ -211,7 +212,7 @@ export function applyProposalWrite(home: string, request: WriteRequest, options:
 }
 /** Reject under the same vault mutation lock, without publishing a note or opening the index. */
 export function rejectProposalWrite(home: string, vaultId: string, channel: "cli" | "mcp", binding: LogBinding, decision: ProposalRejectDecision, now = new Date()): ProposalRejectReceipt {
-  let fd: number | undefined, file: string | undefined, registryFd: number | undefined, rejected = false;
+  let fd: number | undefined, file: string | undefined, registryFd: number | undefined, borrowedRegistryFd: number | undefined, rejected = false;
   const result: ProposalRejectReceipt = { ok: false, rejected: false, issues: [] };
   try {
     if (channel !== "cli" && channel !== "mcp") throw new Error("invalid write channel; use CLI or MCP");
@@ -224,9 +225,13 @@ export function rejectProposalWrite(home: string, vaultId: string, channel: "cli
     try { fd = openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600); }
     catch { file = undefined; throw new Error("vault mutation lock is unavailable; stop concurrent writers and inspect the lock"); }
     writeFileSync(fd, JSON.stringify({ pid: process.pid, host: hostname(), token: randomUUID(), created: new Date().toISOString() }) + "\n"); fsyncSync(fd);
-    try { registryFd = openSync(join(home, LOCK_FILE), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600); }
-    catch { throw new Error("registry lock is unavailable; stop concurrent registry updates and inspect the lock"); }
-    writeFileSync(registryFd, JSON.stringify({ pid: process.pid, host: hostname(), created: new Date().toISOString() }) + "\n"); fsyncSync(registryFd);
+    borrowedRegistryFd = borrowExpectedRootLock(home);
+    registryFd = borrowedRegistryFd;
+    if (registryFd === undefined) {
+      try { registryFd = openSync(join(home, LOCK_FILE), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600); }
+      catch { throw new Error("registry lock is unavailable; stop concurrent registry updates and inspect the lock"); }
+      writeFileSync(registryFd, JSON.stringify({ pid: process.pid, host: hostname(), created: new Date().toISOString() }) + "\n"); fsyncSync(registryFd);
+    }
     const config = loadRegistry(home), currentVault = config.vaults.find(item => item.id === vaultId);
     if (!currentVault || !matchesBinding(config, vaultId, binding)) throw new Error("vault binding or policy changed; request a new rejection preview");
     const record = readStoredProposal(home, decision.bindingDigest, decision.id, config.denyPaths ?? []), recordDigest = proposalRecordDigest(record);
@@ -249,7 +254,7 @@ export function rejectProposalWrite(home: string, vaultId: string, channel: "cli
   } catch (error) {
     result.issues.push({ code: "PROPOSAL_REJECT", severity: "error", message: `proposal rejection ${rejected ? "was recorded but finalization failed" : "failed"}: ${error instanceof Error ? error.message : "unknown failure"}; inspect the proposal before retrying` });
   } finally {
-    if (registryFd !== undefined) {
+    if (registryFd !== undefined && registryFd !== borrowedRegistryFd) {
       try { cleanupOwnedFile(join(home, LOCK_FILE), registryFd); }
       catch { result.ok = false; result.issues.push({ code: "CLEANUP", severity: "error", message: `proposal rejection ${rejected ? "was recorded but " : ""}registry lock cleanup failed; inspect the lock before retrying` }); }
       finally { try { closeSync(registryFd); } catch { result.ok = false; result.issues.push({ code: "CLEANUP", severity: "error", message: "registry lock descriptor close failed; inspect the lock before retrying" }); } }
@@ -264,7 +269,7 @@ export function rejectProposalWrite(home: string, vaultId: string, channel: "cli
 }
 /** Confirm receipt-backed reconciliation under the same vault and registry locks as an apply. */
 export function reconcileProposalWrite(home: string, vaultId: string, channel: "cli" | "mcp", binding: LogBinding, decision: ProposalWriteDecision, now = new Date()): ProposalReconcileReceipt {
-  let fd: number | undefined, file: string | undefined, registryFd: number | undefined;
+  let fd: number | undefined, file: string | undefined, registryFd: number | undefined, borrowedRegistryFd: number | undefined;
   const result: ProposalReconcileReceipt = { ok: false, resolved: false, state: "apply_unknown", issues: [] };
   try {
     if (channel !== "cli" && channel !== "mcp") throw new Error("invalid write channel; use CLI or MCP");
@@ -277,9 +282,13 @@ export function reconcileProposalWrite(home: string, vaultId: string, channel: "
     try { fd = openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600); }
     catch { file = undefined; throw new Error("vault mutation lock is unavailable; stop concurrent writers and inspect the lock"); }
     writeFileSync(fd, JSON.stringify({ pid: process.pid, host: hostname(), token: randomUUID(), created: new Date().toISOString() }) + "\n"); fsyncSync(fd);
-    try { registryFd = openSync(join(home, LOCK_FILE), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600); }
-    catch { throw new Error("registry lock is unavailable; stop concurrent registry updates and inspect the lock"); }
-    writeFileSync(registryFd, JSON.stringify({ pid: process.pid, host: hostname(), created: new Date().toISOString() }) + "\n"); fsyncSync(registryFd);
+    borrowedRegistryFd = borrowExpectedRootLock(home);
+    registryFd = borrowedRegistryFd;
+    if (registryFd === undefined) {
+      try { registryFd = openSync(join(home, LOCK_FILE), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600); }
+      catch { throw new Error("registry lock is unavailable; stop concurrent registry updates and inspect the lock"); }
+      writeFileSync(registryFd, JSON.stringify({ pid: process.pid, host: hostname(), created: new Date().toISOString() }) + "\n"); fsyncSync(registryFd);
+    }
     const config = loadRegistry(home), currentVault = config.vaults.find(item => item.id === vaultId);
     if (!currentVault || !matchesBinding(config, vaultId, binding)) throw new Error("vault binding or policy changed; request a new reconciliation preview");
     const record = readStoredProposal(home, decision.bindingDigest, decision.id, config.denyPaths ?? []), recordDigest = proposalRecordDigest(record);
@@ -304,7 +313,7 @@ export function reconcileProposalWrite(home: string, vaultId: string, channel: "
   } catch (error) {
     result.issues.push({ code: "PROPOSAL_RECONCILE", severity: "error", message: `proposal reconciliation ${result.resolved ? "was recorded but finalization failed" : "failed"}: ${error instanceof Error ? error.message : "unknown failure"}; inspect the proposal before retrying` });
   } finally {
-    if (registryFd !== undefined) {
+    if (registryFd !== undefined && registryFd !== borrowedRegistryFd) {
       try { cleanupOwnedFile(join(home, LOCK_FILE), registryFd); } catch { result.ok = false; result.issues.push({ code: "CLEANUP", severity: "error", message: "registry lock cleanup failed; inspect the lock before retrying" }); }
       finally { try { closeSync(registryFd); } catch { result.ok = false; result.issues.push({ code: "CLEANUP", severity: "error", message: "registry lock descriptor close failed; inspect the lock before retrying" }); } }
     }
@@ -317,7 +326,7 @@ export function reconcileProposalWrite(home: string, vaultId: string, channel: "
 }
 function runWrite(home: string, request: WriteRequest, options: WriteOptions & { proposal?: ProposalWriteDecision }): WriteReceipt {
   let lockFd: number | undefined, lockFile: string | undefined;
-  let proposalRegistryFd: number | undefined;
+  let proposalRegistryFd: number | undefined, borrowedRegistryFd: number | undefined;
   let proposalState: ProposalWriteReceipt["proposalState"] = "pending";
   let proposalPublicationStarted = false;
   const currentProposalState = (): ProposalWriteReceipt["proposalState"] => proposalState;
@@ -373,9 +382,13 @@ function runWrite(home: string, request: WriteRequest, options: WriteOptions & {
     }
     if (options.proposal) {
       if (isDenied(join(home, LOCK_FILE), config.denyPaths ?? [])) refuse("V06", "proposal registry lock path is denied; inspect the configured deny paths");
-      try { proposalRegistryFd = openSync(join(home, LOCK_FILE), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600); }
-      catch { refuse("LOCKED", "registry lock unavailable; stop concurrent registry updates and inspect the lock"); }
-      writeFileSync(proposalRegistryFd, JSON.stringify({ pid: process.pid, host: hostname(), created: new Date().toISOString() }) + "\n"); fsyncSync(proposalRegistryFd);
+      borrowedRegistryFd = borrowExpectedRootLock(home);
+      proposalRegistryFd = borrowedRegistryFd;
+      if (proposalRegistryFd === undefined) {
+        try { proposalRegistryFd = openSync(join(home, LOCK_FILE), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600); }
+        catch { refuse("LOCKED", "registry lock unavailable; stop concurrent registry updates and inspect the lock"); }
+        writeFileSync(proposalRegistryFd, JSON.stringify({ pid: process.pid, host: hostname(), created: new Date().toISOString() }) + "\n"); fsyncSync(proposalRegistryFd);
+      }
       if (!options.binding || !matchesBinding(loadRegistry(home), request.vault, options.binding)) refuse("VAULT_DRIFT", "vault binding or policy changed after preview; request a new proposal preview");
     }
     const notes = snapshot(root, config.denyPaths);
@@ -606,7 +619,7 @@ function runWrite(home: string, request: WriteRequest, options: WriteOptions & {
     }
     // Only empty directories created by this invocation are eligible for removal on failure.
     if (!applied) for (const dir of createdDirs.reverse()) { try { rmdirSync(dir); } catch { recordError("CLEANUP", "owned empty directory cleanup failed"); } }
-    if (proposalRegistryFd !== undefined) {
+    if (proposalRegistryFd !== undefined && proposalRegistryFd !== borrowedRegistryFd) {
       try { cleanupOwnedFile(join(home, LOCK_FILE), proposalRegistryFd); }
       catch (error) { recordError("CLEANUP", `proposal registry lock retained; inspect ownership before manual recovery: ${error instanceof Error ? error.message : String(error)}`); }
       finally { try { closeSync(proposalRegistryFd); } catch { recordError("CLEANUP", "proposal registry lock descriptor close failed; inspect retained locks"); } }

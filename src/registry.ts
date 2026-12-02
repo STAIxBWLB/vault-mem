@@ -1,12 +1,27 @@
-import { closeSync, constants, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { realPath, memoryGitArgv, memoryGitEnv } from "./platform.ts";
 import { hostname } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { CONFIG_FILE, MAX_CONFIG_BYTES, effectiveDomains, parseConfig, parsePii, parseVault, parseSpec, piiExtensions, readConfig, type VaultSpec, type SpecSourceSpec, type VmemConfig } from "./config.ts";
 import { loosenedCells, piiPolicy, piiShorthand } from "./pii.ts";
 export const LOCK_FILE = "config.lock";
+interface RootGuard { home: string; fd: number; expectedRoot: string; active: boolean }
+export const expectedRootContext = new AsyncLocalStorage<RootGuard>();
+
+/** Optional request context for nested providers that already take the same registry lock. */
+export function borrowExpectedRootLock(home: string): number | undefined {
+  const current = expectedRootContext.getStore();
+  if (!current?.active || current.home !== resolve(home)) return undefined;
+  const held = fstatSync(current.fd), named = lstatSync(join(current.home, LOCK_FILE));
+  if (!held.isFile() || !named.isFile() || held.dev !== named.dev || held.ino !== named.ino) {
+    throw new Error("registry lock ownership changed; inspect the lock and retry after concurrent writes stop");
+  }
+  return current.fd;
+}
+
 const TEMP = /^\.config-[0-9a-f-]{36}\.tmp$/;
 export interface LockOwner { pid: number; host: string; created: string }
 export function loadRegistry(home: string): VmemConfig {
@@ -30,18 +45,21 @@ export function syncDirectory(dir: string, platform: NodeJS.Platform = process.p
 function mutate<T>(home: string, update: (config: VmemConfig) => T): T {
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const lock = join(home, LOCK_FILE);
-  let lockFd: number;
-  try { lockFd = openSync(lock, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new Error(`${lock}: registry is locked by another writer; run \`vmem recover\` if no writer is running`, { cause: error });
-    throw new Error(`${lock}: cannot create registry lock`, { cause: error });
+  const borrowed = borrowExpectedRootLock(home);
+  let lockFd = borrowed;
+  if (lockFd === undefined) {
+    try { lockFd = openSync(lock, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new Error(`${lock}: registry is locked by another writer; run \`vmem recover\` if no writer is running`, { cause: error });
+      throw new Error(`${lock}: cannot create registry lock`, { cause: error });
+    }
   }
   let temporary: string | undefined;
   let primary: unknown;
   let failed = false;
   try {
     const owner: LockOwner = { pid: process.pid, host: hostname(), created: new Date().toISOString() };
-    writeFileSync(lockFd, JSON.stringify(owner) + "\n");
+    if (borrowed === undefined) writeFileSync(lockFd, JSON.stringify(owner) + "\n");
     const config = loadRegistry(home), result = update(config);
     if (config.specs !== undefined) config.version = Math.max(config.version ?? 1, 2);
     if (config.vaults.some(vault => vault.domains !== undefined)) config.version = Math.max(config.version ?? 1, 3);
@@ -68,8 +86,8 @@ function mutate<T>(home: string, update: (config: VmemConfig) => T): T {
     const cleanupErrors: string[] = [];
     for (const [label, cleanup] of [
       ["temporary file", () => { if (temporary) unlinkSync(temporary); }],
-      ["lock descriptor", () => closeSync(lockFd)],
-      [`lock retained at ${lock}`, () => unlinkSync(lock)],
+      ["lock descriptor", () => { if (borrowed === undefined) closeSync(lockFd); }],
+      [`lock retained at ${lock}`, () => { if (borrowed === undefined) unlinkSync(lock); }],
     ] as const) {
       try { cleanup(); } catch (error) { cleanupErrors.push(`${label}: ${message(error)}`); }
     }

@@ -1,5 +1,7 @@
 # MCP server and host setup
 
+Vault write tools accept optional `expectedRoot`, an absolute path to the vault directory you previewed. The server resolves it through symlinks and holds the registry lock from the live binding check through the write. A mismatch returns a structured `VAULT_DRIFT` refusal before writing. For `vmem_promote`, pass the root of the destination (`to`). Include the same argument when confirming a preview.
+
 Read before calling vmem over MCP, registering it in an agent host, or using the console plugin.
 
 ## MCP server
