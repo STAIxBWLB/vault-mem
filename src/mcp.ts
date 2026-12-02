@@ -9,7 +9,8 @@ export const TOOL_FRAME_BYTES = 48 * 1024;
 const narrowedFrame = (name: string) => name.startsWith("vmem_proposal_") || ["vmem_assert", "vmem_assertions", "vmem_assertions_purge", "vmem_assertions_exposure"].includes(name);
 /** vmem tools always carry boolean annotation hints. */
 export type McpTool = Tool & { annotations: Record<string, boolean> };
-export type McpHandler = Handler;
+/** In-process providers close over their context; the wire handler accepts a trailing SessionContext. */
+export type McpHandler = (args: Parameters<Handler>[0]) => ReturnType<Handler>;
 export interface McpServerOptions { tools: readonly McpTool[]; handlers: Record<string, McpHandler>; input?: Readable; output?: Writable; name?: string; version?: string; instructions?: string; onEmitted?: ServeOptions["onEmitted"] }
 
 /** An oversized result keeps vmem's structured LIMIT refusal; any other thrown failure stays opaque. */
