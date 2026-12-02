@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-02
+
+- N-1: 0.17.0 and 0.18.0 share the note and spec index files, the enrichment sidecar, the private `graph-layouts/` console cache and config format 6. MCP: tool names, arguments and receipt fields are unchanged. CLI: commands and options are unchanged, with three differences. `vmem manifest --json` adds an `instructionBlock` field naming the package-relative `vault-instructions.md`, and plain `vmem manifest` shows it under Package; a consumer that rejects unknown manifest keys must accept it. `vmem setup` follows agent-hosts 0.6.0 (0.17.0 pinned 0.5.0): with a vmem setup receipt, `vmem setup <host> --undo` now runs the suite receipt checks that apply already ran, so it refuses an asuite-owned entry with `suite-managed`, an unreadable, malformed or mismatched suite receipt with `invalid-receipt`, and a relative `AGENT_SUITE_HOME` (or a relative `AGENTHUB_HOME` when `AGENT_SUITE_HOME` is unset or blank) with `relative-override`, and exits 1 where 0.17.0 could remove or restore the entry, unless another setup step makes progress; without a vmem setup receipt, undo reports no receipt as before. The `invalid-receipt` reason in every mode and the `suite-managed` reason in undo now end with a recovery step, so reason text is longer; refusal codes are unchanged. The package also ships `vault-instructions.md`.
+
 - Show the packaged Vault instruction block path in plain `vmem manifest` output (#364).
 - Publish the Vault instruction block and expose its package-relative path in `vmem manifest --json` for agent-suite consumers (#362).
 - Pin `@staix/cli-output` to 0.1.5 so terminal text strips astral characters after a stray escape without leaving a lone surrogate.
