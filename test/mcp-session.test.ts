@@ -84,6 +84,18 @@ test("one Unix socket backend keeps caller directories and vault homes separate 
       expect(payload(messages.get(3))).toMatchObject({ vault: "fixture" });
       expect(payload(messages.get(4))).toMatchObject({ refused: true, issues: [{ message: expect.stringContaining("--vocab has no actions.yaml") }] });
     }
+    const invalid = await socketSession(path, a.cwd, { ...a.env, VMEM_HOME: "relative-vmem" }, a.vocab, b.vocab);
+    expect(payload(invalid.get(2))).toMatchObject({ refused: true, issues: [{ code: "V01", message: expect.stringContaining("VMEM_HOME must be an absolute directory path") }] });
+    const relativeHubs = await Promise.all([a, b].map(caller =>
+      socketSession(path, caller.cwd, { HOME: common.HOME, VMEM_HOME: caller.env.VMEM_HOME, AGENTHUB_HOME: "relative-hub" }, caller.vocab, caller.vocab)));
+    for (const messages of relativeHubs) {
+      expect(payload(messages.get(3))).toMatchObject({ refused: true, issues: [{ code: "V01", message: expect.stringContaining("AGENTHUB_HOME must be an absolute directory path") }] });
+    }
+    const invalidRegistry = join(temp, "invalid-registry");
+    mkdirSync(invalidRegistry);
+    writeFileSync(join(invalidRegistry, "vmem.config.json"), "{");
+    const bad = await socketSession(path, a.cwd, { ...a.env, VMEM_HOME: invalidRegistry }, a.vocab, b.vocab);
+    expect(payload(bad.get(2))).toMatchObject({ refused: true, issues: [{ code: "REFUSED", message: expect.stringContaining("check the session home and registry permissions and format") }] });
     expect(await child.exited).toBe(0);
     expect(await stderr).toBe("");
     expect(await new Response(child.stdout).text()).toBe("");
