@@ -1,3 +1,4 @@
+import { runtimeEnv } from "./runtime.ts";
 import { workspaceInput } from "./workspace-input.ts";
 import { buildWorkspaceGraph } from "./workspace-graph.ts";
 import { MAX_REPORT_BYTES } from "./write-validation.ts";
@@ -27,7 +28,7 @@ function trend(snapshot: AnalysisSnapshot, nodes: number, edges: number, communi
   lines.splice(insert+1,0,row);
   return lines.join("\n")+"\n";
 }
-export function writeAnalysisReports(home: string, request: AnalysisRequest, env: NodeJS.ProcessEnv = process.env) {
+export function writeAnalysisReports(home: string, request: AnalysisRequest, env: NodeJS.ProcessEnv = runtimeEnv()) {
   const {snapshot,vault,config,identity} = analysisInput(home,request.vault,{today:request.today,expectedVault:request.expectedVault,...(request.kind === "lint" ? {hints:true} : {})});
   if (request.workspace && request.kind !== "graph") throw new Error("workspace is only supported for graph build");
   const work = request.workspace ? workspaceInput(snapshot,vault,config) : undefined;

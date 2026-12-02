@@ -1,5 +1,5 @@
+import { runtimeEnv, runtimeTmp } from "./runtime.ts";
 import { lstatSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { absolute, type SpecSourceSpec } from "./config.ts";
 import { realPath } from "./platform.ts";
@@ -64,7 +64,7 @@ function directoryIdentity(root: string): string | undefined {
   } catch (error) { throw new Error("spec source: canonical root cannot be inspected; restore the worktree directory and access, then reopen the source index", { cause: error }); }
 }
 function bind(source: SpecSourceSpec, options: SpecSourceOptions): Binding {
-  const env = options.env ?? process.env, registered = rootInfo(source.path, env);
+  const env = options.env ?? runtimeEnv(), registered = rootInfo(source.path, env);
   if (registered.root !== source.path) throw new Error("spec source: registered root is no longer canonical; restore the canonical root or preview unregistering it with vmem specs remove <id>, then confirm removal before adding the new root");
   const selected = options.worktree === undefined ? registered : rootInfo(options.worktree, env);
   if (selected.commonDir !== registered.commonDir) throw new Error("spec source: worktree belongs to another repository; select a worktree sharing the registered repository's git common directory");
@@ -72,7 +72,7 @@ function bind(source: SpecSourceSpec, options: SpecSourceOptions): Binding {
   if (rootIdentity === undefined) throw new Error("spec source: selected root is not a plain directory; restore the canonical worktree root and retry");
   return { root: selected.root, registeredRoot: registered.root, commonDir: selected.commonDir, rootIdentity, env };
 }
-export function resolveSpecWorktree(source: SpecSourceSpec, worktree?: string, env: NodeJS.ProcessEnv = process.env): string {
+export function resolveSpecWorktree(source: SpecSourceSpec, worktree?: string, env: NodeJS.ProcessEnv = runtimeEnv()): string {
   return bind(source, { worktree, env }).root;
 }
 function validate(binding: Binding): void {
@@ -226,6 +226,6 @@ export class SpecIndex {
 }
 /** One-shot discovery is in memory and never opens or creates a cache on disk. */
 export function discoverSpecs(source: SpecSourceSpec, options: SpecSourceOptions = {}): SpecSnapshot {
-  const index = new SpecIndex(tmpdir(), source, { ...options, memory: true, reuseCache: false, protectedRoots: [] });
+  const index = new SpecIndex(runtimeTmp(), source, { ...options, memory: true, reuseCache: false, protectedRoots: [] });
   try { index.scan(); return index.snapshot(); } finally { index.close(); }
 }

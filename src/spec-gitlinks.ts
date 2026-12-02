@@ -1,3 +1,4 @@
+import { runtimeEnv } from "./runtime.ts";
 import { spawn, spawnSync, type SpawnSyncOptions } from "node:child_process";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -98,7 +99,7 @@ if (import.meta.main) {
     if (!root || typeof deepest !== "string") throw failure("IO", "gitlink scan request is invalid; check the runtime installation before retrying the create");
     const parts = deepest.split("/");
     const ancestors = deepest ? parts.map((_, index) => parts.slice(0, index + 1).join("/")) : [];
-    console.log(JSON.stringify(await scanGitlinkAncestors(root, ancestors, process.env)));
+    console.log(JSON.stringify(await scanGitlinkAncestors(root, ancestors, runtimeEnv())));
   } catch (error) {
     console.log(JSON.stringify({ code: (error as { code?: unknown })?.code === "LIMIT" ? "LIMIT" : "IO", message: error instanceof Error ? error.message : "gitlink scan failed; inspect the Git index before retrying the create" }));
     process.exitCode = 1;

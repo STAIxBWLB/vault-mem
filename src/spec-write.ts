@@ -1,3 +1,4 @@
+import { runtimeEnv } from "./runtime.ts";
 import { capturePublicationPath, publishFile, cleanupOwnedFile, PublicationDrift, PublicationLinkFailure } from "./write-files.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, rmdirSync, writeFileSync } from "node:fs";
@@ -225,9 +226,9 @@ interface SpecWriteGuard { config: VmemConfig; source: SpecSourceSpec; root: str
 /** Every authorization check uses the fresh registry, both at startup and immediately before publication. */
 function guardSpecWrite(home: string, request: Pick<SpecUpdateRequest, "source" | "worktree">, options: SpecWriteOptions & { operation: SpecWriteOperation }, previous?: SpecWriteGuard, prepare?: (guard: SpecWriteGuard) => string): SpecWriteGuard {
   const config = loadRegistry(home), sources = config.specs ?? [], source = request.source === undefined ? sources[0] : sources.find(value => value.id === request.source);
-  const path = previous?.path, env = options.env ?? process.env, channel = options.channel ?? "cli";
+  const path = previous?.path, env = options.env ?? runtimeEnv(), channel = options.channel ?? "cli";
   if (!source) refuse(previous ? "REGISTRY_DRIFT" : "SOURCE", `spec source is not registered; use vmem specs list and select a registered source, then ${retrySpecOperation(options.operation)}`, path);
-  if (options.binding && !isDeepStrictEqual(source, options.binding)) refuse("REGISTRY_DRIFT", `spec ${options.operation} source changed since MCP startup; restart the server, then ${retrySpecOperation(options.operation)}`, path);
+  if (options.binding && !isDeepStrictEqual(source, options.binding)) refuse("REGISTRY_DRIFT", `spec ${options.operation} source changed since MCP startup; reconnect the MCP session (or restart vmem mcp), then ${retrySpecOperation(options.operation)}`, path);
   if (previous && (!isDeepStrictEqual(source, previous.source) || !isDeepStrictEqual(config.denyPaths, previous.config.denyPaths) || !isDeepStrictEqual(config.piiPatterns, previous.config.piiPatterns))) refuse("REGISTRY_DRIFT", `spec registry or screening policy changed during the ${options.operation}; reread the source policy, then ${retrySpecOperation(options.operation)}`, path);
   if (!["mcp", "cli"].includes(channel)) refuse("POLICY", "unknown spec write channel; use CLI or MCP", path);
   const root = resolveSpecWorktree(source, request.worktree, env), homeRoot = canonicalPath(home);
@@ -258,7 +259,7 @@ function guardCreateDiscoveryBudget(snapshot: SpecSnapshot, change: SpecMutation
 }
 /** Shared authorization, lock, validation and publication path for spec mutations. */
 export function mutateSpec(home: string, request: Pick<SpecUpdateRequest, "id" | "source" | "worktree" | "expectedSha">, plan: (snapshot: SpecSnapshot) => SpecMutation, options: SpecWriteOptions = {}, operation: SpecWriteOperation = "update"): SpecWriteResult {
-  const env = options.env ?? process.env, channel = options.channel ?? "cli";
+  const env = options.env ?? runtimeEnv(), channel = options.channel ?? "cli";
   const context = { ...options, operation };
   const result: SpecWriteResult = { ok: false, changed: false, actor: channel === "mcp" || AGENT_MARKERS.some(key => !!env[key]) ? "agent" : "person", id: request.id, issues: [] };
   const createdDirs = new Map<string, string>();

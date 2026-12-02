@@ -1,3 +1,4 @@
+import { runtimeCwd, runtimeEnv, runtimePath } from "./runtime.ts";
 import { ExpectedRootError, withExpectedRoot } from "./expected-root.ts";
 import { readAssertions, ASSERTIONS_PAGE_LIMIT } from "./assertion-read.ts";
 import { vaultBrief } from "./vault-brief.ts";
@@ -175,14 +176,14 @@ export function exposureReply(reply: ExposureReceipt & { refused?: true }): unkn
  * Handlers over the shared providers (VaultIndex, applyWrite, appendLog/readLog). The vault set and
  * the default (first personal) are fixed when the server starts; later registry changes need a restart.
  */
-export function createVaultMcp(home: string, env: NodeJS.ProcessEnv = process.env): { tools: McpTool[]; handlers: Record<string, McpHandler>; vaults: VaultSpec[]; defaultVault: string | undefined; instructions: string } {
+export function createVaultMcp(home: string, env: NodeJS.ProcessEnv = runtimeEnv()): { tools: McpTool[]; handlers: Record<string, McpHandler>; vaults: VaultSpec[]; defaultVault: string | undefined; instructions: string } {
   const startup = loadRegistry(home), vaults = startup.vaults, ids = vaults.map(v => v.id);
   const proposalBindings = new Map(vaults.map(v => { try { return [v.id, logBinding(v, startup)] as const; } catch { return [v.id, null] as const; } }));
   const defaultVault = vaults.find(v => v.id === startup.defaultVault)?.id ?? (vaults.find(v => v.kind === "personal") ?? vaults[0])?.id;
   const pick = (args: Record<string, unknown>): VaultSpec => {
     const id = str(args.vault) ?? defaultVault;
     const spec = vaults.find(v => v.id === id);
-    if (!spec) throw Object.assign(new Error(ids.length ? "unknown vault id" : "no vaults registered"), { code: "V04" });
+    if (!spec) throw Object.assign(new Error(ids.length ? "unknown vault id; list registered vaults with vmem status" : "no vaults registered; register a vault with vmem vaults add, then reconnect the MCP session"), { code: "V04" });
     return spec;
   };
   const read = <T>(args: Record<string, unknown>, body: (index: VaultIndex) => T): T => {
@@ -191,14 +192,14 @@ export function createVaultMcp(home: string, env: NodeJS.ProcessEnv = process.en
   };
   const assertStartupBinding = (spec: VaultSpec): void => {
     const current = loadRegistry(home).vaults.find(v => v.id === spec.id);
-    if (!current || JSON.stringify(current) !== JSON.stringify(spec)) throw new Error("enrichment: vault binding changed since MCP startup; restart the MCP server");
+    if (!current || JSON.stringify(current) !== JSON.stringify(spec)) throw new Error("enrichment: vault binding changed since MCP startup; reconnect the MCP session (or restart vmem mcp)");
   };
   const enrichmentReadGuard = (spec: VaultSpec) => {
     const config = loadRegistry(home), current = config.vaults.find(v => v.id === spec.id);
-    if (!current || JSON.stringify(current) !== JSON.stringify(spec)) throw new Error("enrichment: vault binding changed since MCP startup; restart the MCP server");
+    if (!current || JSON.stringify(current) !== JSON.stringify(spec)) throw new Error("enrichment: vault binding changed since MCP startup; reconnect the MCP session (or restart vmem mcp)");
     let binding: ReturnType<typeof logBinding>;
     try { binding = logBinding(spec, config); } catch { throw new Error("enrichment: vault root is unavailable; restore the registered vault and retry"); }
-    return () => { if (!matchesBinding(loadRegistry(home), spec.id, binding)) throw new Error("enrichment: vault binding or policy changed during the read; restart the MCP server and retry"); };
+    return () => { if (!matchesBinding(loadRegistry(home), spec.id, binding)) throw new Error("enrichment: vault binding or policy changed during the read; reconnect the MCP session (or restart vmem mcp) and retry"); };
   };
   const write = (args: Record<string, unknown>, operation: WriteOp, extra: Partial<WriteRequest> = {}): WriteReceipt | ReturnType<typeof refusal> & Partial<WriteReceipt> => {
     const request: WriteRequest = { vault: pick(args).id, operation, channel: "mcp", ...extra, ...(args.log ? { log: args.log as LogEvent } : {}) };
@@ -233,13 +234,13 @@ export function createVaultMcp(home: string, env: NodeJS.ProcessEnv = process.en
       const id = str(args.id)!.replace(/^mem:/, "");
       const result = await promoteFromAmem(home, { vault: pick(args).id, id, channel: "mcp", confirm: args.confirm === true,
         ...Object.fromEntries(["stem", "type", "domain", "description", "title", "body", "linkTo", "fingerprint"].filter(key => str(args[key]) !== undefined).map(key => [key, str(args[key])])),
-        ...(Array.isArray(args.topics) ? { topics: args.topics as string[] } : {}) }, { env, ...(str(args.project) ? { project: str(args.project) } : {}) });
+        ...(Array.isArray(args.topics) ? { topics: args.topics as string[] } : {}) }, { env, cwd: runtimeCwd(), ...(str(args.project) ? { project: str(args.project) } : {}) });
       return result.ok || result.applied ? result : { ...result, refused: true };
     },
     vmem_skills_mine: async args => {
       const { mineSkills } = await import("./skills-mine.ts");
-      return mineSkills(home, { vault: pick(args).id, expectedVault: pick(args), env, allProjects: args.allProjects === true, ...(str(args.project) ? { project: str(args.project) } : {}), ...(str(args.vocab) ? { vocab: str(args.vocab) } : {}),
-        ...(Array.isArray(args.skills) ? { skills: args.skills as string[] } : {}), ...(typeof args.days === "number" ? { days: args.days } : {}),
+      return mineSkills(home, { vault: pick(args).id, expectedVault: pick(args), env, allProjects: args.allProjects === true, ...(str(args.project) ? { project: str(args.project) } : {}), ...(str(args.vocab) ? { vocab: runtimePath(str(args.vocab)!) } : {}),
+        ...(Array.isArray(args.skills) ? { skills: (args.skills as string[]).map(runtimePath) } : {}), ...(typeof args.days === "number" ? { days: args.days } : {}),
         ...(typeof args.minSize === "number" ? { minSize: args.minSize } : {}), ...(typeof args.minNovelty === "number" ? { minNovelty: args.minNovelty } : {}) });
     },
     vmem_read_file: args => readVaultFile(pick(args), loadRegistry(home).denyPaths ?? [], str(args.path)!, (args.maxBytes as number | undefined) ?? 16384, args.offset as number | undefined),

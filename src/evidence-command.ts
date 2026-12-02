@@ -1,10 +1,11 @@
+import { runtimeEnv } from "./runtime.ts";
 import { crossStoreEvidenceReport } from "./evidence.ts";
 import { evidenceText } from "./read-output.ts";
 import { loadRegistry } from "./registry.ts";
 import { PLAIN, UsageError, type TextOptions } from "./text-output.ts";
 
 /** `vmem evidence <vault> <note> --cross-store [--json]` (#329), read-only. The agent-mem root loads only when an entry names a memory id. */
-export async function runCrossStoreEvidence(args: string[], home: string, env: NodeJS.ProcessEnv = process.env, text: TextOptions = PLAIN): Promise<{ text: string; code: number }> {
+export async function runCrossStoreEvidence(args: string[], home: string, env: NodeJS.ProcessEnv = runtimeEnv(), text: TextOptions = PLAIN): Promise<{ text: string; code: number }> {
   const flags = new Set<string>(), positional: string[] = [];
   for (const arg of args) {
     if (!arg.startsWith("-")) { positional.push(arg); continue; }

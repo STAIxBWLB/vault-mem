@@ -1,3 +1,4 @@
+import { runtimeEnv } from "./runtime.ts";
 import { isDeepStrictEqual } from "node:util";
 import { createSpec, deleteSpec, updateSpec, type SpecCreateRequest, type SpecDeleteRequest, type SpecUpdateRequest, type SpecWriteOptions } from "./spec-write.ts";
 import { argumentError } from "./mcp.ts";
@@ -110,7 +111,7 @@ function grep(index: SpecIndex, snapshot: SpecSnapshot, args: Record<string, unk
 }
 
 /** Shared provider for CLI and MCP; read caches and mutation locks stay outside registered sources. */
-export function executeSpecCommand(home: string, command: SpecCommand, args: Record<string, unknown>, env: NodeJS.ProcessEnv = process.env, options: Pick<SpecWriteOptions, "channel" | "binding"> = {}): unknown {
+export function executeSpecCommand(home: string, command: SpecCommand, args: Record<string, unknown>, env: NodeJS.ProcessEnv = runtimeEnv(), options: Pick<SpecWriteOptions, "channel" | "binding"> = {}): unknown {
   if (!["get", "graph", "grep", "validate", "create", "update", "delete"].includes(command)) throw new Error("spec provider: unknown command; choose get, graph, grep, validate, create, update or delete");
   const invalid = argumentError(args, specCommandSchema(command));
   if (invalid) throw new Error(`spec ${command}: ${invalid}; use vmem spec ${command} --help to correct the arguments`);

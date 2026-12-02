@@ -1,3 +1,4 @@
+import { runtimeEnv } from "./runtime.ts";
 import { COMMANDS as COMMAND_USAGE } from "./commands-table.ts";
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { canonicalPath, isDenied } from "./platform.ts";
@@ -44,7 +45,7 @@ function logOption(text: string | undefined): { log?: LogEvent } {
   if (error) throw new UsageError(`${error}; expected {"type", "project", "source", "note"[, "dest"]} as for log append`);
   return { log: value as LogEvent };
 }
-export function runWriteCommand(command: string, args: string[], home: string, env: NodeJS.ProcessEnv = process.env, text: TextOptions = PLAIN): { text: string; code: number } {
+export function runWriteCommand(command: string, args: string[], home: string, env: NodeJS.ProcessEnv = runtimeEnv(), text: TextOptions = PLAIN): { text: string; code: number } {
   const valueOptions: Record<string, string[]> = {
     new: ["--type", "--domain", "--topics", "--description", "--title", "--source", "--confidence", "--status", "--extra", "--body"],
     patch: ["--old", "--new", "--edits", "--expected-sha"], append: ["--section", "--markdown", "--expected-sha"],

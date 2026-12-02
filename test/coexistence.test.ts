@@ -1,3 +1,4 @@
+import { MCP_ENV_KEYS } from "../src/runtime.ts";
 import { afterEach, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -78,7 +79,7 @@ test("AC1: a running server keeps its own code and tool list after its install i
     running.send({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "vmem_promote", arguments: { path: "alpha", to: "team" } } });
     const [list, mine, promote] = [await running.next(), await running.next(), await running.next()];
     expect(list.result.tools.map((t: any) => t.name)).toEqual([...VMEM_TOOL_NAMES]);
-    expect(payload(mine).refused).toBeUndefined();
+    expect(payload(mine).refused, JSON.stringify(payload(mine))).toBeUndefined();
     expect(payload(mine)).toHaveProperty("candidates");
     expect(payload(promote)).toMatchObject({ ok: true, applied: false });
   } finally { running.proc.kill(); await running.proc.exited; }
@@ -137,7 +138,7 @@ test("AC5: `vmem manifest --json` lists the version, the MCP tools and the CLI c
   const manifest = JSON.parse(result.stdout.toString());
   const names = manifest.mcp.tools.map((t: string | { name: string }) => typeof t === "string" ? t : t.name);
   expect({ ...manifest, mcp: { ...manifest.mcp, tools: names } }).toEqual({ name: "@staix/vault-mem", version: JSON.parse(readFileSync(join(REPO, "package.json"), "utf8")).version,
-    configVersion: CONFIG_VERSION, mcp: { server: "vmem", tools: [...VMEM_TOOL_NAMES] }, commands: COMMANDS.map(c => c.name), instructionBlock: "vault-instructions.md" });
+    configVersion: CONFIG_VERSION, mcp: { server: "vmem", shared: true, env: [...MCP_ENV_KEYS], tools: [...VMEM_TOOL_NAMES] }, commands: COMMANDS.map(c => c.name), instructionBlock: "vault-instructions.md" });
   expect(() => run(["manifest", "extra"])).toThrow("unexpected arguments");
 });
 

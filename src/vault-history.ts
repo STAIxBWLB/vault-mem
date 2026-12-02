@@ -1,3 +1,4 @@
+import { runtimeEnv } from "./runtime.ts";
 import { Report, terminalText } from "@staix/cli-output";
 /**
  * Read-only Git snapshot history for a registered vault (#235). Git commits are snapshot boundaries; this provider
@@ -131,7 +132,7 @@ function historyGit(root: string, args: string[], deadline: number, options: Git
   const remaining = deadline - Date.now();
   if (remaining <= 0) refuse(`snapshot: the ${SNAPSHOT_DEADLINE_MS / 1000} s Git budget is spent; retry once the repository is responsive`, "V09");
   const argv = memoryGitArgv([...HARDENED_CONFIG, "-C", root, ...args]);
-  const env = memoryGitEnv({ ...(options.env ?? process.env), GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" }, { repositoryIsolation: true, readOnlyDiagnostic: true });
+  const env = memoryGitEnv({ ...(options.env ?? runtimeEnv()), GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" }, { repositoryIsolation: true, readOnlyDiagnostic: true });
   // Literal pathspecs after the projection, which drops every inherited GIT_* key: a note path is never a glob.
   env.GIT_LITERAL_PATHSPECS = "1";
   const result = spawnSync(argv[0]!, argv.slice(1), {
@@ -406,7 +407,7 @@ function fitChanges(result: ChangesResult, transportBytes: number): ChangesResul
 
 /** Bounded read-only history of one note path, newest first, pinned to the HEAD the first page saw. */
 export function readHistory(request: HistoryRequest, limits: SnapshotLimits = {}): HistoryResult {
-  const env = request.env ?? process.env, denyPaths = request.denyPaths ?? [];
+  const env = request.env ?? runtimeEnv(), denyPaths = request.denyPaths ?? [];
   const pageLimit = limits.pageLimit ?? HISTORY_PAGE_LIMIT, scanLimit = limits.scanLimit ?? HISTORY_SCAN_LIMIT;
   const transportBytes = limits.transportBytes ?? SNAPSHOT_TRANSPORT_BYTES;
   const path = resolveNote(request.vault, request.home, request.note);
@@ -475,7 +476,7 @@ export function readHistory(request: HistoryRequest, limits: SnapshotLimits = {}
 
 /** One historical note blob at a pinned commit, with the current reader's paging, UTF-8, symlink, size and deny rules. */
 export function readRevision(request: RevisionRequest, limits: SnapshotLimits = {}): RevisionResult {
-  const env = request.env ?? process.env, denyPaths = request.denyPaths ?? [];
+  const env = request.env ?? runtimeEnv(), denyPaths = request.denyPaths ?? [];
   const transportBytes = limits.transportBytes ?? SNAPSHOT_TRANSPORT_BYTES;
   const requested = fullOid(request.revision, "revision");
   const path = resolveNote(request.vault, request.home, request.note);
@@ -553,7 +554,7 @@ function parseDiffRaw(output: string): RawChange[] {
 
 /** Notes-only tree comparison between two pinned commits: blob hashes and status, never a content diff. */
 export function readChanges(request: ChangesRequest, limits: SnapshotLimits = {}): ChangesResult {
-  const env = request.env ?? process.env, denyPaths = request.denyPaths ?? [];
+  const env = request.env ?? runtimeEnv(), denyPaths = request.denyPaths ?? [];
   const pageLimit = limits.pageLimit ?? CHANGES_PAGE_LIMIT;
   const transportBytes = limits.transportBytes ?? SNAPSHOT_TRANSPORT_BYTES;
   const from = fullOid(request.from, "from"), to = fullOid(request.to, "to");

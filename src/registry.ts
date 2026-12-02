@@ -1,3 +1,4 @@
+import { runtimeEnv } from "./runtime.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -242,7 +243,7 @@ function requireSpecRoot(path: string, env: NodeJS.ProcessEnv): void {
   const root = result.stdout.replace(/\r?\n$/, "");
   if (root !== path) throw new Error(`spec source: selected path is inside a work tree but not its root; register the reported root ${root} with vmem specs add <id> <absolute-path>`);
 }
-export function addSpec(home: string, value: unknown, env: NodeJS.ProcessEnv = process.env): SpecSourceSpec {
+export function addSpec(home: string, value: unknown, env: NodeJS.ProcessEnv = runtimeEnv()): SpecSourceSpec {
   const spec = parseSpec(value);
   try { spec.path = realPath(spec.path); }
   catch { throw new Error(`spec source ${spec.id}: path is unavailable; restore the repository or pass its existing absolute root to vmem specs add`); }
@@ -270,7 +271,7 @@ export function removeSpec(home: string, id: string, confirm = false): { applied
   };
   return confirm ? mutate(home, remove) : remove(loadRegistry(home));
 }
-export function specStatus(home: string, env: NodeJS.ProcessEnv = process.env) {
+export function specStatus(home: string, env: NodeJS.ProcessEnv = runtimeEnv()) {
   return (loadRegistry(home).specs ?? []).map(spec => {
     try {
       if (realPath(spec.path) !== spec.path) throw new Error("spec source path changed; restore the canonical repository root or unregister it with vmem specs remove <id>");

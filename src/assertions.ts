@@ -1,3 +1,4 @@
+import { runtimeEnv } from "./runtime.ts";
 /**
  * Append-only assertion journal (issue 250; design `docs/specs/2026-11-19-temporal-assertions-design.md`).
  *
@@ -752,7 +753,7 @@ export function appendAssertions(home: string, request: AssertRequest, options: 
   return appendAssertionsInternal(home, request, options);
 }
 function appendAssertionsInternal(home: string, request: AssertRequest, options: AssertOptions, heldRoot?: string): AssertReceipt {
-  const env = options.env ?? process.env;
+  const env = options.env ?? runtimeEnv();
   const receipt: AssertReceipt = { ok: false, applied: false, dryRun: request?.dryRun === true, segment: null, entries: [], recovery: [], issues: [], indexUpdated: false };
   let lock: ReturnType<typeof acquire> | undefined;
   try {

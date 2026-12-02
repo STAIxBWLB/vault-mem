@@ -1,3 +1,4 @@
+import { runtimeEnv } from "./runtime.ts";
 import { analysisInput } from "./analysis-input.ts";
 import { lintDetails } from "./vault-lint.ts";
 import { analysisWriteText, explainText, lintText, neighborsText, pathText } from "./read-output.ts";
@@ -11,7 +12,7 @@ const OPTION_SCOPE: Record<string, string> = {
   "--hops": "graph neighbors", "--limit": "graph neighbors", "--relation": "graph neighbors, graph path and graph explain", "--max-hops": "graph path and graph explain", "--via-hubs": "graph path and graph explain",
   "--note": "lint", "--write": "lint", "--workspace": "graph build", "--dry-run": "lint --write and graph build",
 };
-export function runAnalysisCommand(command: string, args: string[], home: string, env: NodeJS.ProcessEnv = process.env, text: TextOptions = PLAIN): { text: string; code: number } {
+export function runAnalysisCommand(command: string, args: string[], home: string, env: NodeJS.ProcessEnv = runtimeEnv(), text: TextOptions = PLAIN): { text: string; code: number } {
   if (command === "graph" && args[0] === "snapshot") return runGraphSnapshot(args.slice(1), home, text);
   const values: Record<string,string> = {}, flags = new Set<string>(), positional: string[] = [];
   for (let i=0;i<args.length;i++) {

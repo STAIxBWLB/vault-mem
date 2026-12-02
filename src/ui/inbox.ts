@@ -1,3 +1,4 @@
+import { runtimeEnv } from "../runtime.ts";
 import { nextSnapshotCursor } from "./snapshot-cache.ts";
 import { Worker } from "node:worker_threads";
 import type { InboxItem } from "@staix/agent-console/contract";
@@ -51,7 +52,7 @@ export function boundInbox(items: InboxItem[], more = 0, moreIsLowerBound = fals
  * shutdown can still wait for a blocking native call, so the queue waits before starting another worker. */
 export function runInboxSource(home: string, source: InboxSource): { result: Promise<InboxRows>; cancel: () => void } {
   const panel = { candidates: "Promote", lint: "Lint", sync: "Overview" }[source.kind];
-  const worker = new Worker(new URL("./inbox-worker.ts", import.meta.url), { workerData: { home, source }, env: { ...process.env } });
+  const worker = new Worker(new URL("./inbox-worker.ts", import.meta.url), { workerData: { home, source }, env: { ...runtimeEnv() } });
   let cancel = () => {};
   const result = new Promise<InboxRows>((resolve, reject) => {
     let settled = false;

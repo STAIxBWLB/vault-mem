@@ -22,7 +22,7 @@ function locate(vault: VaultSpec, denyPaths: string[], path: string, kind: "file
   if (!(DIRS.has(parts[0]!) || (kind === "file" && parts.length === 1 && FILES.has(parts[0]!))))
     fail(`path: outside the readable roots; use a path under ${ROOTS}`);
   const root = realpathSync(vault.path);
-  if (root !== vault.path) fail(`vault ${vault.id}: registered path changed; re-register it with vmem vaults add and restart the MCP server`);
+  if (root !== vault.path) fail(`vault ${vault.id}: registered path changed; re-register it with vmem vaults add and reconnect the MCP session (or restart vmem mcp)`);
   if (isDenied(join(root, path), denyPaths)) fail("path: denied by the built-in secret rules or registry denyPaths; nothing read", "V06");
   let current = root;
   for (let i = 0; i < parts.length; i++) {

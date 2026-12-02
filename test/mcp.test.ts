@@ -297,7 +297,7 @@ test("MCP spec source refusal names startup registration, source argument and re
   addSpec(f.home, { id: "late", path: repo });
   const refused: any = await server.handlers.vmem_spec_get!({ id: "root", source: "late" });
   const message = refused.issues[0].message;
-  for (const phrase of ["startup registry", "source argument", "vmem specs add", "restart the MCP server"]) expect(message).toContain(phrase);
+  for (const phrase of ["startup registry", "source argument", "vmem specs add", "reconnect the MCP session"]) expect(message).toContain(phrase);
   expect(message).not.toContain("--source");
 });
 

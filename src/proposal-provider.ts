@@ -44,8 +44,8 @@ function currentBinding(home: string, id: string, options: ProposalContext) {
   if (channel !== "cli" && channel !== "mcp") throw new Error("proposal: invalid write channel; use CLI or MCP");
   const config = loadRegistry(home), vault = config.vaults.find(item => item.id === id);
   if (!vault) throw new Error("proposal: unknown vault; choose a registered vault");
-  if (options.expectedVault && !isDeepStrictEqual(vault, options.expectedVault)) throw new Error("proposal: vault registration changed since MCP startup; restart the MCP server");
-  if (options.expectedBinding === null || (options.expectedBinding && !matchesBinding(config, id, options.expectedBinding))) throw new Error("proposal: vault identity or policy changed since MCP startup; restart the MCP server");
+  if (options.expectedVault && !isDeepStrictEqual(vault, options.expectedVault)) throw new Error("proposal: vault registration changed since MCP startup; reconnect the MCP session (or restart vmem mcp)");
+  if (options.expectedBinding === null || (options.expectedBinding && !matchesBinding(config, id, options.expectedBinding))) throw new Error("proposal: vault identity or policy changed since MCP startup; reconnect the MCP session (or restart vmem mcp)");
   if (vault.write === "none" || (channel === "mcp" && vault.write !== "mcp")) throw new Error("proposal: vault write policy refuses this channel; choose an authorized vault or channel");
   let root: string;
   try { root = realpathSync(vault.path); } catch { throw new Error("proposal: vault root is unavailable; inspect the registered vault"); }

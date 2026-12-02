@@ -1,3 +1,4 @@
+import { runtimeEnv } from "./runtime.ts";
 /**
  * Read-only exposure report (issue 259; design `docs/specs/2026-11-19-temporal-assertions-design.md`, Retention and
  * deletion). It answers one question about one vault: does a Git object this repository can reach still hold a purged
@@ -209,7 +210,7 @@ function blobMatches(content: Buffer, targets: Map<string, Target>): { target: T
  * repository: `clean: null` with the cause in `issues` is the answer, and a partial scan is never `clean: true`.
  */
 export function scanAssertionExposure(home: string, request: ExposureRequest, options: { env?: NodeJS.ProcessEnv } = {}): ExposureScan {
-  const env = options.env ?? process.env;
+  const env = options.env ?? runtimeEnv();
   const { vault, root, denyPaths } = openVault(home, request);
   const receipt: ExposureReceipt = { vault: vault.id, scanned: { commits: 0, blobs: 0, bytes: 0 }, exposed: [], clean: null, truncated: null, issues: [] };
   const scan: ExposureScan = { receipt, root, lines: [] };
