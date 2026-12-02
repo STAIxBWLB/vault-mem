@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - Add `--expected-root` and MCP `expectedRoot` to bind vault writes to the directory the caller previewed (#348).
+- Include the Vault adapter in each bundled skill so direct links to packaged skill directories can resolve it (#349).
 
 ## [0.18.0] - 2026-12-02
 
