@@ -360,7 +360,7 @@ A purged line keeps every hashed field, drops `payload` and adds `"purged": {"at
 
 ### Write contract
 
-- Proposed surface: `vmem assert <vault> --batch FILE|- [--dry-run] [--log JSON] [--json]` and MCP `vmem_assert` with the same schema. Final names must be reconciled with the CLI presentation work in issue 228.
+- Proposed surface: `vmem assert <vault> --batch FILE|- [--dry-run] [--log JSON] [--expected-root PATH] [--json]` and MCP `vmem_assert` with the same schema. Final names must be reconciled with the CLI presentation work in issue 228.
 - Input is `{ops: [...]}` with 1 to 32 operations. The client never supplies `recorded_at`, `seg`, `seq`, `id`, `rev`, `prev`, `hash` or `actor`. An input op `declare` is stored as journal entry op `subject`: the declaration is the entry that records a subject, so its stored `op` is `subject` and its payload is `{subject, label?, note?}`. `revise` and `retract` carry `expected_heads`, the hashes of the assertion's heads as the client read them (one hash unless it saw a `revisionConflict`). vmem records them as `parents`.
 - Validation runs before any append, and any error refuses the whole batch:
   - Vault write policy (`none`, `cli`, `mcp`), as in `src/writer.ts#applyWrite`.
@@ -439,6 +439,7 @@ A purged line keeps every hashed field, drops `payload` and adds `"purged": {"at
 
 - No operation edits or deletes an entry in place.
 - `retract` hides an assertion from answers at and after its time; its bytes remain.
+- Assertion append and purge accept an optional absolute `--expected-root` (MCP `expectedRoot`). The registry lock covers canonical root comparison through publication. A mismatched root refuses before the journal, index or log changes.
 - `purge` is a two-step operation (preview, fingerprint, confirm, as for `merge`). It rewrites the affected segment files by temporary file and rename under `assertions.lock`, held for the whole rewrite and for the index refresh below, removes `payload` from the named assertion's entries, keeps `payload_sha256` and adds `purged`. The chain still verifies. A purged assertion is left out of answers, shown as `unavailable` in history and counted in `coverage.purged`. An interrupted rewrite leaves the original segment intact; its preview fingerprint still matches that segment, so a retry completes the purge.
 - A purged entry keeps no copy of the subject or relation. Its assertion id stays derivable as `a:<seg>:<seq>` for an assert, and a purged revision resolves its id through `parents`, so identity and chain survive without the payload. The subject and relation strings still appear where other entries hold them: the `declare` entry of that subject, and any other assertion about the same subject or relation.
 - The derived read index at `<VMEM_HOME>/indexes/assertions-<digest>-v1.sqlite` stores canonical entries, payloads included. The purge deletes it and rebuilds it from the purged journal while the lock is held, so the disposable cache keeps no purged payload; a failed rebuild is a warning naming the file, and the next read rebuilds it. A read that started before the purge and renamed its own pre-purge cache afterwards is the residual window: the next read rebuilds from the purged journal, and deleting `VMEM_HOME/indexes/assertions-*.sqlite` clears it.
