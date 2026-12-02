@@ -1,6 +1,6 @@
 import { closeSync, constants, fstatSync, lstatSync, opendirSync, openSync, readSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { homedir } from "node:os";
+import { runtimeHome, runtimePath } from "./runtime.ts";
 import type { VaultSpec, VmemConfig } from "./config.ts";
 import type { AnalysisSnapshot } from "./analysis-types.ts";
 import { analysisRead } from "./analysis-input.ts";
@@ -80,8 +80,8 @@ export function workspaceInput(snapshot: AnalysisSnapshot, vault: VaultSpec, con
       const paths = object(data.paths), scratchpad = object(data.scratchpad), configured = String(paths.scratchpad ?? "").trim();
       let scratchRoot = "scratchpad";
       if (configured) {
-        const expanded = configured === "~" ? homedir() : configured.startsWith("~/") ? join(homedir(), configured.slice(2)) : configured;
-        const absolute = resolve(expanded), rel = relative(root, absolute);
+        const expanded = configured === "~" ? runtimeHome() : configured.startsWith("~/") ? join(runtimeHome(), configured.slice(2)) : configured;
+        const absolute = runtimePath(expanded), rel = relative(root, absolute);
         if (rel !== ".." && !rel.startsWith(".." + sep) && !isAbsolute(rel)) scratchRoot = rel.normalize("NFC").replace(/^\/+|\/+$/g, "");
         else scratchRoot = "";
       }

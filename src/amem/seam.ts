@@ -1,3 +1,6 @@
+import { spawnSync } from "node:child_process";
+import { join } from "node:path";
+import { inMcpSession, runtimeEnv, runtimeCwd, runtimeHome, runtimePath } from "../runtime.ts";
 /**
  * The only module that imports the `@staix/agent-mem` root. Promotion and mining load it lazily, so reads,
  * writes and other commands never pay for it; `vmem mcp` loads it at start (`preloadAmem`). No agent memory
@@ -28,14 +31,33 @@ export async function preloadAmem(): Promise<void> { await loadAmem(); }
 function view(value: View): AmemCandidate {
   return { id: value.id, project: value.project, kind: value.kind, title: value.title, text: value.text, about: value.about.map(node => String(node)), at: value.at };
 }
+function sessionMemoryHome(amem: Awaited<ReturnType<typeof loadAmem>>, env: NodeJS.ProcessEnv): string {
+  if (!inMcpSession()) return amem.memoryHome(env);
+  const explicit = env.AMEM_HOME?.trim();
+  if (explicit) return amem.memoryHome({ ...env, AMEM_HOME: runtimePath(explicit) });
+  return amem.memoryHome({ ...env, AGENTHUB_HOME: env.AGENTHUB_HOME?.trim() || join(runtimeHome(), ".agenthub") });
+}
+
+function sessionProjectKey(amem: Awaited<ReturnType<typeof loadAmem>>, cwd: string, env: NodeJS.ProcessEnv): string {
+  if (!inMcpSession()) return amem.memoryProjectKey(cwd);
+  const gitEnv = amem.memoryGitEnv(env, { repositoryIsolation: true });
+  return amem.memoryProjectKey(cwd, {
+    repositoryIsolation: true,
+    // Ignore the library's default process environment. The Git transport belongs to the caller.
+    gitRead(args) {
+      const argv = amem.memoryGitArgv(args);
+      return spawnSync(argv[0]!, argv.slice(1), { cwd, env: gitEnv, encoding: "utf8", timeout: 10_000, maxBuffer: 64 * 1024 });
+    },
+  });
+}
 /** Open the curated store of one project. Listing and linking both require the generation profile. */
 export async function openAmem(options: AmemOptions = {}): Promise<AmemSeam> {
   const amem = await loadAmem();
-  const env = options.env ?? process.env, base = amem.memoryHome(env);
-  const project = options.project ?? amem.memoryProjectKey(options.cwd ?? process.cwd());
+  const env = options.env ?? runtimeEnv(), base = sessionMemoryHome(amem, env);
+  const project = options.project ?? sessionProjectKey(amem, options.cwd ?? runtimeCwd(), env);
   if (!project.trim() || project.length > 400) throw new Error("amem: invalid project key");
   const policy = amem.createStandalonePolicy({ ...(options.piiPatterns?.length ? { piiPatterns: [...options.piiPatterns] } : {}) });
-  const { existsSync } = await import("node:fs"), { join } = await import("node:path");
+  const { existsSync } = await import("node:fs");
   const store: MemoryStore = existsSync(join(base, "shards.json"))
     ? amem.openShardStore({ memoryDir: base, project, deferPromotions: true })
     : new amem.MemoryStore({ memoryDir: base, deferPromotions: true });
@@ -70,7 +92,7 @@ export async function readAmemCuratedTexts(ids: readonly string[], options: { en
   const amem = await loadAmem();
   const api = amem as unknown as { readCuratedEntries?: (base: string, ids: readonly string[], options: { policy: unknown }) => Promise<{ entries: Map<string, View>; incomplete: boolean }>; READ_CURATED_MAX_IDS?: number };
   if (typeof api.readCuratedEntries !== "function" || !Bun.semver.satisfies(options.version ?? amemVersion(), `>=${AMEM_CURATED_MIN_VERSION}`)) return { texts, incomplete: true, supported: false };
-  const base = amem.memoryHome(options.env ?? process.env);
+  const base = sessionMemoryHome(amem, options.env ?? runtimeEnv());
   const policy = amem.createStandalonePolicy({ ...(options.piiPatterns?.length ? { piiPatterns: [...options.piiPatterns] } : {}) });
   const chunk = api.READ_CURATED_MAX_IDS ?? 256;
   let incomplete = false;
@@ -94,7 +116,7 @@ const MINE_EVENTS = new Set(["UserPromptSubmit", "observation", "summary", "Reca
 export async function readAmemForMining(options: { env?: NodeJS.ProcessEnv; project?: string; since: string; piiPatterns?: string[]; maxCaptureRows?: number }): Promise<MineAmemRead> {
   const amem = await loadAmem();
   const { existsSync } = await import("node:fs"), { basename, join } = await import("node:path");
-  const base = amem.memoryHome(options.env ?? process.env), maxRows = options.maxCaptureRows ?? 20000;
+  const base = sessionMemoryHome(amem, options.env ?? runtimeEnv()), maxRows = options.maxCaptureRows ?? 20000;
   const out: MineAmemRead = { records: [], projects: [], screened: 0, truncatedCapture: 0, unreadable: 0, malformedRecord: 0, recordOutsideWindow: 0, recordOutsideCapped: 0, recordOutsideUnavailable: 0 };
   if (!existsSync(base)) return out;
   const policy = amem.createStandalonePolicy({ ...(options.piiPatterns?.length ? { piiPatterns: [...options.piiPatterns] } : {}) });
@@ -162,6 +184,6 @@ export async function readAmemForMining(options: { env?: NodeJS.ProcessEnv; proj
 export async function allProjectCandidates(options: { env?: NodeJS.ProcessEnv; limit?: number; piiPatterns?: string[] }): Promise<{ project: string; candidates: AmemCandidate[] }[]> {
   const amem = await loadAmem();
   const policy = amem.createStandalonePolicy({ ...(options.piiPatterns?.length ? { piiPatterns: [...options.piiPatterns] } : {}) });
-  const result = await amem.vaultCandidatesAll(amem.memoryHome(options.env ?? process.env), { policy, ...(options.limit !== undefined ? { limit: options.limit } : {}) });
+  const result = await amem.vaultCandidatesAll(sessionMemoryHome(amem, options.env ?? runtimeEnv()), { policy, ...(options.limit !== undefined ? { limit: options.limit } : {}) });
   return result.projects.map(entry => ({ project: entry.project, candidates: entry.candidates.map(view) }));
 }

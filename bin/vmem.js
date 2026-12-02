@@ -16,10 +16,13 @@ const { textOptions, takeColorFlag } = await import("../src/text-output.ts");
 const argv = process.argv.slice(2);
 // `--color=` may stand anywhere, so the dispatch looks at the words without it; main/mainAsync take it off again.
 let words;
-try { const taken = takeColorFlag(argv); textOptions(taken.color, process.env); words = taken.args; }
+try { const taken = takeColorFlag(argv); textOptions(taken.color); words = taken.args; }
 catch (error) { process.exit(reportError(error, argv)); }
-if (words.length === 1 && words[0] === "mcp") {
-  try { await runMcp(); }
-  catch (error) { console.error(`vmem mcp: ${error instanceof Error ? error.message : "failed"}`); process.exitCode = 1; }
+if (words[0] === "mcp" && !["--help", "-h"].includes(words.at(-1))) {
+  try { await runMcp(words.slice(1)); }
+  catch (error) {
+    if (words.length === 1) { console.error(`vmem mcp: ${error instanceof Error ? error.message : "failed"}`); process.exitCode = 1; }
+    else process.exitCode = reportError(error, argv);
+  }
 } else if (words[0] === "promote-from-amem" || words[0] === "skills" || (words[0] === "evidence" && words.includes("--cross-store"))) process.exitCode = await mainAsync(argv);
 else process.exitCode = main(argv);

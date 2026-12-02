@@ -1,3 +1,4 @@
+import { runtimeEnv } from "./runtime.ts";
 /**
  * Text output for people (#114), after agent-hub's CLI conventions: uppercase-header tables sized by display width,
  * aligned field blocks, a wrapped description column and `--color=auto|always|never`. `--json` output never comes
@@ -27,7 +28,7 @@ export function takeColorFlag(args: string[]): { args: string[]; color?: string;
   return { args: args.filter((arg, i) => i >= end || arg !== found[0]), color: found[0]!.slice("--color=".length) };
 }
 /** Options for a stdout; the default is a non-terminal, so library calls and tests get the same text everywhere. */
-export function textOptions(flag: string | undefined, env: NodeJS.ProcessEnv = process.env, stdout: { isTTY?: boolean; columns?: number } = {}, ascii = false): TextOptions {
+export function textOptions(flag: string | undefined, env: NodeJS.ProcessEnv = runtimeEnv(), stdout: { isTTY?: boolean; columns?: number } = {}, ascii = false): TextOptions {
   const isTTY = stdout.isTTY === true, color = resolveColor(flag, streamEnv(isTTY, env), "vmem");
   if (color instanceof Error) throw new UsageError(COLOR_USAGE);
   const columns = streamWidth(isTTY, stdout.columns ?? (isTTY ? 80 : undefined), env);

@@ -1,3 +1,4 @@
+import { runtimeEnv } from "./runtime.ts";
 import { argumentError, type McpHandler, type McpTool } from "./mcp.ts";
 import { SPEC_COMMANDS } from "./spec-command-table.ts";
 import { executeSpecCommand } from "./spec-commands.ts";
@@ -12,7 +13,7 @@ import type { SpecWriteResult } from "./spec-write.ts";
 export const specTools = (): McpTool[] => SPEC_COMMANDS.map(item => ({ name: item.name, description: item.description, inputSchema: item.inputSchema,
   annotations: { readOnlyHint: !["create", "update", "delete"].includes(item.command), destructiveHint: item.command === "delete", idempotentHint: item.command !== "create" && item.command !== "delete", openWorldHint: false } }));
 
-export function createSpecMcp(home: string, env: NodeJS.ProcessEnv = process.env): { tools: McpTool[]; handlers: Record<string, McpHandler> } {
+export function createSpecMcp(home: string, env: NodeJS.ProcessEnv = runtimeEnv()): { tools: McpTool[]; handlers: Record<string, McpHandler> } {
   const registered = loadRegistry(home).specs ?? [];
   const tools = specTools();
   const handlers: Record<string, McpHandler> = {};
@@ -32,7 +33,7 @@ export function createSpecMcp(home: string, env: NodeJS.ProcessEnv = process.env
 }
 
 /** Parse with the same bounded field schemas as MCP. --repo deliberately bypasses home resolution. */
-export function runSpecCommand(args: string[], env: NodeJS.ProcessEnv = process.env, text: TextOptions = PLAIN): { text: string; code: number } {
+export function runSpecCommand(args: string[], env: NodeJS.ProcessEnv = runtimeEnv(), text: TextOptions = PLAIN): { text: string; code: number } {
   const item = SPEC_COMMANDS.find(entry => entry.command === args[0]);
   if (!item) throw new UsageError("spec: unknown command; use vmem spec --help");
   const values: Record<string, unknown> = {}, positional: string[] = [];

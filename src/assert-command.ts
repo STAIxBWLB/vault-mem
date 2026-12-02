@@ -1,3 +1,4 @@
+import { runtimeEnv } from "./runtime.ts";
 import { Report } from "@staix/cli-output";
 /** `vmem assert <vault> --batch FILE|- [--dry-run] [--log JSON] [--json]`: one implementation shared with `vmem_assert`. */
 import { appendAssertions, type AssertReceipt } from "./assertions.ts";
@@ -19,7 +20,7 @@ export function assertText(r: AssertReceipt, o: TextOptions, c: { vault: string 
   return out.render(o.color).join("\n");
 }
 
-export function runAssertCommand(args: string[], home: string, env: NodeJS.ProcessEnv = process.env, text: TextOptions = PLAIN): { text: string; code: number } {
+export function runAssertCommand(args: string[], home: string, env: NodeJS.ProcessEnv = runtimeEnv(), text: TextOptions = PLAIN): { text: string; code: number } {
   const positional: string[] = [], flags: Record<string, string | boolean> = {};
   for (let i = 0; i < args.length; i++) {
     const word = args[i]!;

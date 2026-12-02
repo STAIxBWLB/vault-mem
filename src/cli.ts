@@ -1,3 +1,4 @@
+import { MCP_ENV_KEYS, runtimeEnv } from "./runtime.ts";
 import { agentMemInfo } from "./platform.ts";
 import { runBriefCommand } from "./vault-brief.ts";
 import { runProposalCommand } from "./proposal-commands.ts";
@@ -106,7 +107,7 @@ function guardWriteArgs<T extends CliResult | Promise<CliResult>>(args: string[]
 /** Where the text goes; library callers and tests default to a non-terminal, `main` passes the real stdout. */
 export interface Stdout { isTTY?: boolean; columns?: number }
 /** Runs one command; `--color=auto|always|never` is taken off first and decides the text options for `stdout`. */
-export function run(args: string[], env: NodeJS.ProcessEnv = process.env, stdout: Stdout = {}): { text: string; code: number } {
+export function run(args: string[], env: NodeJS.ProcessEnv = runtimeEnv(), stdout: Stdout = {}): { text: string; code: number } {
   const taken = takeColorFlag(args);
   const text = textOptions(taken.color, env, stdout, taken.ascii);
   const usage = commandHelp(taken.args, text);
@@ -124,7 +125,7 @@ function runWith(args: string[], env: NodeJS.ProcessEnv, text: TextOptions = PLA
     // Read-only tools are published as { name, readOnly: true } so installers can approve them without a hard-coded list.
     const readOnly = new Set([...vaultTools([]), ...specTools()].filter(t => t.annotations.readOnlyHint).map(t => t.name));
     const tools = VMEM_TOOL_NAMES.map(name => readOnly.has(name) ? { name, readOnly: true } : name);
-    const manifest: Manifest = { name: "@staix/vault-mem", version, configVersion: CONFIG_VERSION, mcp: { server: "vmem", tools }, commands: COMMANDS.map(c => c.name), instructionBlock: "vault-instructions.md" };
+    const manifest: Manifest = { name: "@staix/vault-mem", version, configVersion: CONFIG_VERSION, mcp: { server: "vmem", shared: true, env: [...MCP_ENV_KEYS], tools }, commands: COMMANDS.map(c => c.name), instructionBlock: "vault-instructions.md" };
     return { text: flags["--json"] ? JSON.stringify(manifest) : renderManifest(manifest, text), code: 0 };
   }
   if (args[0] === "setup") {
@@ -284,20 +285,20 @@ function runWith(args: string[], env: NodeJS.ProcessEnv, text: TextOptions = PLA
   }
   return { text: flags["--json"] ? JSON.stringify(result) : render(), code };
 }
-/**
- * `vmem mcp`: the vault set is fixed now; stdout carries protocol frames only. Every module a tool handler
- * loads lazily, the agent-mem root included, is loaded here at start, so an install replaced under a running
- * server never mixes two versions in one process.
- */
-export async function runMcp(env: NodeJS.ProcessEnv = process.env): Promise<void> {
-  const [{ serveMcp }, { createVaultMcp }, , , , seam] = await Promise.all([import("./mcp.ts"), import("./mcp-vault.ts"),
-    import("./promote.ts"), import("./org-promote.ts"), import("./skills-mine.ts"), import("./amem/seam.ts")]);
-  await seam.preloadAmem();
-  const server = createVaultMcp(resolveHome(env).home, env);
-  await serveMcp({ tools: server.tools, handlers: server.handlers, name: "vmem", version, instructions: server.instructions });
+/** Parse the transport options before loading the MCP provider. */
+export async function runMcp(args: string[] = []): Promise<void> {
+  const { flags, positional } = parse(args, ["--listen", "--idle-exit-ms"], ["--listen", "--idle-exit-ms"]);
+  const socket = typeof flags["--listen"] === "string" ? flags["--listen"] : undefined;
+  const idle = flags["--idle-exit-ms"];
+  if (positional.length || (idle !== undefined && !socket)) throw new UsageError("mcp: unexpected arguments or idle limit without a socket; use vmem help mcp");
+  if (idle !== undefined && (typeof idle !== "string" || !/^[0-9]+$/.test(idle) || Number(idle) > 2_147_483_647)) {
+    throw new UsageError("--idle-exit-ms is outside the timer range; pass an integer from 0 to 2147483647");
+  }
+  const { runMcpTransport } = await import("./mcp-session.ts");
+  await runMcpTransport(socket, idle === undefined ? undefined : Number(idle));
 }
 /** Async commands. Only `promote-from-amem` and `skills mine` load the agent-mem seam, and only when they run. */
-export async function runAsync(argv: string[], env: NodeJS.ProcessEnv = process.env, io: { stdinIsTTY?: boolean; stdout?: Stdout } = {}): Promise<{ text: string; code: number }> {
+export async function runAsync(argv: string[], env: NodeJS.ProcessEnv = runtimeEnv(), io: { stdinIsTTY?: boolean; stdout?: Stdout } = {}): Promise<{ text: string; code: number }> {
   const taken = takeColorFlag(argv), args = taken.args, text = textOptions(taken.color, env, io.stdout ?? {}, taken.ascii);
   const usage = commandHelp(args, text);
   if (usage) return { text: usage, code: 0 };
@@ -323,11 +324,11 @@ export async function runAsync(argv: string[], env: NodeJS.ProcessEnv = process.
   return guardWriteArgs(args, env, text, (forward, boundHome) => runPromoteCommand(forward.slice(1), (boundHome ?? resolveHome(env)).home, env, io, text));
 }
 export async function mainAsync(args: string[]): Promise<number> {
-  try { const output = await runAsync(args, process.env, { stdinIsTTY: process.stdin.isTTY === true, stdout: process.stdout }); console.log(output.text); return output.code; }
+  try { const output = await runAsync(args, runtimeEnv(), { stdinIsTTY: process.stdin.isTTY === true, stdout: process.stdout }); console.log(output.text); return output.code; }
   catch (error) { return reportError(error, args); }
 }
 export function main(args: string[]): number {
-  try { const output = run(args, process.env, process.stdout); console.log(output.text); return output.code; }
+  try { const output = run(args, runtimeEnv(), process.stdout); console.log(output.text); return output.code; }
   catch (error) { return reportError(error, args); }
 }
 
@@ -335,7 +336,7 @@ export function reportError(error: unknown, args: string[]): number {
   let color: string | undefined, ascii = false;
   try { ({ color, ascii = false } = takeColorFlag(args)); } catch { color = "never"; }
   let options: TextOptions;
-  try { options = textOptions(color, process.env, process.stderr, ascii); } catch { options = PLAIN; }
+  try { options = textOptions(color, runtimeEnv(), process.stderr, ascii); } catch { options = PLAIN; }
   const line = errorLine("vmem", terminalText(error instanceof Error ? error.message : "operation failed", { singleLine: true }), "", { tty: process.stderr.isTTY === true, ascii: options.ascii === true })[0]!;
   console.error(paint([{ text: line, role: "error" }], options.color));
   if (!(error instanceof UsageError)) return EXIT.fail;

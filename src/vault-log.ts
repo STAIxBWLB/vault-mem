@@ -1,3 +1,4 @@
+import { runtimeEnv } from "./runtime.ts";
 import { mutationVault } from "./config.ts";
 import { compileLogFilter } from "./log-filter.ts";
 import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, lstatSync, openSync, readSync, realpathSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
@@ -70,7 +71,7 @@ function context(home: string, id: string, channel: "cli" | "mcp" | undefined, w
   return { vault, config, channel, ...(write && vault.registry ? { projectIds: registryIds(vault.registry, config.denyPaths) } : {}) };
 }
 /** Validate and screen an event exactly as `appendLog` would, writing nothing. Returns the blocking issues (empty when valid). */
-export function checkLogEvent(home: string, request: LogRequest, env: NodeJS.ProcessEnv = process.env): WriteIssue[] {
+export function checkLogEvent(home: string, request: LogRequest, env: NodeJS.ProcessEnv = runtimeEnv()): WriteIssue[] {
   try {
     const ctx = context(home, request.vault, request.channel, true);
     return formatLogEvent(request.event, { ...ctx, env }).issues.filter(issue => issue.severity === "error");
@@ -111,7 +112,7 @@ export function appendLog(home: string, request: LogRequest, options: { env?: No
       const bound = options.binding;
       if (JSON.stringify(mutationVault(ctx.vault)) !== JSON.stringify(mutationVault(bound.vault)) || rootIdentity.dev !== bound.dev || rootIdentity.ino !== bound.ino || JSON.stringify(ctx.config.denyPaths ?? []) !== JSON.stringify(bound.denyPaths) || JSON.stringify(ctx.config.piiPatterns ?? []) !== JSON.stringify(bound.piiPatterns)) refuse("LOG_DRIFT", "vault identity or policy changed after mutation; log not appended");
     }
-    const formatted = formatLogEvent(request.event, { ...ctx, env: options.env ?? process.env, now: options.now });
+    const formatted = formatLogEvent(request.event, { ...ctx, env: options.env ?? runtimeEnv(), now: options.now });
     if (!formatted.line || formatted.issues.some(issue => issue.severity === "error")) { result.issues.push(...formatted.issues); return result; }
     result.issues.push(...formatted.issues); // nonblocking warnings (for example a log-surface PII warn cell)
     const buffer = Buffer.from(formatted.line), root = ctx.vault.path;

@@ -1,3 +1,4 @@
+import { runtimeEnv } from "./runtime.ts";
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
@@ -120,7 +121,7 @@ function applicableRewrites(git: Git, remote: string): string[] {
   return [];
 }
 /** Local-only origin validation shared by doctor and sync; never fetches or pushes. */
-export function originCheck(root: string, remote: string, env: NodeJS.ProcessEnv = process.env, context: "sync" | "doctor" = "sync"): { ok: boolean; origin: string | null; fetchUrls: string[]; pushUrls: string[]; issue?: string } {
+export function originCheck(root: string, remote: string, env: NodeJS.ProcessEnv = runtimeEnv(), context: "sync" | "doctor" = "sync"): { ok: boolean; origin: string | null; fetchUrls: string[]; pushUrls: string[]; issue?: string } {
   const git = gitIn(root, env, undefined, context);
   if (realpathSync(git(["rev-parse", "--show-toplevel"]).stdout.trim()) !== root) throw new Error("vault path is not the root of its git repository");
   const origin = git(["remote", "get-url", "origin"], { allowFail: true });
@@ -152,7 +153,7 @@ function aheadBehind(git: Git, upstream: string): { behind: number; ahead: numbe
   return { behind: behind!, ahead: ahead! };
 }
 /** Local-only inbox state: dirty paths plus commits ahead of the configured tracking ref. */
-export function localSyncPending(root: string, env: NodeJS.ProcessEnv = process.env): { changed: number; ignored: number; ahead: number; upstream: boolean } {
+export function localSyncPending(root: string, env: NodeJS.ProcessEnv = runtimeEnv()): { changed: number; ignored: number; ahead: number; upstream: boolean } {
   const git = gitIn(root, { ...env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "Never", GIT_NO_LAZY_FETCH: "1" }, Date.now() + GIT_TIMEOUT_BUDGET_MS, "console");
   if (realpathSync(root) !== root || realpathSync(git(["rev-parse", "--show-toplevel"]).stdout.trim()) !== root) throw new Error("sync pending requires the registered Git worktree root; check the vault path in System");
   // Only changes sync would stage count; a rename counts once. Other dirty paths are reported separately.
@@ -189,9 +190,9 @@ export function syncVault(home: string, request: { vault: string; confirm?: bool
   if (root !== spec.path) return { ...result, issues: [issue("V04", "registered vault path changed")] };
   // Same rule as applyWrite: a denied vault root is never synced.
   if (isDenied(root, config.denyPaths)) return { ...result, issues: [issue("V06", "vault path is denied; nothing was synced")] };
-  const git = gitIn(root, options.env ?? process.env);
+  const git = gitIn(root, options.env ?? runtimeEnv());
   try {
-    const checked = originCheck(root, spec.remote, options.env ?? process.env);
+    const checked = originCheck(root, spec.remote, options.env ?? runtimeEnv());
     const { fetchUrls, pushUrls } = checked;
     result.remote.origin = checked.origin;
     result.remote.push = pushUrls;

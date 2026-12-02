@@ -1,3 +1,4 @@
+import { runtimeEnv } from "./runtime.ts";
 /** CLI surface for the shared assertion read provider. */
 import { Report } from "@staix/cli-output";
 import { readAssertions } from "./assertion-read.ts";
@@ -64,7 +65,7 @@ export function purgeText(r: PurgeReceipt, o: TextOptions, c: { argv: string[]; 
 }
 
 /** `vmem assertions purge <vault> <id> --reason TEXT [--confirm --fingerprint SHA] [--json]`. */
-export function runPurgeCommand(args: string[], home: string, env: NodeJS.ProcessEnv = process.env, text: TextOptions = PLAIN): { text: string; code: number } {
+export function runPurgeCommand(args: string[], home: string, env: NodeJS.ProcessEnv = runtimeEnv(), text: TextOptions = PLAIN): { text: string; code: number } {
   const positional: string[] = [], flags: Record<string, string | boolean> = {};
   const values = ["--reason", "--fingerprint"];
   for (let i = 0; i < args.length; i++) {
@@ -103,7 +104,7 @@ export function exposureText(r: ExposureReceipt, o: TextOptions): string {
 }
 
 /** `vmem assertions exposure <vault> [<assertion-id>] [--replace-file PATH] [--json]`. */
-export function runExposureCommand(args: string[], home: string, env: NodeJS.ProcessEnv = process.env, text: TextOptions = PLAIN): { text: string; code: number } {
+export function runExposureCommand(args: string[], home: string, env: NodeJS.ProcessEnv = runtimeEnv(), text: TextOptions = PLAIN): { text: string; code: number } {
   const positional: string[] = [], flags: Record<string, string | boolean> = {};
   const values = ["--replace-file"];
   for (let i = 0; i < args.length; i++) {

@@ -1,8 +1,9 @@
+import { runtimeEnv } from "./runtime.ts";
 import { appendLog, readLog } from "./vault-log.ts";
 import type { LogEvent } from "./log-types.ts";
 import { PLAIN, UsageError, type TextOptions } from "./text-output.ts";
 import { logAppendText, logReadText } from "./read-output.ts";
-export function runLogCommand(args: string[], home: string, env: NodeJS.ProcessEnv = process.env, text: TextOptions = PLAIN): { text: string; code: number } {
+export function runLogCommand(args: string[], home: string, env: NodeJS.ProcessEnv = runtimeEnv(), text: TextOptions = PLAIN): { text: string; code: number } {
   const command = args[0];
   if (!["tail", "grep", "append"].includes(command ?? "")) throw new UsageError("log: use tail, grep or append");
   const positional: string[] = [], flags: Record<string, string | boolean> = {};

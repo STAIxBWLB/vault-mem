@@ -23,7 +23,7 @@ describe("agent-mem host API", () => {
       mkdirSync(join(root, "src/amem"), { recursive: true });
       const pkg = join(root, "node_modules/@staix/agent-mem");
       mkdirSync(pkg, { recursive: true });
-      for (const file of ["src/platform.ts", "src/amem/host-api.ts", "src/amem/seam.ts"]) copyFileSync(file, join(root, file));
+      for (const file of ["src/platform.ts", "src/runtime.ts", "src/amem/host-api.ts", "src/amem/seam.ts"]) copyFileSync(file, join(root, file));
       writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "@staix/agent-mem", version: "0.99.0", type: "module", exports: { ".": "./root.js", "./platform": "./platform.js" } }));
       writeFileSync(join(pkg, "platform.js"), "export const HOST_API_MIN=2, HOST_API_VERSION=2;");
       writeFileSync(join(pkg, "root.js"), "export const HOST_API_MIN=2, HOST_API_VERSION=2; export function memoryHome(){throw Error('store accessed')}");

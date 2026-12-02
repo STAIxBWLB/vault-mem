@@ -1,5 +1,5 @@
 import type { Readable, Writable } from "node:stream";
-import { serve, ResultTooLarge, type ServeOptions, type Tool, type Handler } from "@staix/mcp-stdio";
+import { listen, serve, ResultTooLarge, type ServeOptions, type Tool, type Handler } from "@staix/mcp-stdio";
 
 /** vmem's MCP server: its tool table, handlers and options over the @staix/mcp-stdio core. */
 export { argumentError, validArguments } from "@staix/mcp-stdio";
@@ -11,7 +11,7 @@ const narrowedFrame = (name: string) => name.startsWith("vmem_proposal_") || ["v
 export type McpTool = Tool & { annotations: Record<string, boolean> };
 /** In-process providers close over their context; the wire handler accepts a trailing SessionContext. */
 export type McpHandler = (args: Parameters<Handler>[0]) => ReturnType<Handler>;
-export interface McpServerOptions { tools: readonly McpTool[]; handlers: Record<string, McpHandler>; input?: Readable; output?: Writable; name?: string; version?: string; instructions?: string; onEmitted?: ServeOptions["onEmitted"] }
+export interface McpServerOptions { tools: readonly McpTool[]; handlers: Record<string, Handler>; input?: Readable; output?: Writable; name?: string; version?: string; instructions?: string; onEmitted?: ServeOptions["onEmitted"] }
 
 /** An oversized result keeps vmem's structured LIMIT refusal; any other thrown failure stays opaque. */
 export const mcpFailureText = (error: unknown): string | undefined => error instanceof ResultTooLarge
@@ -32,4 +32,9 @@ export function mcpServeOptions(options: McpServerOptions): Omit<ServeOptions, "
 /** Serve until input ends. stdout carries protocol messages only; nothing else is written to `output`. */
 export async function serveMcp(options: McpServerOptions): Promise<void> {
   await serve({ ...mcpServeOptions(options), ...(options.input ? { input: options.input } : {}), ...(options.output ? { output: options.output } : {}) });
+}
+
+
+export async function listenMcp(options: McpServerOptions, socket: string, idleExitMs?: number): Promise<void> {
+  await listen({ ...mcpServeOptions(options), socket, ...(idleExitMs === undefined ? {} : { idleExitMs }) });
 }

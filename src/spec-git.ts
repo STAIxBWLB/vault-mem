@@ -1,3 +1,4 @@
+import { runtimeEnv } from "./runtime.ts";
 import { spawnSync } from "node:child_process";
 import { memoryGitArgv, memoryGitEnv } from "./platform.ts";
 
@@ -13,7 +14,7 @@ export interface SpecGitResult { status: number; stdout: Buffer; stderr: Buffer 
 /** Internal bounded Git inspection, shared by discovery and validation; callers build readonly argv. */
 export function specGit(root: string, args: string[], options: SpecGitOptions = {}): SpecGitResult {
   const argv = memoryGitArgv(["-C", root, ...args]), maxBuffer = options.maxBuffer ?? 65536;
-  const env = memoryGitEnv({ ...(options.env ?? process.env), GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" }, { repositoryIsolation: true });
+  const env = memoryGitEnv({ ...(options.env ?? runtimeEnv()), GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" }, { repositoryIsolation: true });
   for (const key of ["GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"]) delete env[key];
   const result = spawnSync(argv[0]!, argv.slice(1), { env, timeout: SPEC_GIT_TIMEOUT_MS, maxBuffer, stdio: ["ignore", "pipe", "pipe"] });
   if (result.error) {

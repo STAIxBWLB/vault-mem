@@ -1,3 +1,4 @@
+import { runtimeEnv, runtimeCwd } from "./runtime.ts";
 import { applyEntry, EntryRefusal, planEntry, resolveHostPaths, undoEntry } from "@staix/agent-hosts";
 import { chmodSync, closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -96,7 +97,7 @@ function retireLegacyReceipt(action: SetupAction, file: string): void {
  * entry is still the one setup installed; a later user edit is left alone and reported as refused.
  */
 export function runSetup(target: string, mode: SetupMode, options: { home: string; env?: NodeJS.ProcessEnv; cwd?: string; entry?: McpEntry; root?: string }): SetupReport {
-  const env = options.env ?? process.env, root = options.root === undefined ? undefined : installRoot(options.root);
+  const env = options.env ?? runtimeEnv(), root = options.root === undefined ? undefined : installRoot(options.root);
   const entry = options.entry ?? defaultEntry(root?.path);
   if (target !== "all" && !(SETUP_TARGETS as readonly string[]).includes(target)) throw new Error(`setup: unknown target ${target}; use ${SETUP_TARGETS.join("|")}|all`);
   if (!isAbsolute(entry.command) || entry.args.some(arg => arg.includes("\0"))) throw new Error("setup: MCP command must be absolute");
@@ -113,7 +114,7 @@ export function runSetup(target: string, mode: SetupMode, options: { home: strin
     try {
       const paths = resolveHostPaths({
         home: env.HOME?.trim() || homedir(), env, hosts: [name], redirectManagedProfiles: false,
-        ...(name === "agy" ? { scopes: ["project"], workspaceRoot: resolve(options.cwd ?? process.cwd()) } : {}),
+        ...(name === "agy" ? { scopes: ["project"], workspaceRoot: resolve(options.cwd ?? runtimeCwd()) } : {}),
       });
       action.file = paths.paths[name]?.[0] ?? "";
       const selection = { host: name, paths, name: SERVER_NAME };
@@ -148,7 +149,7 @@ export function runSetup(target: string, mode: SetupMode, options: { home: strin
         if (error.code === "invalid-receipt") action.reason += "; inspect the receipt and check its permissions, or restore it before retrying setup";
         action.file = error.file ?? action.file;
         if (mode === "undo" && error.code === "suite-managed") {
-          const workspace = name === "agy" ? ` --workspace ${shellWord(resolve(options.cwd ?? process.cwd()))}` : "";
+          const workspace = name === "agy" ? ` --workspace ${shellWord(resolve(options.cwd ?? runtimeCwd()))}` : "";
           action.reason = `${action.file}: this entry is managed by asuite; to keep it, leave the entry and the vmem setup receipt in place; to remove it, run asuite sync --hosts ${name} --tools vmem --undo${workspace}, then rerun vmem setup ${name} --undo`;
         }
       }
@@ -170,7 +171,7 @@ export function runSetup(target: string, mode: SetupMode, options: { home: strin
 }
 
 /** The acon plugin manifest: `{api, tool, module, sha256}` in the family home, dir 0700 and file 0600 as acon requires. */
-export function consoleManifest(mode: SetupMode, env: NodeJS.ProcessEnv = process.env, root: string = OWN_ROOT): ConsoleAction {
+export function consoleManifest(mode: SetupMode, env: NodeJS.ProcessEnv = runtimeEnv(), root: string = OWN_ROOT): ConsoleAction {
   const family = env.AGENTHUB_HOME?.trim() ? resolve(env.AGENTHUB_HOME) : join(env.HOME?.trim() || homedir(), ".agenthub");
   const dir = join(family, "console", "plugins"), file = join(dir, "vmem.json");
   const module = join(root, "src", "ui", "plugin.ts");

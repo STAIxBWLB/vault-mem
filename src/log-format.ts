@@ -1,3 +1,4 @@
+import { runtimeEnv } from "./runtime.ts";
 import { localDate } from "./local-date.ts";
 import { screenContent } from "./write-validation.ts";
 import { newerFormat, parsePii } from "./config.ts";
@@ -55,7 +56,7 @@ export function formatLogEvent(event: LogEvent, context: LogContext): { line?: s
   }
   const pad = (value: number, size = 2) => String(value).padStart(size, "0");
   const timestamp = `${localDate(now)} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
-  const env = context.env ?? process.env;
+  const env = context.env ?? runtimeEnv();
   const agent = context.channel === "mcp" || AGENT_MARKERS.some(marker => typeof env[marker] === "string" && env[marker]!.length > 0);
   const line = `${timestamp}  ${event.type}  ${event.project}  ${event.source}${event.dest === undefined ? "" : ` → ${event.dest}`}  — ${event.note}${agent ? " (vmem:agent)" : ""}\n`;
   const issues = screenContent(line, context.vault, context.config, "log");

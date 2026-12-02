@@ -1,3 +1,4 @@
+import { runtimeEnv } from "./runtime.ts";
 /** Verified, policy-screened assertion journal reads. */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -135,7 +136,7 @@ export function readAssertions(home: string, request: AssertionsReadRequest, opt
   const budget: EvidenceReadBudget = { remainingBytes: 64 * 1024 * 1024, remainingFiles: 1000 }, reads: EvidenceReads = new Map();
   const subjectNotes = declaredNotes(journal, answer.asOf), notes = new Map<string, ReturnType<typeof noteStatus>>();
   const output: AssertionsReadResult = { schemaVersion: 1, basis: "assertion_journal", vault: vault.id, at: answer.at, asOf: answer.asOf, pin: answer.pin,
-    coverage: { ...answer.coverage, unsynced: unsynced(root, options.env ?? process.env), ...(indexIssue ? { indexIssue } : {}) }, items: [], ...(request.at ? { overlaps: [] } : {}), truncated: false };
+    coverage: { ...answer.coverage, unsynced: unsynced(root, options.env ?? runtimeEnv()), ...(indexIssue ? { indexIssue } : {}) }, items: [], ...(request.at ? { overlaps: [] } : {}), truncated: false };
   const overlapById = new Map<string, typeof answer.overlaps[number]>();
   for (const group of answer.overlaps) for (const id of group.ids) overlapById.set(id, group);
   const pageOverlaps = () => {
