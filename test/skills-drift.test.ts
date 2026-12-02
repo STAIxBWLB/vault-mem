@@ -60,6 +60,7 @@ describe("bundled skill drift", () => {
       const names = readdirSync(skillRoot, { withFileTypes: true }).filter(e => e.isDirectory() && !e.name.startsWith("_")).map(e => e.name).sort();
       expect(names).toEqual([...SKILL_NAMES].sort());
       expect(SKILL_NAMES).toHaveLength(14);
+      const sharedAdapter = readFileSync(join(skillRoot, "_shared/vault-adapter.md"));
       const report = JSON.parse(run.stdout.toString()) as { actions: { name: string; change: string }[] };
       expect(report.actions.map(action => [action.name, action.change]).sort()).toEqual(names.map(name => [name, "install"]).sort());
       expect(readdirSync(target).sort()).toEqual(names);
@@ -76,7 +77,8 @@ describe("bundled skill drift", () => {
         expect(metadata.name).toBe(name);
         expect(typeof metadata.description).toBe("string");
         expect((metadata.description as string).trim().length).toBeGreaterThan(0);
-        expect(readFileSync(join(dir, "references/vault-adapter.md"), "utf8")).toBe(readFileSync(join(skillRoot, "_shared/vault-adapter.md"), "utf8"));
+        expect(readFileSync(join(skillRoot, name, "references/vault-adapter.md")), name).toEqual(sharedAdapter);
+        expect(readFileSync(join(dir, "references/vault-adapter.md")), name).toEqual(sharedAdapter);
         for (const file of files(dir).filter(file => file.endsWith(".md"))) {
           const text = readFileSync(file, "utf8");
           const refs = [...text.matchAll(/\b(?:references|vocab)\/[a-zA-Z0-9_.\/-]+\.(?:md|ya?ml)\b/g)].map(m => m[0]);

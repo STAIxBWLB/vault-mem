@@ -66,8 +66,9 @@ function packaged(name: string, packageRoot: string): Files {
   let files: Files, adapter: Uint8Array;
   try { files = walk(root); adapter = boundedFile(join(packageRoot, "skills", "_shared", "vault-adapter.md"), MAX_FILE); }
   catch (error) { throw new Error(`packaged skill ${name} is unavailable or invalid; reinstall a complete vmem package`, { cause: error }); }
-  if (!files.has("SKILL.md") || files.has("references/vault-adapter.md")) throw new Error("packaged skill is missing its entry or contains a conflicting adapter; reinstall vmem");
-  files.set("references/vault-adapter.md", adapter);
+  const adapterPath = "references/vault-adapter.md", packagedAdapter = files.get(adapterPath);
+  if (!files.has("SKILL.md") || (packagedAdapter && Buffer.compare(packagedAdapter, adapter) !== 0)) throw new Error("packaged skill is missing its entry or contains a conflicting adapter; reinstall vmem");
+  if (!packagedAdapter) files.set(adapterPath, adapter);
   const dirs = new Set<string>(); let bytes = 0;
   for (const [name, data] of files) {
     bytes += data.length;
