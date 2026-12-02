@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, existsSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { releaseRpc } from "./release-rpc.ts";
@@ -32,12 +32,18 @@ export async function runPackageSmoke(archive = process.env.VMEM_SMOKE_TARBALL):
     requireOk(blockBytes.length>0 && blockBytes.length<=1024*1024,"instruction block size must be within 1 MiB");
     const instructions=new TextDecoder("utf-8",{fatal:true}).decode(blockBytes);
     requireOk(!/<!--\s*dotfiles:/.test(instructions),"instruction block contains dotfiles markers");
+    const linkedSkill=join(root,"linked-skill"), adapterPath="references/vault-adapter.md";
+    symlinkSync(join(installed,"skills","vault-connect"),linkedSkill,"dir");
+    requireOk(readFileSync(join(linkedSkill,"SKILL.md"),"utf8").includes(adapterPath),"linked packaged skill does not name its adapter");
+    const adapter=readFileSync(join(installed,"skills","_shared","vault-adapter.md"));
+    requireOk(readFileSync(join(linkedSkill,adapterPath)).equals(adapter),"linked packaged skill adapter differs");
     const exported=join(root,"exported"), exportResult=JSON.parse(command([bin,"skills","export",exported,"--json"],consumer,env));
     requireOk(exportResult.actions.length===14 && exportResult.actions.every((a:{change:string})=>a.change==="install"),"installed package skill export failed");
     requireOk(existsSync(join(exported,"vault-connect","references","vault-adapter.md")),"exported skill adapter missing");
     const setup=JSON.parse(command([bin,"setup","codex","--apply","--json"],consumer,env));
     requireOk(setup.skills[0].report.actions.every((a:{change:string})=>a.change==="install"),"installed package skill setup failed");
     requireOk(existsSync(join(env.CODEX_HOME,"skills","vault-connect",".vmem-skill.json")),"installed skill marker missing");
+    requireOk(readFileSync(join(env.CODEX_HOME,"skills","vault-connect",adapterPath)).equals(adapter),"installed skill adapter differs");
     command([bin,"setup","codex","--undo","--json"],consumer,env);
     requireOk(!existsSync(join(env.CODEX_HOME,"skills","vault-connect")),"installed skill undo failed");
     const help=command([bin,"--help"],consumer,env);for(const name of ["graph build","promote-from-amem","setup"])requireOk(help.includes(name),"missing help command");
