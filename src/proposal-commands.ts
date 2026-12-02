@@ -1,3 +1,4 @@
+import { expectedRootFlags } from "./expected-root.ts";
 import { Report, terminalText } from "@staix/cli-output";
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { canonicalPath, isDenied } from "./platform.ts";
@@ -6,7 +7,7 @@ import { applyProposal, confirmProposalReconciliation, listProposals, previewPro
 import { MAX_PROPOSAL_RECORD_BYTES } from "./proposals.ts";
 import { PLAIN, shellWord, UsageError, type TextOptions } from "./text-output.ts";
 
-const command = (...args: string[]) => ["vmem", "proposal", ...args].map(shellWord).join(" ");
+const command = (...args: string[]) => ["vmem", "proposal", ...args, ...expectedRootFlags()].map(shellWord).join(" ");
 const report = (action: string, o: TextOptions) => new Report(o.columns, o.ascii).header("vmem", `proposal ${action}`);
 const done = (out: Report, o: TextOptions) => out.render(o.color).join("\n");
 function problems(out: Report, issues: readonly { code: string; severity: "error" | "warning"; path?: string; message: string }[]): void {

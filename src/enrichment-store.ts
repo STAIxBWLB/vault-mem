@@ -1,3 +1,4 @@
+import { borrowExpectedRootLock } from "./expected-root.ts";
 /** Bounded, vault-bound local enrichment storage. No model is called here. */
 import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
@@ -316,14 +317,18 @@ export function writeEnrichmentRecord(home: string, vault: VaultSpec, record: En
     const held = fstatSync(mutationFd), named = lstatSync(mutation);
     if (!held.isFile() || named.isSymbolicLink() || held.dev !== named.dev || held.ino !== named.ino) fail("vault mutation lock ownership changed; inspect the lock before retrying");
   };
-  let fd: number | undefined, published = false, failure: unknown;
+  let fd: number | undefined, borrowed: number | undefined, published = false, failure: unknown;
   const issues: string[] = [];
   try {
     if (heldMutation === undefined) { writeFileSync(mutationFd, JSON.stringify({ pid: process.pid, host: hostname(), created: new Date().toISOString() }) + "\n"); fsyncSync(mutationFd); }
     verifyMutation();
-    try { fd = openSync(lock, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600); }
-    catch (error) { throw new Error("enrichment: registry lock is unavailable; stop concurrent writers and inspect the lock", { cause: error }); }
-    writeFileSync(fd, JSON.stringify({ pid: process.pid, host: hostname(), created: new Date().toISOString() }) + "\n"); fsyncSync(fd);
+    borrowed = borrowExpectedRootLock(home);
+    fd = borrowed;
+    if (fd === undefined) {
+      try { fd = openSync(lock, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600); }
+      catch (error) { throw new Error("enrichment: registry lock is unavailable; stop concurrent writers and inspect the lock", { cause: error }); }
+      writeFileSync(fd, JSON.stringify({ pid: process.pid, host: hostname(), created: new Date().toISOString() }) + "\n"); fsyncSync(fd);
+    }
     const current = loadRegistry(home);
     if (!matchesBinding(current, vault.id, binding)) fail("vault binding or policy changed; reload settings and retry");
     validateCurrent();
@@ -380,7 +385,7 @@ export function writeEnrichmentRecord(home: string, vault: VaultSpec, record: En
     if (!matchesBinding(loadRegistry(home), vault.id, binding)) issues.push("vault binding or policy changed after publication; inspect the registry and sidecar before retrying");
   } catch (error) { failure = error; }
   finally {
-    if (fd !== undefined) {
+    if (fd !== undefined && fd !== borrowed) {
       try { cleanupOwnedFile(lock, fd); } catch { issues.push("registry lock cleanup failed; inspect the lock before retrying"); }
       try { closeSync(fd); } catch { issues.push("registry lock close failed; inspect the lock before retrying"); }
     }
