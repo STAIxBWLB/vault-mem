@@ -202,7 +202,7 @@ function noteFile(vault: VaultSpec, target: string, denyPaths: readonly string[]
   const stem = target.replace(/^notes\//, "").replace(/\.md$/, "");
   if (!stem || Buffer.byteLength(stem) > 200 || /[/\\\0]/.test(stem) || stem.startsWith(".")) throw Object.assign(new Error("note: expected a flat note stem or notes/<stem>.md"), { code: "V04" });
   const root = realpathSync(vault.path);
-  if (root !== resolve(vault.path)) throw Object.assign(new Error(`vault ${vault.id}: registered path changed; re-register it with vmem vaults add and restart the MCP server`), { code: "V04" });
+  if (root !== resolve(vault.path)) throw Object.assign(new Error(`vault ${vault.id}: registered path changed; re-register it with vmem vaults add and reconnect the MCP session (or restart vmem mcp)`), { code: "V04" });
   const file = join(root, "notes", `${stem}.md`);
   if (isDenied(file, [...denyPaths])) throw Object.assign(new Error("note: denied by the denyPaths setting or built-in secret rules; check the policy with vmem status"), { code: "V06" });
   const binding = bindParts([root, join(root, "notes"), file], afterRead);

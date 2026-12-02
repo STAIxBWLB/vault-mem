@@ -41,7 +41,8 @@ async function socketSession(path: string, cwd: string, env: Record<string, stri
       + frame({ jsonrpc: "2.0", method: "notifications/initialized" })
       + call(2, "vmem_read", { path: "identity" })
       + call(3, "vmem_skills_mine", { vocab })
-      + call(4, "vmem_skills_mine", { vocab: otherVocab }));
+      + call(4, "vmem_skills_mine", { vocab: otherVocab })
+      + call(5, "vmem_read", { vault: "unknown", path: "identity" }));
     const chunks: Buffer[] = [];
     for await (const chunk of socket) chunks.push(chunk);
     return new Map(Buffer.concat(chunks).toString().trimEnd().split("\n").map(line => {
@@ -82,6 +83,7 @@ test("one Unix socket backend keeps caller directories and vault homes separate 
       expect(messages.get(1)?.result?.serverInfo).toEqual({ name: "vmem", version });
       expect(payload(messages.get(2))).toMatchObject({ body: expect.stringContaining(`# ${caller.id} fixture`) });
       expect(payload(messages.get(3))).toMatchObject({ vault: "fixture" });
+      expect(payload(messages.get(5))).toMatchObject({ refused: true, issues: [{ code: "V04", message: expect.stringContaining("list registered vaults with vmem status") }] });
       expect(payload(messages.get(4))).toMatchObject({ refused: true, issues: [{ message: expect.stringContaining("--vocab has no actions.yaml") }] });
     }
     const invalid = await socketSession(path, a.cwd, { ...a.env, VMEM_HOME: "relative-vmem" }, a.vocab, b.vocab);

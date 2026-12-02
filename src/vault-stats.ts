@@ -129,7 +129,7 @@ export function vaultStats(home: string, id: string, options: { days?: number; n
   const registry = loadRegistry(home), vault = registry.vaults.find(v => v.id === id);
   if (!vault) throw Object.assign(new Error("stats: unknown vault id; run vmem vaults list for the registered ids"), { code: "V04" });
   // An MCP server reads the vault set fixed at startup; a re-registered id would otherwise count a different vault.
-  if (options.expectedVault && JSON.stringify(options.expectedVault) !== JSON.stringify(vault)) throw new Error("stats: the vault registration changed since the MCP server started; restart the MCP server");
+  if (options.expectedVault && JSON.stringify(options.expectedVault) !== JSON.stringify(vault)) throw new Error("stats: the vault registration changed since the MCP server started; reconnect the MCP session (or restart vmem mcp)");
   // Local midnight that opens a window of n calendar days ending today.
   const start = (n: number) => new Date(now.getFullYear(), now.getMonth(), now.getDate() - (n - 1));
   const index = new VaultIndex(home, vault, registry.vaults.map(v => v.path));

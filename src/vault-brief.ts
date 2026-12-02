@@ -32,7 +32,7 @@ export function vaultBrief(home: string, request: BriefRequest, expectedVault?: 
   if (words.length > 32 || Buffer.byteLength(words.join(" ")) > 4096) throw new Error("brief: expected 1..32 searchable words within 4096 bytes; shorten the intent or path basenames");
   const config = loadRegistry(home), vault = config.vaults.find(v => v.id === id);
   if (!vault) throw new Error("brief: unknown vault id; choose a registered id from vmem vaults list");
-  if (expectedVault && !isDeepStrictEqual(vault, expectedVault)) throw new Error("brief: vault binding changed since MCP startup; restart the MCP server before reading");
+  if (expectedVault && !isDeepStrictEqual(vault, expectedVault)) throw new Error("brief: vault binding changed since MCP startup; reconnect the MCP session (or restart vmem mcp) before reading");
   if (unenforceablePii(vault)) throw new Error("brief: vault PII policy cannot be enforced by this version; inspect vmem doctor and update the client or policy");
   const denied = (file: string) => isDenied(file, config.denyPaths ?? []) || isDenied(canonicalPath(file), config.denyPaths ?? []);
   if (denied(vault.path) || denied(join(vault.path, "notes"))) throw new Error("brief: vault or notes directory is denied; choose an allowed registered vault");

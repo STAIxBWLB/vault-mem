@@ -153,7 +153,7 @@ test("#62 vmem_stats is bound to the vault set fixed at MCP startup", async () =
   expect(await server.handlers.vmem_stats!({ vault: "mine" })).toMatchObject({ notes: { total: 1 } });
   removeVault(f.home, "mine", true);
   addVault(f.home, { id: "mine", path: other, kind: "personal", write: "mcp" });
-  expect(await server.handlers.vmem_stats!({ vault: "mine" })).toMatchObject({ refused: true, issues: [{ message: expect.stringContaining("restart the MCP server") }] });
+  expect(await server.handlers.vmem_stats!({ vault: "mine" })).toMatchObject({ refused: true, issues: [{ message: expect.stringContaining("reconnect the MCP session") }] });
 });
 
 /** A vault inside a configured workspace, so a note's `source` paths resolve from the workspace root. */

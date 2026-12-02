@@ -183,7 +183,7 @@ export function createVaultMcp(home: string, env: NodeJS.ProcessEnv = runtimeEnv
   const pick = (args: Record<string, unknown>): VaultSpec => {
     const id = str(args.vault) ?? defaultVault;
     const spec = vaults.find(v => v.id === id);
-    if (!spec) throw Object.assign(new Error(ids.length ? "unknown vault id" : "no vaults registered"), { code: "V04" });
+    if (!spec) throw Object.assign(new Error(ids.length ? "unknown vault id; list registered vaults with vmem status" : "no vaults registered; register a vault with vmem vaults add, then reconnect the MCP session"), { code: "V04" });
     return spec;
   };
   const read = <T>(args: Record<string, unknown>, body: (index: VaultIndex) => T): T => {
@@ -192,14 +192,14 @@ export function createVaultMcp(home: string, env: NodeJS.ProcessEnv = runtimeEnv
   };
   const assertStartupBinding = (spec: VaultSpec): void => {
     const current = loadRegistry(home).vaults.find(v => v.id === spec.id);
-    if (!current || JSON.stringify(current) !== JSON.stringify(spec)) throw new Error("enrichment: vault binding changed since MCP startup; restart the MCP server");
+    if (!current || JSON.stringify(current) !== JSON.stringify(spec)) throw new Error("enrichment: vault binding changed since MCP startup; reconnect the MCP session (or restart vmem mcp)");
   };
   const enrichmentReadGuard = (spec: VaultSpec) => {
     const config = loadRegistry(home), current = config.vaults.find(v => v.id === spec.id);
-    if (!current || JSON.stringify(current) !== JSON.stringify(spec)) throw new Error("enrichment: vault binding changed since MCP startup; restart the MCP server");
+    if (!current || JSON.stringify(current) !== JSON.stringify(spec)) throw new Error("enrichment: vault binding changed since MCP startup; reconnect the MCP session (or restart vmem mcp)");
     let binding: ReturnType<typeof logBinding>;
     try { binding = logBinding(spec, config); } catch { throw new Error("enrichment: vault root is unavailable; restore the registered vault and retry"); }
-    return () => { if (!matchesBinding(loadRegistry(home), spec.id, binding)) throw new Error("enrichment: vault binding or policy changed during the read; restart the MCP server and retry"); };
+    return () => { if (!matchesBinding(loadRegistry(home), spec.id, binding)) throw new Error("enrichment: vault binding or policy changed during the read; reconnect the MCP session (or restart vmem mcp) and retry"); };
   };
   const write = (args: Record<string, unknown>, operation: WriteOp, extra: Partial<WriteRequest> = {}): WriteReceipt | ReturnType<typeof refusal> & Partial<WriteReceipt> => {
     const request: WriteRequest = { vault: pick(args).id, operation, channel: "mcp", ...extra, ...(args.log ? { log: args.log as LogEvent } : {}) };
