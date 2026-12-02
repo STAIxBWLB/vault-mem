@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "documents": {
     "README.md": {
-      "verifiedAgainst": "11eeee10f31830abeb7bdfbbe0431270faf48f48",
+      "verifiedAgainst": "ff8678f0049fb7c60c3c0e30679c1ff97a899968",
       "paths": [
         "src/",
         "bin/",
@@ -19,7 +19,7 @@
       ]
     },
     "docs/cutover-checklist.md": {
-      "verifiedAgainst": "11eeee10f31830abeb7bdfbbe0431270faf48f48",
+      "verifiedAgainst": "ff8678f0049fb7c60c3c0e30679c1ff97a899968",
       "paths": [
         "src/setup.ts",
         "src/registry.ts",
@@ -28,7 +28,7 @@
       ]
     },
     "docs/release-readiness.md": {
-      "verifiedAgainst": "11eeee10f31830abeb7bdfbbe0431270faf48f48",
+      "verifiedAgainst": "ff8678f0049fb7c60c3c0e30679c1ff97a899968",
       "paths": [
         "scripts/release-evidence.ts",
         "scripts/release-performance.ts",
@@ -40,7 +40,7 @@
       ]
     },
     "docs/release-workflow.md": {
-      "verifiedAgainst": "11eeee10f31830abeb7bdfbbe0431270faf48f48",
+      "verifiedAgainst": "ff8678f0049fb7c60c3c0e30679c1ff97a899968",
       "paths": [
         ".github/workflows/release.yml",
         "scripts/release-tag.ts",
@@ -49,7 +49,7 @@
       ]
     },
     "docs/reference/analysis.md": {
-      "verifiedAgainst": "11eeee10f31830abeb7bdfbbe0431270faf48f48",
+      "verifiedAgainst": "ff8678f0049fb7c60c3c0e30679c1ff97a899968",
       "paths": [
         "src/",
         "bin/",
@@ -66,7 +66,7 @@
       ]
     },
     "docs/reference/configuration.md": {
-      "verifiedAgainst": "11eeee10f31830abeb7bdfbbe0431270faf48f48",
+      "verifiedAgainst": "ff8678f0049fb7c60c3c0e30679c1ff97a899968",
       "paths": [
         "src/",
         "bin/",
@@ -83,7 +83,7 @@
       ]
     },
     "docs/reference/mcp-and-setup.md": {
-      "verifiedAgainst": "11eeee10f31830abeb7bdfbbe0431270faf48f48",
+      "verifiedAgainst": "ff8678f0049fb7c60c3c0e30679c1ff97a899968",
       "paths": [
         "src/",
         "bin/",
@@ -100,7 +100,7 @@
       ]
     },
     "docs/reference/promotion-and-sync.md": {
-      "verifiedAgainst": "11eeee10f31830abeb7bdfbbe0431270faf48f48",
+      "verifiedAgainst": "ff8678f0049fb7c60c3c0e30679c1ff97a899968",
       "paths": [
         "src/",
         "bin/",
@@ -117,7 +117,7 @@
       ]
     },
     "docs/reference/reads.md": {
-      "verifiedAgainst": "11eeee10f31830abeb7bdfbbe0431270faf48f48",
+      "verifiedAgainst": "ff8678f0049fb7c60c3c0e30679c1ff97a899968",
       "paths": [
         "src/",
         "bin/",
@@ -134,7 +134,7 @@
       ]
     },
     "docs/reference/specs.md": {
-      "verifiedAgainst": "11eeee10f31830abeb7bdfbbe0431270faf48f48",
+      "verifiedAgainst": "ff8678f0049fb7c60c3c0e30679c1ff97a899968",
       "paths": [
         "src/",
         "bin/",
@@ -151,7 +151,7 @@
       ]
     },
     "docs/reference/writes.md": {
-      "verifiedAgainst": "11eeee10f31830abeb7bdfbbe0431270faf48f48",
+      "verifiedAgainst": "ff8678f0049fb7c60c3c0e30679c1ff97a899968",
       "paths": [
         "src/",
         "bin/",
