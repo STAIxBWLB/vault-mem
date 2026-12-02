@@ -15,7 +15,7 @@
     "@staix/agent-hosts": "0.6.0",
     "@staix/agent-mem": ">=0.33.0 <1.0.0",
     "@staix/cli-output": "0.1.5",
-    "@staix/mcp-stdio": "0.5.0"
+    "@staix/mcp-stdio": "1.2.1"
   },
   "devDependencies": {
     "@staix/agent-console": "github:STAIxBWLB/agent-console#84bcac0b86227e83cbcd3e7608c6ae3a058ed4b7",
