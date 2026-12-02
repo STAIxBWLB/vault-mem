@@ -134,6 +134,7 @@ test("#114 AC1: stats prints field blocks, manifest marks read-only tools and se
   // The truncation line appears only when the index cut sourced notes, so the common output keeps its shape.
   expect(empty).not.toContain("Note size");
   const manifest = renderManifest({ name: "@staix/vault-mem", version: "9.9.9", configVersion: 2, mcp: { server: "vmem", tools: [{ name: "vmem_status", readOnly: true }, "vmem_create"] }, commands: ["status", "doctor"], instructionBlock: "vault-instructions.md" }, PLAIN);
+  expect(manifest).toMatch(/Instruction block:\s+vault-instructions\.md/);
   expect(manifest).toContain("read-only");
   expect(manifest).toContain("vmem_create");
   expect(manifest).toContain("-  status");

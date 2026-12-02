@@ -132,7 +132,7 @@ export function renderVaultPii(r: PiiResult, o: TextOptions, confirm?: string): 
 }
 
 export function renderManifest(m: Manifest, o: TextOptions): string {
-  const out = report("manifest", o).section("Package").kv([["Name", m.name], ["Version", m.version], ["Config format", m.configVersion]]);
+  const out = report("manifest", o).section("Package").kv([["Name", m.name], ["Version", m.version], ["Config format", m.configVersion], ["Instruction block", m.instructionBlock]]);
   out.section("MCP").kv([["Server", m.mcp.server]]).table(["Tool", "Access"], m.mcp.tools.map(t => typeof t === "string" ? [t, "may write"] : [t.name, "read-only"]));
   out.section("Commands"); for (const command of m.commands) out.bullet("absent", command);
   return render(out, o);

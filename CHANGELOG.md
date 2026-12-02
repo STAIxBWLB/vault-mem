@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Show the packaged Vault instruction block path in plain `vmem manifest` output (#364).
 - Publish the Vault instruction block and expose its package-relative path in `vmem manifest --json` for agent-suite consumers (#362).
 - Pin `@staix/cli-output` to 0.1.5 so terminal text strips astral characters after a stray escape without leaving a lone surrogate.
 - Give recovery guidance when MCP setup refuses an invalid receipt and when undo encounters an asuite-owned entry (#356).
