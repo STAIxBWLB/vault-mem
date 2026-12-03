@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.19.2] - 2026-12-03
+
 - Let a suite-installed vmem register a non-suite installation with `setup --root`; the versioned-suite refusal now checks the installation being registered, not the running one (#375).
 
 ## [0.19.1] - 2026-12-03
