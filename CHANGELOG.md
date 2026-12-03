@@ -3,7 +3,6 @@
 ## [Unreleased]
 
 - Keep unattended vault-sync from resubmitting a work revision or agent-mem entry that a reviewer rejected (#381).
-
 - Add `vault-sync --unattended` to queue screened proposals from workspace changes and agent-mem for review (#379).
 
 ## [0.19.2] - 2026-12-03
