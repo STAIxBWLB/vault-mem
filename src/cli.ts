@@ -1,3 +1,4 @@
+import { SKILL_NAMES } from "./skills-install.ts";
 import { MCP_ENV_KEYS, runtimeEnv } from "./runtime.ts";
 import { agentMemInfo } from "./platform.ts";
 import { runBriefCommand } from "./vault-brief.ts";
@@ -125,7 +126,7 @@ function runWith(args: string[], env: NodeJS.ProcessEnv, text: TextOptions = PLA
     // Read-only tools are published as { name, readOnly: true } so installers can approve them without a hard-coded list.
     const readOnly = new Set([...vaultTools([]), ...specTools()].filter(t => t.annotations.readOnlyHint).map(t => t.name));
     const tools = VMEM_TOOL_NAMES.map(name => readOnly.has(name) ? { name, readOnly: true } : name);
-    const manifest: Manifest = { name: "@staix/vault-mem", version, configVersion: CONFIG_VERSION, mcp: { server: "vmem", shared: true, env: [...MCP_ENV_KEYS], tools }, commands: COMMANDS.map(c => c.name), instructionBlock: "vault-instructions.md" };
+    const manifest: Manifest = { name: "@staix/vault-mem", version, configVersion: CONFIG_VERSION, mcp: { server: "vmem", shared: true, env: [...MCP_ENV_KEYS], tools }, commands: COMMANDS.map(c => c.name), skills: SKILL_NAMES.map(name => `skills/${name}`), instructionBlock: "vault-instructions.md" };
     return { text: flags["--json"] ? JSON.stringify(manifest) : renderManifest(manifest, text), code: 0 };
   }
   if (args[0] === "setup") {

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { releaseRpc } from "./release-rpc.ts";
 import { version } from "../package.json";
+import { SKILL_NAMES } from "../src/skills-install.ts";
 function requireOk(value:unknown,message:string):asserts value {if(!value)throw new Error("package smoke: "+message);}
 function command(argv:string[],cwd:string,env:NodeJS.ProcessEnv):string {
   const result=Bun.spawnSync(argv,{cwd,env,stdout:"pipe",stderr:"pipe",timeout:120000});
@@ -26,6 +27,9 @@ export async function runPackageSmoke(archive = process.env.VMEM_SMOKE_TARBALL):
     for(const name of entries){const relative=name.slice("package/".length);requireOk(readFileSync(join(installed,relative)).equals(readFileSync(join(repo,relative))),"installed content mismatch");}
     requireOk(command([bin,"--version"],consumer,env)===version,"version mismatch");
     const manifest=JSON.parse(command([bin,"manifest","--json"],consumer,env));
+    const skills = SKILL_NAMES.map(name => `skills/${name}`);
+    requireOk(JSON.stringify(manifest.skills) === JSON.stringify(skills), "manifest skill paths differ from SKILL_NAMES");
+    for (const path of skills) requireOk(entries.includes(`package/${path}/SKILL.md`), `manifest skill missing from package: ${path}`);
     const block=manifest.instructionBlock;
     requireOk(block==="vault-instructions.md" && entries.includes("package/"+block),"manifest instruction block missing from package");
     const blockBytes=readFileSync(join(installed,block));

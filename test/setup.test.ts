@@ -602,9 +602,14 @@ test("setup reports suite-managed and preserves the suite-owned entry", () => {
     expect(refused.report.actions[0]).toMatchObject({ change: "refused", code, file: f.files.jcode });
     const noReceiptHome = join(f.root, "no-receipt");
     const absent = undo({ ...vars, VMEM_HOME: noReceiptHome });
-    expect(absent.code).toBe(0);
-    expect(absent.report.actions[0]).toMatchObject({ change: "none", reason: "no setup receipt" });
-    expect(absent.report.actions[0]).not.toHaveProperty("code");
+    if (code === "suite-managed") {
+      expect(absent.code).toBe(1);
+      expect(absent.report.actions[0]).toMatchObject({ change: "refused", code });
+    } else {
+      expect(absent.code).toBe(0);
+      expect(absent.report.actions[0]).toMatchObject({ change: "none", reason: "no setup receipt" });
+      expect(absent.report.actions[0]).not.toHaveProperty("code");
+    }
     expect(existsSync(noReceiptHome)).toBe(false);
     expect(readFileSync(f.files.jcode!)).toEqual(before);
     expect(readFileSync(vmemReceipt)).toEqual(vmemBefore);
@@ -758,4 +763,68 @@ test.each(["apply", "undo"] as const)("a failed legacy receipt removal reports t
     expect(applied.applied).toBe(true);
     expect(existsSync(legacy)).toBe(true);
   } finally { rm.mockRestore(); }
+});
+
+test("suite skill handover preserves registrations and removes only unchanged vmem copies", () => {
+  const f = fixture();
+  const env = { ...f.env, AGENT_SUITE_HOME: join(f.root, "suite"), AGENTHUB_HOME: join(f.root, "family") };
+  const report = runSetup("claude", "apply", { home: f.state, env, entry });
+  expect(report.applied).toBe(true);
+  const skills = join(f.home, ".claude", "skills");
+  const modified = join(skills, "vault-enrich", "SKILL.md");
+  const foreign = join(skills, "vault-extract");
+  writeFileSync(modified, "local edit");
+  rmSync(foreign, { recursive: true });
+  const linked = join(f.root, "linked-skill");
+  mkdirSync(linked);
+  writeFileSync(join(linked, "SKILL.md"), "foreign skill");
+  symlinkSync(linked, foreign, "dir");
+
+  const paths = resolveHostPaths({ home: f.home, env, hosts: ["claude"] });
+  const plan = planEntry({ host: "claude", paths, name: "vmem", owner: "asuite", entry: { ...entry, args: ["suite"] } });
+  const { receipt } = applyEntry(plan, { receiptDir: paths.suiteReceipts!, env });
+  const localReceipts = join(f.state, "setup");
+  const localReceipt = join(localReceipts, readdirSync(localReceipts).find(name => name.endsWith(".json"))!);
+  const protectedFiles = [f.files.claude!, localReceipt, receipt, report.console!.file];
+  const before = protectedFiles.map(file => readFileSync(file));
+  const unchanged = join(skills, "vault-connect", "SKILL.md");
+  const unchangedBytes = readFileSync(unchanged);
+
+  const apply = run(["setup", "claude", "--apply", "--json"], env);
+  expect(apply.code).toBe(1);
+  expect(JSON.parse(apply.text)).toMatchObject({
+    applied: false,
+    actions: [{ code: "suite-managed" }],
+    skills: [{ target: "claude", reason: expect.stringContaining("vmem setup claude --undo, then run asuite sync --tools vmem --apply") }],
+  });
+  expect(readFileSync(unchanged)).toEqual(unchangedBytes);
+  expect(protectedFiles.map(file => readFileSync(file))).toEqual(before);
+  expect(run(["setup", "claude", "--apply"], env).text).toContain("skills are managed by asuite");
+
+  const all = runSetup("all", "apply", { home: f.state, env, entry });
+  expect(all.actions).toContainEqual(expect.objectContaining({ target: "codex", change: "add" }));
+  expect(all.console).toBeUndefined();
+  expect(protectedFiles.map(file => readFileSync(file))).toEqual(before);
+
+  const undo = run(["setup", "claude", "--undo", "--json"], env);
+  expect(undo.code).toBe(0);
+  const undone = JSON.parse(undo.text);
+  expect(undone).toMatchObject({
+    applied: true,
+    actions: [{ code: "suite-managed", reason: expect.stringContaining("asuite sync --tools vmem --apply") }],
+    skills: [{ target: "claude", report: { actions: expect.arrayContaining([
+      expect.objectContaining({ name: "vault-connect", change: "remove" }),
+      expect.objectContaining({ name: "vault-enrich", change: "modified", reason: expect.stringContaining("restore it and rerun vmem setup claude --undo") }),
+      expect.objectContaining({ name: "vault-extract", change: "foreign", reason: expect.stringContaining("Remove it by hand or keep it") }),
+    ]) } }],
+  });
+  expect(existsSync(unchanged)).toBe(false);
+  expect(readFileSync(modified, "utf8")).toBe("local edit");
+  expect(fs.readlinkSync(foreign)).toBe(linked);
+  expect(readFileSync(join(linked, "SKILL.md"), "utf8")).toBe("foreign skill");
+
+  // Suite ownership still protects the shared manifest without a local MCP receipt.
+  const absent = run(["setup", "claude", "--undo", "--json"], { ...env, VMEM_HOME: join(f.root, "unregistered-state") });
+  expect(JSON.parse(absent.text)).toMatchObject({ applied: false, actions: [{ code: "suite-managed" }] });
+  expect(protectedFiles.map(file => readFileSync(file))).toEqual(before);
 });

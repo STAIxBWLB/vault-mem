@@ -1,3 +1,4 @@
+import { SKILL_NAMES } from "../src/skills-install.ts";
 import { MCP_ENV_KEYS } from "../src/runtime.ts";
 import { afterEach, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
@@ -138,7 +139,7 @@ test("AC5: `vmem manifest --json` lists the version, the MCP tools and the CLI c
   const manifest = JSON.parse(result.stdout.toString());
   const names = manifest.mcp.tools.map((t: string | { name: string }) => typeof t === "string" ? t : t.name);
   expect({ ...manifest, mcp: { ...manifest.mcp, tools: names } }).toEqual({ name: "@staix/vault-mem", version: JSON.parse(readFileSync(join(REPO, "package.json"), "utf8")).version,
-    configVersion: CONFIG_VERSION, mcp: { server: "vmem", shared: true, env: [...MCP_ENV_KEYS], tools: [...VMEM_TOOL_NAMES] }, commands: COMMANDS.map(c => c.name), instructionBlock: "vault-instructions.md" });
+    configVersion: CONFIG_VERSION, mcp: { server: "vmem", shared: true, env: [...MCP_ENV_KEYS], tools: [...VMEM_TOOL_NAMES] }, commands: COMMANDS.map(c => c.name), skills: SKILL_NAMES.map(name => `skills/${name}`), instructionBlock: "vault-instructions.md" });
   expect(() => run(["manifest", "extra"])).toThrow("unexpected arguments");
 });
 
