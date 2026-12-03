@@ -1,14 +1,16 @@
 ---
 name: vault-sync
 trigger: /vault-sync
-description: Scan work/ for changes, or take an explicit list of work sources, and propose vault extractions with confirmation
+description: Scan work/ for changes, or take an explicit list of work sources, and propose vault extractions for interactive confirmation or unattended queue review
 ---
 
-# /vault-sync [scope] [path...]
+# /vault-sync [--unattended] [scope] [path...]
 
 > Before the first vmem call, read `references/vault-adapter.md` §Runtime Discovery and select and bind the vmem vault id; pass it as `vault` on every vmem tool call and as the `<vault>` argument of every `vmem` CLI command.
 
-Scan work/ for new or changed content and propose vault extractions. Nothing is created without explicit user confirmation. Without a workspace, use `targets` with explicit source paths; skip workspace scans, registry and entity-resolution steps, task-log promotion and timestamp updates, and report the skipped steps. If no targets were supplied, ask for them.
+With an explicit `--unattended` argument, read and follow `references/unattended.md` before runtime discovery. End with a failure summary if vault selection is ambiguous. It uses Steps 1 and 1.5 for work sources and replaces Steps 2 onward. With no such argument, follow the interactive flow below.
+
+Scan work/ for new or changed content and propose vault extractions. Nothing is created without explicit user confirmation. Without a workspace, use `targets` with explicit source paths; skip workspace scans, registry and entity-resolution steps, task-log promotion and timestamp updates, and report the skipped steps. In interactive mode, if no targets were supplied, ask for them.
 
 ## Input
 - scope (optional): "full" (all work/), "meetings" (meetings only), "projects" (projects only), "diff" (git diff only), "targets" (the work files or directories that follow, no scan)
