@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Let a suite-installed vmem register a non-suite installation with `setup --root`; the versioned-suite refusal now checks the installation being registered, not the running one (#375).
+
 ## [0.19.1] - 2026-12-03
 
 - Resolve Claude and Codex MCP setup in managed Orca profiles to the personal configuration file, so `vmem setup` refuses an asuite-owned entry with `suite-managed` there as it does outside Orca, and refuse to register a versioned agent-suite installation, including one selected with `--root` (#373).

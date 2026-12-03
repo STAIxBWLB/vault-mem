@@ -550,6 +550,27 @@ test("setup refuses to register a versioned suite install without a suite receip
   }
 });
 
+test("a suite-installed vmem refuses itself but registers a non-suite --root", () => {
+  const f = fixture(), repo = realpathSync(join(import.meta.dir, "..")), modules = join(f.root, "suite", "pkgs", "vmem", "0.19.1", "node_modules");
+  const suite = join(modules, "@staix", "vault-mem");
+  for (const part of ["src", "bin", "skills", "package.json"]) fs.cpSync(join(repo, part), join(suite, part), { recursive: true });
+  for (const dep of readdirSync(join(repo, "node_modules"))) {
+    if (dep !== "@staix") { symlinkSync(join(repo, "node_modules", dep), join(modules, dep)); continue; }
+    for (const pkg of readdirSync(join(repo, "node_modules", "@staix"))) symlinkSync(join(repo, "node_modules", "@staix", pkg), join(modules, "@staix", pkg));
+  }
+  const vmem = (...args: string[]) => {
+    const result = Bun.spawnSync([process.execPath, join(suite, "bin", "vmem.js"), "setup", "claude", ...args, "--json"], { env: { ...f.env, PATH: process.env.PATH ?? "" } });
+    return { code: result.exitCode, report: JSON.parse(result.stdout.toString()) };
+  };
+  const own = vmem();
+  expect(own.code).toBe(1);
+  expect(own.report.actions).toMatchObject([{ file: f.files.claude, change: "refused", code: "suite-managed" }]);
+  const other = vmem("--root", repo);
+  expect(other.code).toBe(0);
+  expect(other.report.actions).toMatchObject([{ file: f.files.claude, change: "add" }]);
+  expect(other.report.entry.args).toEqual(["--smol", join(repo, "bin", "vmem.js"), "mcp"]);
+});
+
 test("setup reports suite-managed and preserves the suite-owned entry", () => {
   const f = fixture(), env = { ...f.env, AGENT_SUITE_HOME: join(f.root, "suite") };
   expect(runSetup("jcode", "apply", { home: f.state, env, entry }).actions[0]?.change).toBe("add");
