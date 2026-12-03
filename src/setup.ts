@@ -124,6 +124,12 @@ export function runSetup(target: string, mode: SetupMode, options: { home: strin
       });
       action.file = paths.paths[name]?.[0] ?? "";
       const selection = { host: name, paths, name: SERVER_NAME };
+      const hostEntry = name === "opencode" ? { type: "local", command: [entry.command, ...entry.args], enabled: true } : { ...entry };
+      const plan = planEntry({ ...selection, entry: mode === "undo" ? null : hostEntry });
+      // undoEntry can return no-receipt before looking at suite ownership.
+      if (plan.change === "refused" && plan.code === "suite-managed") {
+        throw new EntryRefusal(plan.code, plan.reason, { file: plan.file });
+      }
       if (mode === "undo") {
         const undone = undoEntry({ ...selection, receiptDir });
         action.file = undone.file;
@@ -138,8 +144,6 @@ export function runSetup(target: string, mode: SetupMode, options: { home: strin
         if (undone.legacy) retireLegacyReceipt(action, undone.receipt);
         continue;
       }
-      const hostEntry = name === "opencode" ? { type: "local", command: [entry.command, ...entry.args], enabled: true } : { ...entry };
-      const plan = planEntry({ ...selection, entry: hostEntry });
       if (plan.change === "refused") throw new EntryRefusal(plan.code, plan.reason, { file: plan.file });
       action.file = plan.file;
       if (isSuiteInstall(root?.path ?? OWN_ROOT)) {
@@ -159,14 +163,17 @@ export function runSetup(target: string, mode: SetupMode, options: { home: strin
         action.file = error.file ?? action.file;
         if (mode === "undo" && error.code === "suite-managed") {
           const workspace = name === "agy" ? ` --workspace ${shellWord(resolve(options.cwd ?? runtimeCwd()))}` : "";
-          action.reason = `${action.file}: this entry is managed by asuite; to keep it, leave the entry and the vmem setup receipt in place; to remove it, run asuite sync --hosts ${name} --tools vmem --undo${workspace}, then rerun vmem setup ${name} --undo`;
+          action.reason = `${action.file}: asuite manages this entry and the shared console manifest; both and any setup receipt are kept. For skill handover, run asuite sync --tools vmem --apply after undo. To remove the entry, run asuite sync --hosts ${name} --tools vmem --undo${workspace}, then rerun vmem setup ${name} --undo`;
         }
       }
     }
   }
-  if (mode !== "undo" && report.actions.every(action => action.code === "suite-managed")) return report;
+  const suiteManaged = new Set(report.actions.filter(action => action.code === "suite-managed").map(action => action.target));
   for (const name of targets) {
-    if (mode !== "undo" && report.actions.some(action => action.target === name && action.code === "suite-managed")) continue;
+    if (mode !== "undo" && suiteManaged.has(name)) {
+      report.skills!.push({ target: name, reason: `skills are managed by asuite; if vmem marker copies remain, run vmem setup ${name} --undo, then run asuite sync --tools vmem --apply` });
+      continue;
+    }
     try {
       const resolved = resolveHostSkillRoot(name, env);
       if (!resolved) { report.skills!.push({ target: name, reason: "skills are not installed for this host; use vmem skills export <dir>" }); continue; }
@@ -176,8 +183,9 @@ export function runSetup(target: string, mode: SetupMode, options: { home: strin
       report.skills!.push({ target: name, report: skills });
     } catch (error) { report.skills!.push({ target: name, refused: true, reason: error instanceof Error ? error.message : "skill setup failed; inspect the host configuration" }); }
   }
-  report.console = consoleManifest(mode, env, root?.path);
-  report.applied = mode !== "dry-run" && ([...report.actions, report.console].some(a => !["none", "unchanged", "refused"].includes(a.change)) || report.skills!.some(s => s.report?.actions.some(a => ["install", "replace", "remove"].includes(a.change))));
+  if (suiteManaged.size === 0) report.console = consoleManifest(mode, env, root?.path);
+  else report.notes[1] = "Leaves the shared acon console manifest to asuite; run asuite sync --tools vmem --apply to refresh it.";
+  report.applied = mode !== "dry-run" && ([...report.actions, report.console].some(a => a && !["none", "unchanged", "refused"].includes(a.change)) || report.skills!.some(s => s.report?.actions.some(a => ["install", "replace", "remove"].includes(a.change))));
   return report;
 }
 
