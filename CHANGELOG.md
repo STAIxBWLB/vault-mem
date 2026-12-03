@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.19.1] - 2026-12-03
+
+- Resolve Claude and Codex MCP setup in managed Orca profiles to the personal configuration file, so `vmem setup` refuses an asuite-owned entry with `suite-managed` there as it does outside Orca, and refuse to register a versioned agent-suite installation, including one selected with `--root` (#373).
+
 ## [0.19.0] - 2026-12-03
 
 - N-1: 0.18.0 and 0.19.0 share the note and spec index files, the enrichment sidecar, the private `graph-layouts/` console cache and config format 6. MCP: tool names and receipt fields are unchanged. Every vault-writing tool accepts an optional `expectedRoot` argument, which a 0.18.0 server rejects as an unknown argument. Stateless discovery and unsupported-version replies advertise only `2026-07-28`; initialize-era negotiation is unchanged. Providers read only the environment keys listed in the manifest's `mcp.env`, on stdio as well as sockets. Registration-drift refusals now say to reconnect the MCP session (or restart `vmem mcp`), and unknown-vault refusals name `vmem status`; refusal codes are unchanged. CLI: commands are unchanged. Commands that write to a registered vault accept `--expected-root PATH`, and `vmem mcp` accepts `--listen PATH [--idle-exit-ms N]`. `vmem manifest --json` adds `mcp.shared` and `mcp.env`; a consumer that rejects unknown manifest keys must accept them. Each bundled skill now carries its own `references/vault-adapter.md`.
