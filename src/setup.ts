@@ -142,7 +142,7 @@ export function runSetup(target: string, mode: SetupMode, options: { home: strin
       const plan = planEntry({ ...selection, entry: hostEntry });
       if (plan.change === "refused") throw new EntryRefusal(plan.code, plan.reason, { file: plan.file });
       action.file = plan.file;
-      if (isSuiteInstall(OWN_ROOT) || (root && isSuiteInstall(root.path))) {
+      if (isSuiteInstall(root?.path ?? OWN_ROOT)) {
         throw new EntryRefusal("suite-managed", `${plan.file}: this vmem installation is managed by asuite; run asuite sync`, { file: plan.file });
       }
       action.change = plan.change;
