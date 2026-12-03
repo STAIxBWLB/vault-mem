@@ -2,8 +2,12 @@
 
 ## [Unreleased]
 
-- Serve isolated MCP sessions over a Unix socket with `vmem mcp --listen` and advertise support in the manifest. N-1: stdio framing and startup vault IDs stay the same. MCP providers use the manifest's environment allowlist, including on stdio. The manifest adds `mcp.shared` and `mcp.env`; strict consumers must accept these keys (#361).
-- Pin `@staix/mcp-stdio` to 1.2.1. N-1: stateless discovery and unsupported-version replies now advertise only `2026-07-28` as a supported stateless revision. Initialize-era negotiation is unchanged (#361).
+## [0.19.0] - 2026-12-03
+
+- N-1: 0.18.0 and 0.19.0 share the note and spec index files, the enrichment sidecar, the private `graph-layouts/` console cache and config format 6. MCP: tool names and receipt fields are unchanged. Every vault-writing tool accepts an optional `expectedRoot` argument, which a 0.18.0 server rejects as an unknown argument. Stateless discovery and unsupported-version replies advertise only `2026-07-28`; initialize-era negotiation is unchanged. Providers read only the environment keys listed in the manifest's `mcp.env`, on stdio as well as sockets. Registration-drift refusals now say to reconnect the MCP session (or restart `vmem mcp`), and unknown-vault refusals name `vmem status`; refusal codes are unchanged. CLI: commands are unchanged. Commands that write to a registered vault accept `--expected-root PATH`, and `vmem mcp` accepts `--listen PATH [--idle-exit-ms N]`. `vmem manifest --json` adds `mcp.shared` and `mcp.env`; a consumer that rejects unknown manifest keys must accept them. Each bundled skill now carries its own `references/vault-adapter.md`.
+
+- Serve isolated MCP sessions over a Unix socket with `vmem mcp --listen`, and declare `mcp.shared` and the forwarded `mcp.env` keys in the manifest (#361).
+- Pin `@staix/mcp-stdio` to 1.2.1; stateless discovery and unsupported-version replies advertise only `2026-07-28` (#361).
 - Add `--expected-root` and MCP `expectedRoot` to bind vault writes to the directory the caller previewed (#348).
 - Include the Vault adapter in each bundled skill so direct links to packaged skill directories can resolve it (#349).
 
