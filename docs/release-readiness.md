@@ -1,6 +1,6 @@
 # Release readiness evidence
 
-- Status: 0.19.1 is the latest published npm release. This prepares 0.19.2 from main `35ad56d` with fresh cgroup performance evidence; the 0.13.1 external parity record is reused because all eight recorded inputs are unchanged. Historical private-corpus and native fixture evidence below is not new 0.19.1 acceptance; live cutover remains a separate operation.
+- Status: 0.19.1 is the latest published npm release. This prepares 0.19.2 from main `35ad56d` with fresh cgroup performance evidence; the 0.13.1 external parity record is reused because all eight recorded inputs are unchanged. Historical private-corpus and native fixture evidence below is not new 0.19.2 acceptance; live cutover remains a separate operation.
 - Contract: [issue #11](https://github.com/STAIxBWLB/vault-mem/issues/11). This readiness work performed no host registration or live vault write. Publication does not authorize registration or cutover.
 - Runtime and method digests in the raw evidence bind measurements to source bytes. Evidence-only documentation changes do not alter measured runtime; a runtime/method change requires a new measurement.
 
