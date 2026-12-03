@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-04
+
+- N-1: 0.19.2 and 0.20.0 share the note and spec index files, the enrichment sidecar, the private `graph-layouts/` console cache and config format 6. MCP: tool names, arguments and receipt fields are unchanged. CLI: commands and options are unchanged. Only the bundled `vault-sync` skill changes, and its unattended mode uses only `proposal` and `promote-from-amem` commands that 0.19.x already provides.
+
 - Keep unattended vault-sync from resubmitting a work revision or agent-mem entry that a reviewer rejected (#381).
 - Add `vault-sync --unattended` to queue screened proposals from workspace changes and agent-mem for review (#379).
 
