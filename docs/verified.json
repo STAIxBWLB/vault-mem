@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "documents": {
     "README.md": {
-      "verifiedAgainst": "8a4f64ed02995b7afbe317202cbbe56a3112b99a",
+      "verifiedAgainst": "35ad56dd4edb98dfb1c62d8c159aa287958af323",
       "paths": [
         "src/",
         "bin/",
@@ -19,7 +19,7 @@
       ]
     },
     "docs/cutover-checklist.md": {
-      "verifiedAgainst": "8a4f64ed02995b7afbe317202cbbe56a3112b99a",
+      "verifiedAgainst": "35ad56dd4edb98dfb1c62d8c159aa287958af323",
       "paths": [
         "src/setup.ts",
         "src/registry.ts",
@@ -49,7 +49,7 @@
       ]
     },
     "docs/reference/analysis.md": {
-      "verifiedAgainst": "8a4f64ed02995b7afbe317202cbbe56a3112b99a",
+      "verifiedAgainst": "35ad56dd4edb98dfb1c62d8c159aa287958af323",
       "paths": [
         "src/",
         "bin/",
@@ -66,7 +66,7 @@
       ]
     },
     "docs/reference/configuration.md": {
-      "verifiedAgainst": "8a4f64ed02995b7afbe317202cbbe56a3112b99a",
+      "verifiedAgainst": "35ad56dd4edb98dfb1c62d8c159aa287958af323",
       "paths": [
         "src/",
         "bin/",
@@ -83,7 +83,7 @@
       ]
     },
     "docs/reference/mcp-and-setup.md": {
-      "verifiedAgainst": "8a4f64ed02995b7afbe317202cbbe56a3112b99a",
+      "verifiedAgainst": "35ad56dd4edb98dfb1c62d8c159aa287958af323",
       "paths": [
         "src/",
         "bin/",
@@ -100,7 +100,7 @@
       ]
     },
     "docs/reference/promotion-and-sync.md": {
-      "verifiedAgainst": "8a4f64ed02995b7afbe317202cbbe56a3112b99a",
+      "verifiedAgainst": "35ad56dd4edb98dfb1c62d8c159aa287958af323",
       "paths": [
         "src/",
         "bin/",
@@ -117,7 +117,7 @@
       ]
     },
     "docs/reference/reads.md": {
-      "verifiedAgainst": "8a4f64ed02995b7afbe317202cbbe56a3112b99a",
+      "verifiedAgainst": "35ad56dd4edb98dfb1c62d8c159aa287958af323",
       "paths": [
         "src/",
         "bin/",
@@ -134,7 +134,7 @@
       ]
     },
     "docs/reference/specs.md": {
-      "verifiedAgainst": "8a4f64ed02995b7afbe317202cbbe56a3112b99a",
+      "verifiedAgainst": "35ad56dd4edb98dfb1c62d8c159aa287958af323",
       "paths": [
         "src/",
         "bin/",
@@ -151,7 +151,7 @@
       ]
     },
     "docs/reference/writes.md": {
-      "verifiedAgainst": "8a4f64ed02995b7afbe317202cbbe56a3112b99a",
+      "verifiedAgainst": "35ad56dd4edb98dfb1c62d8c159aa287958af323",
       "paths": [
         "src/",
         "bin/",
