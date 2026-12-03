@@ -492,6 +492,64 @@ test.each(["empty", "unset", "absolute"])("Kimi setup installs skills in the %s 
   expect(result.actions[0]).toMatchObject({ change: "add", file: join(root, "..", "mcp.json") });
 });
 
+test.each([
+  ["claude", "CLAUDE_CONFIG_DIR", "claude-profiles", ".claude.json"],
+  ["codex", "CODEX_HOME", "codex-accounts", "config.toml"],
+] as const)("setup redirects managed Orca %s profiles to the personal MCP configuration", (host, variable, profiles, filename) => {
+  const f = fixture(), orca = join(f.root, "orca"), profile = join(orca, profiles, "test", "home");
+  const env = { ...f.env, ORCA_USER_DATA_PATH: orca, [variable]: profile, AGENT_SUITE_HOME: join(f.root, "suite") };
+  mkdirSync(profile, { recursive: true });
+  const file = f.files[host]!, profileFile = join(profile, filename);
+  writeFileSync(profileFile, seed[host]!);
+  const paths = resolveHostPaths({ home: f.home, env, hosts: [host] });
+  const plan = planEntry({ host, paths, name: "vmem", owner: "asuite", entry: { ...entry, args: ["mcp-shim", "vmem"] } });
+  const { receipt } = applyEntry(plan, { receiptDir: paths.suiteReceipts!, env });
+  const configBefore = readFileSync(file), receiptBefore = readFileSync(receipt);
+
+  for (const flags of [[], ["--apply"]]) {
+    const result = run(["setup", host, ...flags, "--json"], env);
+    expect(result.code).toBe(1);
+    expect(JSON.parse(result.text)).toMatchObject({
+      applied: false,
+      actions: [{ file, change: "refused", code: "suite-managed" }],
+    });
+    expect(readFileSync(file)).toEqual(configBefore);
+    expect(readFileSync(receipt)).toEqual(receiptBefore);
+    expect(readFileSync(profileFile, "utf8")).toBe(seed[host]!);
+    expect(existsSync(f.state)).toBe(false);
+    expect(existsSync(join(profile, "skills"))).toBe(false);
+    expect(existsSync(join(f.home, ".agenthub", "console"))).toBe(false);
+  }
+
+  rmSync(receipt);
+  const preview = JSON.parse(run(["setup", host, "--json"], env).text);
+  expect(preview.actions).toMatchObject([{ file, change: "replace" }]);
+  expect(readFileSync(file)).toEqual(configBefore);
+  const applied = run(["setup", host, "--apply", "--json"], env);
+  expect(applied.code).toBe(0);
+  expect(JSON.parse(applied.text).actions).toMatchObject([{ file, change: "replace" }]);
+  expect(servers(host, parse(host, readFileSync(file, "utf8"))).vmem.args.at(-1)).toBe("mcp");
+  expect(readFileSync(profileFile, "utf8")).toBe(seed[host]!);
+});
+
+test("setup refuses to register a versioned suite install without a suite receipt", () => {
+  const f = fixture();
+  const root = join(f.root, "suite", "pkgs", "vmem", "0.19.0", "node_modules", "@staix", "vault-mem");
+  mkdirSync(join(root, "bin"), { recursive: true });
+  writeFileSync(join(root, "package.json"), JSON.stringify({ name: "@staix/vault-mem", version: "0.19.0" }));
+  writeFileSync(join(root, "bin", "vmem.js"), "");
+  for (const flags of [[], ["--apply"]]) {
+    const result = run(["setup", "claude", "--root", root, ...flags, "--json"], f.env);
+    expect(result.code).toBe(1);
+    expect(JSON.parse(result.text)).toMatchObject({
+      applied: false,
+      actions: [{ file: f.files.claude, change: "refused", code: "suite-managed", reason: expect.stringContaining("asuite sync") }],
+    });
+    expect(readdirSync(f.home)).toEqual([]);
+    expect(existsSync(f.state)).toBe(false);
+  }
+});
+
 test("setup reports suite-managed and preserves the suite-owned entry", () => {
   const f = fixture(), env = { ...f.env, AGENT_SUITE_HOME: join(f.root, "suite") };
   expect(runSetup("jcode", "apply", { home: f.state, env, entry }).actions[0]?.change).toBe("add");

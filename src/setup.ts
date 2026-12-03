@@ -2,7 +2,7 @@ import { runtimeEnv, runtimeCwd } from "./runtime.ts";
 import { applyEntry, EntryRefusal, planEntry, resolveHostPaths, undoEntry } from "@staix/agent-hosts";
 import { chmodSync, closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { shellWord } from "./text-output.ts";
@@ -60,6 +60,12 @@ export function stableRuntime(execPath: string = process.execPath, onPath: strin
 }
 /** The root of the running install: the directory that holds `bin/`, `src/` and `package.json`. */
 const OWN_ROOT = fileURLToPath(new URL("..", import.meta.url));
+function isSuiteInstall(root: string): boolean {
+  const [packages, tool, version, modules, scope, name] = resolve(root).split(sep).slice(-6);
+  return packages === "pkgs" && tool === SERVER_NAME && /^\d+\.\d+\.\d+(?:[-+].+)?$/.test(version ?? "")
+    && modules === "node_modules" && scope === "@staix" && name === "vault-mem";
+}
+
 export function defaultEntry(root: string = OWN_ROOT): McpEntry {
   return { command: stableRuntime(), args: ["--smol", join(root, "bin", "vmem.js"), "mcp"] };
 }
@@ -113,7 +119,7 @@ export function runSetup(target: string, mode: SetupMode, options: { home: strin
     report.actions.push(action);
     try {
       const paths = resolveHostPaths({
-        home: env.HOME?.trim() || homedir(), env, hosts: [name], redirectManagedProfiles: false,
+        home: env.HOME?.trim() || homedir(), env, hosts: [name],
         ...(name === "agy" ? { scopes: ["project"], workspaceRoot: resolve(options.cwd ?? runtimeCwd()) } : {}),
       });
       action.file = paths.paths[name]?.[0] ?? "";
@@ -136,6 +142,9 @@ export function runSetup(target: string, mode: SetupMode, options: { home: strin
       const plan = planEntry({ ...selection, entry: hostEntry });
       if (plan.change === "refused") throw new EntryRefusal(plan.code, plan.reason, { file: plan.file });
       action.file = plan.file;
+      if (isSuiteInstall(OWN_ROOT) || (root && isSuiteInstall(root.path))) {
+        throw new EntryRefusal("suite-managed", `${plan.file}: this vmem installation is managed by asuite; run asuite sync`, { file: plan.file });
+      }
       action.change = plan.change;
       if (mode === "apply") {
         const applied = applyEntry(plan, { receiptDir, env });
@@ -155,7 +164,9 @@ export function runSetup(target: string, mode: SetupMode, options: { home: strin
       }
     }
   }
+  if (mode !== "undo" && report.actions.every(action => action.code === "suite-managed")) return report;
   for (const name of targets) {
+    if (mode !== "undo" && report.actions.some(action => action.target === name && action.code === "suite-managed")) continue;
     try {
       const resolved = resolveHostSkillRoot(name, env);
       if (!resolved) { report.skills!.push({ target: name, reason: "skills are not installed for this host; use vmem skills export <dir>" }); continue; }
