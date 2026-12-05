@@ -27,8 +27,9 @@ type Pending = { key: string; note: string; decision: string | null; caller: str
 type Outcome = "pending" | "sent" | "abstained" | "failed";
 
 function database(home: string, deny: string[], create: boolean): Database {
-  const dir = join(home, "note-type-shadow"), file = join(dir, "state.sqlite");
-  if (isDenied(file, deny) || realpathSync(home) !== home) throw new Error("shadow storage is denied or has unsafe ownership or permissions; inspect the private VMEM_HOME shadow store");
+  const dir = join(realpathSync(home), "note-type-shadow"), file = join(dir, "state.sqlite");
+  const requested = join(home, "note-type-shadow", "state.sqlite");
+  if (isDenied(requested, deny) || isDenied(file, deny)) throw new Error("shadow storage is denied or has unsafe ownership or permissions; inspect the private VMEM_HOME shadow store");
   if (create) {
     try { mkdirSync(dir, { mode: 0o700 }); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }

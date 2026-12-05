@@ -1,7 +1,7 @@
 import { serve } from "@staix/agent-decide";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -167,4 +167,17 @@ test("adec 0.2.0 abstains before contacting an off-prem provider for private sta
     expect(f.status()).toMatchObject({ sent: 1, failed: 0 });
     expect(calls).toBe(0);
   } finally { adec.stop(); }
+});
+
+test("a symlinked VMEM_HOME uses the canonical shadow store for creates and status", async () => {
+  const requests = fake(), f = fixture("personal", true);
+  const alias = join(f.home, "..", "linked-home");
+  symlinkSync(f.home, alias, "dir");
+  const saved = applyWrite(alias, { vault: "test", operation: create() });
+  expect(saved.ok && saved.applied && saved.logged).toBe(true);
+  await until(() => f.status().sent === 1);
+  expect(existsSync(join(f.home, "note-type-shadow", "state.sqlite"))).toBe(true);
+  expect(requests).toHaveLength(1);
+  const status = JSON.parse(run(["status", "--json"], { VMEM_HOME: alias }).text);
+  expect(status.noteTypeShadow).toEqual([{ vault: "test", enabled: true, sent: 1, abstained: 0, failed: 0 }]);
 });
