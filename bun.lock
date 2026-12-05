@@ -5,7 +5,7 @@
     "": {
       "name": "@staix/vault-mem",
       "dependencies": {
-        "@staix/agent-hosts": "0.6.0",
+        "@staix/agent-hosts": "0.7.0",
         "@staix/agent-mem": ">=0.33.0 <1.0.0",
         "@staix/cli-output": "0.1.6",
         "@staix/mcp-stdio": "1.2.1",
@@ -24,7 +24,7 @@
 
     "@staix/agent-decide": ["@staix/agent-decide@0.2.0", "", { "dependencies": { "@staix/agent-hosts": "0.6.0", "@staix/cli-output": "0.1.5", "@staix/mcp-stdio": "1.2.1" }, "bin": { "adec": "bin/adec.js" } }, "sha512-iFzCMlzCVsBtMlPAoA99bVEaFjlpwT+h+MJ4NQpTANQ41BjzHUN7WbGtcM2+nHsKcgE57UIz7gI8yDV+vhkaig=="],
 
-    "@staix/agent-hosts": ["@staix/agent-hosts@0.6.0", "", {}, "sha512-umaokwQ4dI/driQ1uLo04zhIuEsQDlKUY2Ax+5tV6cxBQCa4spDdwd//bCwEkgP1hH5CLnMIkPK2nMSNmrUOaw=="],
+    "@staix/agent-hosts": ["@staix/agent-hosts@0.7.0", "", {}, "sha512-cJjDGolr9oln9Ot52ljQlo7OM/1tmN+coFv67cih5yGLYvJcgkzVfUiXkcgffIswwxfLdvqOfkCVD4Zep8uLcg=="],
 
     "@staix/agent-mem": ["@staix/agent-mem@0.44.0", "", { "dependencies": { "@staix/cli-output": "0.1.4", "@staix/mcp-stdio": "0.5.0" }, "bin": { "amem": "bin/amem.js" } }, "sha512-uCyi2qHwDf19nHEBkEPg4xVV5Pzka+mceXNdp3/GYO+b323ySItvtfr1IWnIWrCkG7ihMGc1y/s74gWgzzgmEg=="],
 
@@ -45,6 +45,8 @@
     "undici-types": ["undici-types@8.12.3", "", {}, "sha512-EXE4ydL3S76dFb27UFjNVZHTyv/TLdATj/KUe29ptdcg6qXL48J2tZ3126E5kICj5jn781OR+XlVH1N6Mz8jbA=="],
 
     "@staix/agent-console/@staix/cli-output": ["@staix/cli-output@0.1.4", "", {}, "sha512-2Ko8ReyjGwYHJMwuBnql5Zbhn6pWQLdw01rJjCT/jn1N0OTU8dTTwhhhF+tHjeOWhm0aJhOXEL8Qm74E0LGR5g=="],
+
+    "@staix/agent-decide/@staix/agent-hosts": ["@staix/agent-hosts@0.6.0", "", {}, "sha512-umaokwQ4dI/driQ1uLo04zhIuEsQDlKUY2Ax+5tV6cxBQCa4spDdwd//bCwEkgP1hH5CLnMIkPK2nMSNmrUOaw=="],
 
     "@staix/agent-mem/@staix/cli-output": ["@staix/cli-output@0.1.4", "", {}, "sha512-2Ko8ReyjGwYHJMwuBnql5Zbhn6pWQLdw01rJjCT/jn1N0OTU8dTTwhhhF+tHjeOWhm0aJhOXEL8Qm74E0LGR5g=="],
 
