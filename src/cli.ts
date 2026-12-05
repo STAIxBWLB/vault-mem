@@ -194,7 +194,10 @@ function runWith(args: string[], env: NodeJS.ProcessEnv, text: TextOptions = PLA
             storageWarnings = diagnostics.warnings;
             for (const binding of diagnostics.unassigned) unassignedEnrichment.add(binding);
           }
-          catch { storageWarnings = [{ code: "STORAGE_UNVERIFIED", message: "proposal or enrichment storage could not be verified; inspect the private stores and configured deny paths", next: `vmem vaults rebind ${vault.id}` }]; }
+          catch (error) {
+            const detail = error instanceof Error ? error.message : "unknown storage failure";
+            storageWarnings = [{ code: "STORAGE_UNVERIFIED", message: detail, next: "Inspect the private proposal and enrichment stores and configured deny paths" }];
+          }
         }
         if (vault.remote) {
           try {
@@ -227,7 +230,7 @@ function runWith(args: string[], env: NodeJS.ProcessEnv, text: TextOptions = PLA
       const storageWarnings: RebindWarning[] = unassignedEnrichment.size ? [{
         code: "UNASSIGNED_ENRICHMENT",
         message: "legacy enrichment sidecars have no verified vault ownership; verify their origin in VMEM_HOME/enrichment before choosing a binding",
-        next: "vmem help vaults rebind",
+        next: "After verifying ownership, use vmem vaults rebind with --enrichment-from or move the sidecar aside under VMEM_HOME",
       }] : [];
       const status: StatusResult = { ...home, version, agentMem: agentMemInfo, healthy, vaults, ...(storageWarnings.length ? { storageWarnings } : {}), ...(shadow ? { noteTypeShadow: shadow } : {}), ...(config.specs !== undefined ? { specs: sources ?? config.specs } : {}) };
       result = status;

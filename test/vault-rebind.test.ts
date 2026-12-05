@@ -1,6 +1,7 @@
+import * as enrichmentStore from "../src/enrichment-store.ts";
 import * as atomicRename from "../src/atomic-rename.ts";
 import { expect, spyOn, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run } from "../src/cli.ts";
@@ -97,7 +98,7 @@ test("unowned legacy enrichment requires explicit selection", () => {
     }
     renameSync(missing, join(f.root, "offline-vault"));
     const doctor = f.cli("doctor");
-    expect(doctor.storageWarnings).toEqual([expect.objectContaining({ code: "UNASSIGNED_ENRICHMENT", next: "vmem help vaults rebind" })]);
+    expect(doctor.storageWarnings).toEqual([expect.objectContaining({ code: "UNASSIGNED_ENRICHMENT", next: expect.stringContaining("--enrichment-from") })]);
     expect(doctor.vaults.filter((vault: { healthy: boolean }) => vault.healthy).every((vault: { storageWarnings?: unknown[] }) => !vault.storageWarnings)).toBe(true);
     expect(f.cli("vaults", "rebind", "unrelated")).toMatchObject({ applied: false, proposals: 0, enrichmentRecords: 0 });
     expect(f.cli("vaults", "rebind", "test")).toMatchObject({ applied: false, proposals: 0, enrichmentRecords: 0 });
@@ -175,7 +176,7 @@ test("failure publishing the second store leaves the first recovered and the sec
       if (from.endsWith("/prepared-proposals")) throw new Error("fixture publication failure");
       rename(from, to, exchange, purpose);
     });
-    try { expect(() => f.confirm(preview.fingerprint)).toThrow("recovery may be incomplete"); }
+    try { expect(() => f.confirm(preview.fingerprint)).toThrow(/fixture publication failure; recovery may be incomplete/); }
     finally { spy.mockRestore(); }
     expect(readEnrichment(f.home, { vault: "test", path: f.record.path, kind: "embedding" })).toMatchObject({ status: "current", value: [1, 2] });
     expect(readStoredProposal(f.home, f.old, submitted.id).id).toBe(submitted.id);
@@ -206,3 +207,30 @@ for (const blocked of ["proposals", "enrichment"] as const) {
     } finally { rmSync(f.root, { recursive: true, force: true }); }
   });
 }
+
+test("a pre-move refusal reaches the CLI unchanged and removes the empty archive", () => {
+  const f = fixture();
+  try {
+    f.store();
+    f.recreate();
+    const preview = f.cli("vaults", "rebind", "test");
+    const reason = "rebind inputs changed during preparation; request a new preview";
+    const spy = spyOn(enrichmentStore, "stageEnrichmentRebind").mockImplementation(() => { throw new Error(reason); });
+    try { expect(() => f.confirm(preview.fingerprint)).toThrow(new Error(reason)); }
+    finally { spy.mockRestore(); }
+    expect(readdirSync(join(f.home, "rebind-backups"))).toEqual([]);
+    expect(f.cli("vaults", "rebind", "test")).toMatchObject({ fingerprint: preview.fingerprint, enrichmentRecords: 1 });
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("doctor reports the cause when private storage cannot be verified", () => {
+  const f = fixture();
+  try {
+    f.store();
+    chmodSync(join(f.home, "enrichment"), 0o755);
+    expect(f.cli("doctor").vaults[0].storageWarnings).toEqual([expect.objectContaining({
+      code: "STORAGE_UNVERIFIED", message: expect.stringContaining("sidecar directory is linked or not private"),
+      next: expect.stringContaining("configured deny paths"),
+    })]);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});

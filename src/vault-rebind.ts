@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, mkdtempSync, realpathSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmdirSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { renameAtomic } from "./atomic-rename.ts";
 import type { VaultSpec, VmemConfig } from "./config.ts";
@@ -134,9 +134,11 @@ export function rebindVault(home: string, id: string, options: { confirm?: boole
 
     const archive = privateArchive(home, current.deny);
     const proposalStage = join(archive, "prepared-proposals"), enrichmentStage = join(archive, "prepared-enrichment");
+    let renamedAny = false;
     const move = (from: string, to: string, renamed: () => void) => {
       if (isDenied(from, current.deny) || isDenied(to, current.deny)) fail("rebind path is denied; inspect configured deny paths");
       renameAtomic(from, to, false, "rebind");
+      renamedAny = true;
       renamed();
       syncDirectory(dirname(to));
       if (dirname(from) !== dirname(to)) syncDirectory(dirname(from));
@@ -183,7 +185,13 @@ export function rebindVault(home: string, id: string, options: { confirm?: boole
       }
       return { ...result, applied: true, backup: archive };
     } catch (cause) {
-      throw new Error(`vaults rebind: recovery may be incomplete; keep both stores and inspect ${archive} and vmem doctor before retrying`, { cause });
+      if (!renamedAny) {
+        try { rmdirSync(archive); syncDirectory(dirname(archive)); }
+        catch { /* Keep any staging files for inspection, and retain the original refusal. */ }
+        throw cause;
+      }
+      const detail = cause instanceof Error ? cause.message : "unknown filesystem failure";
+      throw new Error(`vaults rebind: ${detail}; recovery may be incomplete. Keep both stores and inspect ${archive} and vmem doctor before retrying`, { cause });
     }
   };
   if (!options.confirm || borrowExpectedRootLock(home) !== undefined) return run();
