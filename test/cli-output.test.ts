@@ -77,7 +77,8 @@ test("#114 AC3, #312 T2: the overview lists every command by section; per-comman
   const search = commandUsage("search")!;
   expect(search).toContain("▸ Examples\n  vmem search personal lanterns\n  vmem search personal lanterns --type insight --limit 20");
   expect(commandUsage("spec validate")).toContain("▸ Usage\n  vmem spec validate [--source ID] [--worktree PATH] [--require-fresh]\n      [--limit 1..500] [--json]\n  vmem spec validate --repo PATH [--require-fresh] [--limit 1..500] [--json]");
-  expect(commandUsage("vaults")!.split("\n").filter(line => /^  vaults /.test(line))).toHaveLength(4);
+  expect(commandUsage("vaults")!.split("\n").filter(line => /^  vaults /.test(line))).toHaveLength(5);
+  expect(commandUsage("vaults rebind")).toContain("--enrichment-from DIGEST");
   expect(commandUsage("nope")).toBeUndefined();
   const o = textOptions(undefined, {});
   expect(run(["help", "vaults", "pii"], {})).toEqual({ code: 0, text: commandUsage("vaults pii", o)! });

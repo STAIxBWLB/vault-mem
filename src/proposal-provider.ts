@@ -39,6 +39,10 @@ export function proposalReplyBytes(result: unknown): number {
   return Buffer.byteLength(JSON.stringify({ jsonrpc: "2.0", id: "x".repeat(REPLY_ID_BYTES), result: { ...STATELESS_RESULT, content: [{ type: "text", text }] } }), "utf8") + 1;
 }
 
+export function proposalBindingDigest(binding: LogBinding): string {
+  return createHash("sha256").update(JSON.stringify([binding.vault.id, binding.vault.path, binding.dev, binding.ino]), "utf8").digest("hex");
+}
+
 function currentBinding(home: string, id: string, options: ProposalContext) {
   const channel = options.channel;
   if (channel !== "cli" && channel !== "mcp") throw new Error("proposal: invalid write channel; use CLI or MCP");
@@ -55,7 +59,7 @@ function currentBinding(home: string, id: string, options: ProposalContext) {
   if (isDenied(homePath, config.denyPaths ?? []) || isDenied(join(homePath, "proposals"), config.denyPaths ?? [])) throw new Error("proposal: configured proposal storage is denied; inspect the configured deny paths");
   if (config.vaults.some(item => homePath === item.path || homePath.startsWith(`${item.path}/`))) throw new Error("proposal: configured home is inside a registered vault; move the home outside vaults");
   const binding = logBinding(vault, config);
-  const bindingDigest = createHash("sha256").update(JSON.stringify([vault.id, vault.path, binding.dev, binding.ino]), "utf8").digest("hex");
+  const bindingDigest = proposalBindingDigest(binding);
   return { home, config, vault, binding, bindingDigest };
 }
 function warningsOf(...groups: WriteIssue[][]): WriteIssue[] {

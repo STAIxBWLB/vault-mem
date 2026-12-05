@@ -133,6 +133,7 @@ const CASES: { name: string; args: string[]; kind: Kind }[] = [
   { name: "setup", args: ["setup", "claude", "--root", pkg], kind: "other" },
   { name: "manifest", args: ["manifest"], kind: "view" },
   { name: "vaults add", args: ["vaults", "add", "extra", extra, "--kind", "personal", "--write", "cli"], kind: "other" },
+  { name: "vaults rebind", args: ["vaults", "rebind", "team"], kind: "other" },
   { name: "vaults remove", args: ["vaults", "remove", "team"], kind: "other" },
   { name: "specs remove", args: ["specs", "remove", "app"], kind: "other" },
 ];

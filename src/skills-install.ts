@@ -4,7 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { dlopen, FFIType, ptr } from "bun:ffi";
+import { renameAtomic } from "./atomic-rename.ts";
 import { version } from "../package.json";
 import type { SetupMode, SetupTarget } from "./setup.ts";
 import { shellWord } from "./text-output.ts";
@@ -84,23 +84,6 @@ function marker(path: string): Marker | undefined {
     const m = data as Record<string, unknown>;
     return Object.keys(m).sort().join(",") === "sha256,tool,version" && m.tool === "vmem" && typeof m.version === "string" && m.version.length <= 128 && typeof m.sha256 === "string" && /^[a-f0-9]{64}$/.test(m.sha256) ? m as unknown as Marker : undefined;
   } catch { return undefined; }
-}
-/** Atomic no-replace and directory exchange. Unsupported kernels or filesystems are refused. */
-function renameAtomic(from: string, to: string, exchange: boolean): void {
-  if (process.platform !== "linux" && process.platform !== "darwin") throw new Error("atomic skill rename is unsupported on this platform; use vmem skills export on a supported host");
-  const fromBytes = Buffer.alloc(Buffer.byteLength(from) + 1), toBytes = Buffer.alloc(Buffer.byteLength(to) + 1);
-  fromBytes.write(from); toBytes.write(to);
-  let result: number;
-  try {
-  if (process.platform === "darwin") {
-    const lib = dlopen("/usr/lib/libSystem.B.dylib", { renamex_np: { args: [FFIType.ptr, FFIType.ptr, FFIType.u32], returns: FFIType.i32 } });
-    try { result = lib.symbols.renamex_np(ptr(fromBytes), ptr(toBytes), exchange ? 2 : 4); } finally { lib.close(); }
-  } else {
-    const lib = dlopen("libc.so.6", { renameat2: { args: [FFIType.i32, FFIType.ptr, FFIType.i32, FFIType.ptr, FFIType.u32], returns: FFIType.i32 } });
-    try { result = lib.symbols.renameat2(-100, ptr(fromBytes), -100, ptr(toBytes), exchange ? 2 : 1); } finally { lib.close(); }
-  }
-  } catch (error) { throw new Error("atomic skill rename is unavailable; inspect platform and filesystem support before retrying", { cause: error }); }
-  if (result !== 0) throw new Error("atomic skill rename failed or target changed; inspect the skill root and retry on a supported filesystem");
 }
 function identical(a: Stats, b: Stats): boolean { return a.dev === b.dev && a.ino === b.ino && a.isDirectory() && b.isDirectory() && !a.isSymbolicLink() && !b.isSymbolicLink(); }
 function stage(root: string, files: Files, digestValue: string, packageVersion: string): string {

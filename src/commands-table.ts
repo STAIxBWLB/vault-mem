@@ -62,6 +62,7 @@ const COMMAND_ENTRIES = [
   { name: "recover", usage: "recover [--confirm] [--json]", mutates: "confirm", section: "Registry", description: "preview, then remove with --confirm, a stale registry lock and leftover temporary files", summary: "preview, then remove, a stale lock and temporary files", examples: [] },
   { name: "vaults list", usage: "vaults list [--json]", mutates: false, section: "Registry", description: "list registered vaults with kind, write policy and effective PII policy", summary: "list registered vaults with their policies", examples: [] },
   { name: "vaults add", usage: "vaults add <id> <absolute-path> --kind personal|org --write mcp|cli|none [--pii allow|deny] [--remote URL] [--registry PATH] [--json]", mutates: true, section: "Registry", description: "register a vault directory that contains notes/", summary: "register a vault directory that contains notes/", examples: ["vmem vaults add personal /home/me/vault --kind personal --write mcp"] },
+  { name: "vaults rebind", usage: "vaults rebind <id> [--enrichment-from DIGEST] [--confirm --fingerprint SHA] [--json]", mutates: "confirm", section: "Registry", description: "preview or confirm recovery of orphaned proposal and enrichment stores", summary: "reattach saved stores after a vault root is restored", examples: ["vmem vaults rebind personal"] },
   { name: "vaults remove", usage: "vaults remove <id> [--confirm] [--json]", mutates: "confirm", section: "Registry", description: "preview, then unregister with --confirm, a vault; its files stay on disk", summary: "preview, then unregister, a vault and keep its files", examples: ["vmem vaults remove personal"] },
   { name: "vaults pii", usage: "vaults pii <id> [--set allow|deny|JSON] [--confirm] [--json]", mutates: "confirm", section: "Registry", description: "show a vault's PII policy, or preview a new one and apply it with --confirm", summary: "show or change a vault's PII policy", examples: ["vmem vaults pii personal", "vmem vaults pii personal --set deny"] },
   { name: "specs list", usage: "specs list [--json]", mutates: false, section: "Registry", description: "list registered spec sources", summary: "list registered spec sources", examples: [] },
@@ -142,7 +143,7 @@ export function completionScript(shell: string): string {
   cur="\${COMP_WORDS[COMP_CWORD]}"
   if [ "$COMP_CWORD" -eq 1 ]; then COMPREPLY=($(compgen -W ${quote(top.join(" "))} -- "$cur")); return; fi
   key="\${COMP_WORDS[1]}"
-  case "$key" in spec) if [ "$COMP_CWORD" -eq 2 ]; then COMPREPLY=($(compgen -W '${SPEC_COMMANDS.map(item => item.command).join(" ")}' -- "$cur")); return; fi; key="$key \${COMP_WORDS[2]}" ;; graph) if [ "$COMP_CWORD" -eq 2 ]; then COMPREPLY=($(compgen -W 'build neighbors path explain snapshot' -- "$cur")); return; fi; key="$key \${COMP_WORDS[2]}" ;; skills) if [ "$COMP_CWORD" -eq 2 ]; then COMPREPLY=($(compgen -W 'mine export' -- "$cur")); return; fi; key="$key \${COMP_WORDS[2]}" ;; specs) if [ "$COMP_CWORD" -eq 2 ]; then COMPREPLY=($(compgen -W 'list add remove' -- "$cur")); return; fi; key="$key \${COMP_WORDS[2]}" ;; vaults|log) if [ "$COMP_CWORD" -eq 2 ]; then COMPREPLY=($(compgen -W "$( [ "$key" = vaults ] && echo 'list add remove' || echo 'tail grep append')" -- "$cur")); return; fi; key="$key \${COMP_WORDS[2]}" ;; esac
+  case "$key" in spec) if [ "$COMP_CWORD" -eq 2 ]; then COMPREPLY=($(compgen -W '${SPEC_COMMANDS.map(item => item.command).join(" ")}' -- "$cur")); return; fi; key="$key \${COMP_WORDS[2]}" ;; graph) if [ "$COMP_CWORD" -eq 2 ]; then COMPREPLY=($(compgen -W 'build neighbors path explain snapshot' -- "$cur")); return; fi; key="$key \${COMP_WORDS[2]}" ;; skills) if [ "$COMP_CWORD" -eq 2 ]; then COMPREPLY=($(compgen -W 'mine export' -- "$cur")); return; fi; key="$key \${COMP_WORDS[2]}" ;; specs) if [ "$COMP_CWORD" -eq 2 ]; then COMPREPLY=($(compgen -W 'list add remove' -- "$cur")); return; fi; key="$key \${COMP_WORDS[2]}" ;; vaults|log) if [ "$COMP_CWORD" -eq 2 ]; then COMPREPLY=($(compgen -W "$( [ "$key" = vaults ] && echo 'list add remove rebind' || echo 'tail grep append')" -- "$cur")); return; fi; key="$key \${COMP_WORDS[2]}" ;; esac
   case "$key" in
 ${cases.join("\n")}
     *) words='' ;;
@@ -262,6 +263,7 @@ export const FLAG_DESCRIPTIONS: Record<string, string> = {
   "--section": "only this H2 section",
   "append --section": "the H2 section to append under",
   "--set": "JSON of keys to set",
+  "vaults rebind --enrichment-from": "select a verified legacy sidecar digest",
   "vaults pii --set": "allow, deny or a JSON policy",
   "--skills": "skill directory to compare with",
   "--source": "frontmatter source, text or JSON",

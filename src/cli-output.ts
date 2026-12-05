@@ -1,3 +1,4 @@
+import type { rebindVault, RebindWarning } from "./vault-rebind.ts";
 import { expectedRootFlags } from "./expected-root.ts";
 import { Report } from "@staix/cli-output";
 /**
@@ -16,9 +17,9 @@ import type { VaultStats } from "./vault-stats.ts";
 
 type Check = { ok: boolean; issue?: string };
 export type VaultRow = Omit<VaultSpec, "pii"> & { pii: string; healthy?: boolean; issue?: string; checks?: Record<string, Check>;
-  tidy?: { pending: Record<string, number>; notes: number; unparsable: string[]; hint: string } };
+  storageWarnings?: RebindWarning[]; tidy?: { pending: Record<string, number>; notes: number; unparsable: string[]; hint: string } };
 export type SpecRow = SpecSourceSpec & { healthy?: boolean; issue?: string };
-export interface StatusResult extends ResolvedHome { version: string; agentMem?: { version: string; hostApi: number; hostApiMin: number }; healthy: boolean; vaults: VaultRow[]; specs?: SpecRow[]; noteTypeShadow?: { vault: string; enabled: boolean; sent: number; abstained: number; failed: number }[] }
+export interface StatusResult extends ResolvedHome { version: string; agentMem?: { version: string; hostApi: number; hostApiMin: number }; healthy: boolean; vaults: VaultRow[]; specs?: SpecRow[]; storageWarnings?: RebindWarning[]; noteTypeShadow?: { vault: string; enabled: boolean; sent: number; abstained: number; failed: number }[] }
 export interface Manifest { name: string; version: string; configVersion: number; mcp: { server: string; shared?: boolean; env?: string[]; tools: (string | { name: string; readOnly: boolean })[] }; commands: string[]; skills: string[]; instructionBlock: string }
 
 const report = (name: string, o: TextOptions) => new Report(o.columns, o.ascii).header("vmem", name);
@@ -56,8 +57,10 @@ export function renderDoctor(r: StatusResult, o: TextOptions): string {
     findings.push({ marker: v.healthy ? "ok" : "fail", text: `${v.id} path: ${v.healthy ? v.path : `${v.path}: ${v.issue ?? "unavailable"}`}` });
     for (const [name, check] of Object.entries(v.checks ?? {})) findings.push({ marker: check.ok ? "ok" : "fail", text: `${v.id} ${name}: ${check.ok ? (name === "remote" ? v.remote : name === "registry" ? v.registry : "ok") : (name === "remote" ? (check.issue ?? "unavailable").replace("; nothing was fetched or pushed", "") : check.issue ?? "unavailable")}`,
       ...(!check.ok && name === "remote" ? { next: `git -C ${shellWord(v.path)} remote -v` } : {}) });
+    for (const warning of v.storageWarnings ?? []) findings.push({ marker: "warn", text: `${v.id} ${warning.message}`, next: warning.next });
     if (v.tidy) findings.push({ marker: "warn", text: `${v.id} tidy: ${tidyFinding(v.tidy)}`, next: `vmem tidy ${shellWord(v.id)} --all` });
   }
+  for (const warning of r.storageWarnings ?? []) findings.push({ marker: "warn", text: warning.message, next: warning.next });
   for (const s of r.specs ?? []) findings.push({ marker: s.healthy === false ? "fail" : "ok", text: `${s.id} root: ${s.healthy === false ? s.issue : s.path}` });
   out.section("Findings");
   if (!findings.length) out.note(NO_VAULTS);
@@ -127,6 +130,18 @@ export function renderRemove(group: "vaults" | "specs", r: { applied: boolean; v
 }
 
 export interface PiiResult { vault: string; pii: string; piiPolicy: PiiMatrix; applied?: boolean; changed?: boolean; loosened?: string[]; preview?: true }
+export function renderVaultRebind(r: ReturnType<typeof rebindVault>, o: TextOptions, flags: readonly string[]): string {
+  const out = report("vaults rebind", o).section("Result").kv([
+    ["Vault", r.vault], ["State", r.applied ? "rebound" : r.proposalBinding || r.enrichmentBinding ? "preview" : "no orphaned stores"],
+    ["Proposals", String(r.proposals)], ["Enrichment", String(r.enrichmentRecords)], ["Backup", r.backup],
+  ]);
+  if (r.blocked?.length) out.bullet("warn", `Current destination occupied: ${r.blocked.join(", ")}. Back up and inspect those stores.`);
+  if (!r.applied && (r.proposalBinding || r.enrichmentBinding)) {
+    out.next(["vmem", "vaults", "rebind", r.vault, "--confirm", "--fingerprint", r.fingerprint, ...flags].map(shellWord).join(" "));
+  }
+  return render(out, o);
+}
+
 export function renderVaultPii(r: PiiResult, o: TextOptions, confirm?: string): string {
   const out = report("vaults pii", o).section("Policy");
   for (const cell of r.loosened ?? []) out.bullet("warn", `loosens ${cell}`);

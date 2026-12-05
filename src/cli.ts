@@ -1,3 +1,4 @@
+import { rebindDiagnostics, rebindVault, type RebindWarning } from "./vault-rebind.ts";
 import { noteTypeStatus } from "./note-type-shadow.ts";
 import { SKILL_NAMES } from "./skills-install.ts";
 import { MCP_ENV_KEYS, runtimeEnv } from "./runtime.ts";
@@ -28,7 +29,7 @@ import { errorLine, paint, EXIT, terminalText } from "@staix/cli-output";
 import { absoluteExpectedRoot, ExpectedRootError, expectedRootFlags, withExpectedRoot } from "./expected-root.ts";
 import { renderWriteReceipt } from "./write-output.ts";
 import { PLAIN, UsageError, shellWord, takeColorFlag, textOptions, type TextOptions } from "./text-output.ts";
-import { renderDoctor, renderManifest, renderRecover, renderSettings, renderSkillsExport, renderRemove, renderSetup, renderSpecAdd, renderSpecsList, renderStats, renderStatus, renderVaultAdd, renderVaultPii, renderVaultsList, type Manifest, type StatusResult } from "./cli-output.ts";
+import { renderDoctor, renderManifest, renderRecover, renderSettings, renderSkillsExport, renderRemove, renderSetup, renderSpecAdd, renderSpecsList, renderStats, renderStatus, renderVaultAdd, renderVaultRebind, renderVaultPii, renderVaultsList, type Manifest, type StatusResult } from "./cli-output.ts";
 function parse(args: string[], allowed: string[], values: string[]) {
   const flags: Record<string, string | boolean> = {}, positional: string[] = [];
   for (let i = 0; i < args.length; i++) {
@@ -173,17 +174,31 @@ function runWith(args: string[], env: NodeJS.ProcessEnv, text: TextOptions = PLA
   const group = args[0] === "vaults" || args[0] === "specs";
   const command = group ? `${args[0]} ${args[1] ?? ""}` : args[0];
   const tail = args.slice(group ? 2 : 1);
-  const options = command === "vaults add" ? ["--kind", "--write", "--pii", "--remote", "--registry"] : command === "vaults pii" ? ["--set"] : command === "specs add" ? ["--write", "--pii"] : command === "stats" ? ["--days"] : [];
-  const { flags, positional } = parse(tail, ["--json", ...options, ...(command === "vaults remove" || command === "specs remove" || command === "vaults pii" || command === "recover" ? ["--confirm"] : [])], options);
+  const options = command === "vaults add" ? ["--kind", "--write", "--pii", "--remote", "--registry"] : command === "vaults rebind" ? ["--fingerprint", "--enrichment-from"] : command === "vaults pii" ? ["--set"] : command === "specs add" ? ["--write", "--pii"] : command === "stats" ? ["--days"] : [];
+  const { flags, positional } = parse(tail, ["--json", ...options, ...(command === "vaults rebind" || command === "vaults remove" || command === "specs remove" || command === "vaults pii" || command === "recover" ? ["--confirm"] : [])], options);
   const home = homeSelection();
   let result: unknown, code = 0, render: () => string;
   switch (command) {
     case "status": case "doctor": {
       if (positional.length) throw new UsageError(`${command}: unexpected arguments`);
       const config = loadRegistry(home.home);
+      const unassignedEnrichment = new Set<string>();
       const vaults = registryStatus(home.home).map(vault => {
         if (command !== "doctor" || !vault.healthy) return { ...vault, checks: undefined };
         const checks: Record<string, { ok: boolean; issue?: string }> = {};
+        let storageWarnings: RebindWarning[] = [];
+        const spec = config.vaults.find(item => item.id === vault.id);
+        if (spec) {
+          try {
+            const diagnostics = rebindDiagnostics(home.home, spec, config);
+            storageWarnings = diagnostics.warnings;
+            for (const binding of diagnostics.unassigned) unassignedEnrichment.add(binding);
+          }
+          catch (error) {
+            const detail = error instanceof Error ? error.message : "unknown storage failure";
+            storageWarnings = [{ code: "STORAGE_UNVERIFIED", message: detail, next: "Inspect the private proposal and enrichment stores and configured deny paths" }];
+          }
+        }
         if (vault.remote) {
           try {
             const checked = originCheck(vault.path, vault.remote, env, "doctor");
@@ -206,13 +221,18 @@ function runWith(args: string[], env: NodeJS.ProcessEnv, text: TextOptions = PLA
         const tidy = preview?.ok && (preview.notes.length || unparsable.length || Object.values(preview.counts).some(count => count > 0))
           ? { pending: preview.counts, notes: preview.notes.length, unparsable, hint: `Run vmem tidy ${vault.id} --all, then confirm its preview fingerprint to apply the migration.` }
           : undefined;
-        return { ...vault, checks: Object.keys(checks).length ? checks : undefined, ...(tidy ? { tidy } : {}) };
+        return { ...vault, checks: Object.keys(checks).length ? checks : undefined, ...(storageWarnings.length ? { storageWarnings } : {}), ...(tidy ? { tidy } : {}) };
       });
       const sources = command === "doctor" && config.specs !== undefined ? specStatus(home.home, env) : undefined;
       const healthy = vaults.every(v => v.healthy && (!v.checks || Object.values(v.checks).every(check => check.ok))) && (!sources || sources.every(source => source.healthy));
       const shadow = command === "status" && config.vaults.some(vault => vault.decide?.noteType === "shadow")
         ? config.vaults.map(vault => ({ vault: vault.id, ...noteTypeStatus(home.home, vault, config) })) : undefined;
-      const status: StatusResult = { ...home, version, agentMem: agentMemInfo, healthy, vaults, ...(shadow ? { noteTypeShadow: shadow } : {}), ...(config.specs !== undefined ? { specs: sources ?? config.specs } : {}) };
+      const storageWarnings: RebindWarning[] = unassignedEnrichment.size ? [{
+        code: "UNASSIGNED_ENRICHMENT",
+        message: "legacy enrichment sidecars have no verified vault ownership; verify their origin in VMEM_HOME/enrichment before choosing a binding",
+        next: "After verifying ownership, use vmem vaults rebind with --enrichment-from or move the sidecar aside under VMEM_HOME",
+      }] : [];
+      const status: StatusResult = { ...home, version, agentMem: agentMemInfo, healthy, vaults, ...(storageWarnings.length ? { storageWarnings } : {}), ...(shadow ? { noteTypeShadow: shadow } : {}), ...(config.specs !== undefined ? { specs: sources ?? config.specs } : {}) };
       result = status;
       render = () => command === "doctor" ? renderDoctor(status, text) : renderStatus(status, text);
       if (command === "doctor" && !healthy) code = 1;
@@ -277,6 +297,18 @@ function runWith(args: string[], env: NodeJS.ProcessEnv, text: TextOptions = PLA
       const pii = setVaultPii(home.home, positional[0]!, value, flags["--confirm"] === true);
       const confirm = typeof raw === "string" ? ["vmem", "vaults", "pii", positional[0]!, "--set", raw, "--confirm", ...expectedRootFlags()].map(shellWord).join(" ") : undefined;
       result = pii; render = () => renderVaultPii(pii, text, confirm);
+      break;
+    }
+    case "vaults rebind": {
+      if (positional.length !== 1) throw new UsageError("vaults rebind: choose one registered vault id; see vmem vaults list");
+      const enrichmentFrom = typeof flags["--enrichment-from"] === "string" ? flags["--enrichment-from"] : undefined;
+      const rebound = rebindVault(home.home, positional[0]!, {
+        confirm: flags["--confirm"] === true,
+        fingerprint: typeof flags["--fingerprint"] === "string" ? flags["--fingerprint"] : undefined,
+        enrichmentFrom,
+      });
+      result = rebound;
+      render = () => renderVaultRebind(rebound, text, [...(enrichmentFrom ? ["--enrichment-from", enrichmentFrom] : []), ...expectedRootFlags()]);
       break;
     }
     case "vaults remove": {
