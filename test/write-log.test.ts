@@ -126,5 +126,6 @@ test("log preflight screens the same injected clock the append formats", () => {
   expect(receipt).toMatchObject({ ok: false, applied: false, issues: [{ code: "V07" }] });
   expect(existsSync(join(f.vault, "notes", "clocked.md"))).toBe(false);
   // The same write passes once the injected minute no longer matches.
-  expect(applyWrite(f.home, { vault: "test", operation: create, log: given }, { env: f.env, now: new Date(2031, 0, 2, 3, 5) }).ok).toBe(true);
+  expect(applyWrite(f.home, { vault: "test", operation: create, log: given }, { env: f.env, now: new Date(2031, 0, 2, 3, 5) })).toMatchObject({ ok: true, applied: true, logged: true });
+  expect(readFileSync(f.log, "utf8").trimEnd().split("\n").at(-1)).toStartWith("2031-01-02 03:05  ");
 });
