@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "documents": {
     "README.md": {
-      "verifiedAgainst": "f7538a7b82efa6f7400b52af4fc4db4ee71c44c8",
+      "verifiedAgainst": "f83b8328d11e225813226aa530c8377401033f36",
       "paths": [
         "src/",
         "bin/",
@@ -51,7 +51,7 @@
       ]
     },
     "docs/reference/analysis.md": {
-      "verifiedAgainst": "f7538a7b82efa6f7400b52af4fc4db4ee71c44c8",
+      "verifiedAgainst": "f83b8328d11e225813226aa530c8377401033f36",
       "paths": [
         "src/",
         "bin/",
@@ -68,7 +68,7 @@
       ]
     },
     "docs/reference/configuration.md": {
-      "verifiedAgainst": "f7538a7b82efa6f7400b52af4fc4db4ee71c44c8",
+      "verifiedAgainst": "f83b8328d11e225813226aa530c8377401033f36",
       "paths": [
         "src/",
         "bin/",
@@ -85,7 +85,7 @@
       ]
     },
     "docs/reference/mcp-and-setup.md": {
-      "verifiedAgainst": "f7538a7b82efa6f7400b52af4fc4db4ee71c44c8",
+      "verifiedAgainst": "f83b8328d11e225813226aa530c8377401033f36",
       "paths": [
         "src/",
         "bin/",
@@ -102,7 +102,7 @@
       ]
     },
     "docs/reference/promotion-and-sync.md": {
-      "verifiedAgainst": "f7538a7b82efa6f7400b52af4fc4db4ee71c44c8",
+      "verifiedAgainst": "f83b8328d11e225813226aa530c8377401033f36",
       "paths": [
         "src/",
         "bin/",
@@ -119,7 +119,7 @@
       ]
     },
     "docs/reference/reads.md": {
-      "verifiedAgainst": "f7538a7b82efa6f7400b52af4fc4db4ee71c44c8",
+      "verifiedAgainst": "f83b8328d11e225813226aa530c8377401033f36",
       "paths": [
         "src/",
         "bin/",
@@ -136,7 +136,7 @@
       ]
     },
     "docs/reference/specs.md": {
-      "verifiedAgainst": "f7538a7b82efa6f7400b52af4fc4db4ee71c44c8",
+      "verifiedAgainst": "f83b8328d11e225813226aa530c8377401033f36",
       "paths": [
         "src/",
         "bin/",
@@ -153,7 +153,7 @@
       ]
     },
     "docs/reference/writes.md": {
-      "verifiedAgainst": "f7538a7b82efa6f7400b52af4fc4db4ee71c44c8",
+      "verifiedAgainst": "f83b8328d11e225813226aa530c8377401033f36",
       "paths": [
         "src/",
         "bin/",
