@@ -3,7 +3,7 @@ import { lstatSync, mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { renameAtomic } from "./atomic-rename.ts";
 import type { VaultSpec, VmemConfig } from "./config.ts";
-import { enrichmentBindings, publishEnrichmentRebind, readEnrichmentStore, recordEnrichmentRebindOwner, snapshotEnrichmentRebind } from "./enrichment-store.ts";
+import { enrichmentBindings, stageEnrichmentRebind, readEnrichmentRebindTarget, recordEnrichmentRebindOwner, snapshotEnrichmentRebind } from "./enrichment-store.ts";
 import { borrowExpectedRootLock, withExpectedRoot } from "./expected-root.ts";
 import { isDenied } from "./platform.ts";
 import { proposalBindingDigest } from "./proposal-provider.ts";
@@ -39,16 +39,11 @@ function inventory(home: string, vault: VaultSpec, config: VmemConfig) {
 
 export interface RebindWarning { code: string; message: string; next: string }
 
-export function rebindDiagnostics(home: string, vault: VaultSpec, config: VmemConfig): RebindWarning[] {
+export function rebindDiagnostics(home: string, vault: VaultSpec, config: VmemConfig) {
   const next = `vmem vaults rebind ${vault.id}`, warnings: RebindWarning[] = [];
   const storage = inventory(home, vault, config);
   if (storage.orphans.length || storage.sidecars.some(item => item.owner === vault.id)) warnings.push({
     code: "ORPHANED_BINDING", message: "proposal or enrichment data is bound to a previous vault root", next,
-  });
-  const legacy = storage.sidecars.filter(item => !item.owner);
-  if (legacy.length) warnings.push({
-    code: "UNASSIGNED_ENRICHMENT", message: "legacy enrichment data has no vault ownership metadata; verify its origin before selecting it",
-    next: `${next} --enrichment-from ${legacy[0]!.binding}`,
   });
   if (storage.issues.some(issue => issue.code === "PROPOSAL_BINDING_UNREADABLE")) warnings.push({
     code: "PROPOSAL_BINDING_UNREADABLE", message: "proposal binding metadata could not be verified; inspect VMEM_HOME/proposals",
@@ -62,11 +57,11 @@ export function rebindDiagnostics(home: string, vault: VaultSpec, config: VmemCo
       break;
     }
   }
-  const store = readEnrichmentStore(home, vault, config.vaults, storage.deny);
+  const store = readEnrichmentRebindTarget(storage.target);
   if (store.records.some(record => (record.kind === "fact" || record.kind === "inferred-link") && (record.value as { state?: unknown } | null)?.state === "pending")) {
-    warnings.push({ code: "ENRICHMENT_NEEDS_RECONCILIATION", message: "an enrichment intake needs reconciliation; inspect the work list and journal or proposal, then call vmem_enrichment_reconcile", next: "vmem mcp" });
+    warnings.push({ code: "ENRICHMENT_NEEDS_RECONCILIATION", message: "an enrichment intake needs reconciliation; inspect the work list and the journal or proposal first", next: `Call vmem_enrichment_reconcile with vault ${vault.id}` });
   }
-  return warnings;
+  return { warnings, unassigned: storage.sidecars.filter(item => !item.owner).map(item => item.binding) };
 }
 
 function plan(home: string, id: string, enrichmentFrom?: string) {
@@ -83,15 +78,20 @@ function plan(home: string, id: string, enrichmentFrom?: string) {
   if (enrichmentFrom && (!selected || (selected.owner && selected.owner !== id) || (ownedSidecars[0] && ownedSidecars[0].binding !== enrichmentFrom)))
     fail("selected sidecar is unavailable or belongs to another binding; inspect vmem doctor before retrying");
   const proposalTarget = proposalRebindTarget(home, storage.current, storage.deny);
-  if ((proposalSource || selected) && (exists(proposalTarget) || [storage.target.base, storage.target.delta, storage.target.legacy].some(exists)))
-    fail("the current binding already holds data; back up and inspect both stores before retrying");
-  const proposal = proposalSource ? snapshotProposalRebind(home, id, proposalSource, storage.current, storage.deny) : undefined;
-  const enrichment = selected ? snapshotEnrichmentRebind(storage.target, selected.binding, storage.deny) : undefined;
-  if (!proposal && !enrichment && storage.sidecars.some(item => !item.owner))
-    fail("legacy sidecar ownership cannot be established; use vmem doctor and supply --enrichment-from only after verifying its origin");
+  const proposalOccupied = !!proposalSource && exists(proposalTarget);
+  const enrichmentOccupied = !!selected && [storage.target.base, storage.target.delta, storage.target.legacy].some(exists);
+  const proposal = proposalSource && !proposalOccupied ? snapshotProposalRebind(home, id, proposalSource, storage.current, storage.deny) : undefined;
+  const enrichment = selected && !enrichmentOccupied ? snapshotEnrichmentRebind(storage.target, selected.binding, storage.deny) : undefined;
+  if (!proposal && !enrichment) {
+    if (proposalOccupied) fail("the current binding already holds proposal data; back up and inspect both proposal stores before retrying");
+    if (enrichmentOccupied) fail("the current binding already holds enrichment data; back up and inspect both sidecars before retrying");
+  }
+  const blocked: ("proposals" | "enrichment")[] = [];
+  if (proposalOccupied) blocked.push("proposals");
+  if (enrichmentOccupied) blocked.push("enrichment");
   if (!matchesBinding(loadRegistry(home), id, storage.binding)) fail("vault identity or policy changed; inspect the registration and preview again");
-  const fingerprint = createHash("sha256").update(JSON.stringify([storage.binding, proposalSource, proposal?.fingerprint, selected?.binding, enrichment?.fingerprint])).digest("hex");
-  return { ...storage, vault, proposalSource, proposalTarget, proposal, enrichmentSource: selected?.binding, enrichment, fingerprint };
+  const fingerprint = createHash("sha256").update(JSON.stringify([storage.binding, proposalSource, proposal?.fingerprint, selected?.binding, enrichment?.fingerprint, blocked])).digest("hex");
+  return { ...storage, proposalSource: proposal ? proposalSource : undefined, proposalTarget, proposal, enrichmentSource: enrichment ? selected?.binding : undefined, enrichment, fingerprint, blocked };
 }
 
 function privateArchive(home: string, deny: string[]): string {
@@ -117,6 +117,7 @@ export interface VaultRebindResult {
   enrichmentBinding: string | null;
   targetBinding: string;
   backup?: string;
+  blocked?: ("proposals" | "enrichment")[];
 }
 
 export function rebindVault(home: string, id: string, options: { confirm?: boolean; fingerprint?: string; enrichmentFrom?: string } = {}): VaultRebindResult {
@@ -126,38 +127,60 @@ export function rebindVault(home: string, id: string, options: { confirm?: boole
   const run = (): VaultRebindResult => {
     const current = plan(home, id, options.enrichmentFrom);
     const result = { vault: id, applied: false, fingerprint: current.fingerprint, proposals: current.proposal?.count ?? 0, enrichmentRecords: current.enrichment?.count ?? 0,
-      proposalBinding: current.proposalSource ?? null, enrichmentBinding: current.enrichmentSource ?? null, targetBinding: current.current };
+      proposalBinding: current.proposalSource ?? null, enrichmentBinding: current.enrichmentSource ?? null, targetBinding: current.current, ...(current.blocked.length ? { blocked: current.blocked } : {}) };
     if (!options.confirm) return result;
     if (options.fingerprint !== result.fingerprint) fail("preview fingerprint changed; request a new rebind preview");
     if (!current.proposal && !current.enrichment) return result;
 
-    const archive = privateArchive(home, current.deny), stage = join(archive, "prepared-proposals");
-    const move = (from: string, to: string) => {
+    const archive = privateArchive(home, current.deny);
+    const proposalStage = join(archive, "prepared-proposals"), enrichmentStage = join(archive, "prepared-enrichment");
+    const move = (from: string, to: string, renamed: () => void) => {
       if (isDenied(from, current.deny) || isDenied(to, current.deny)) fail("rebind path is denied; inspect configured deny paths");
       renameAtomic(from, to, false, "rebind");
+      renamed();
       syncDirectory(dirname(to));
       if (dirname(from) !== dirname(to)) syncDirectory(dirname(from));
     };
+    // Each store commits independently. Archive its verified source before exposing the
+    // replacement. A failed publication restores that store's original names where possible.
+    const commit = (stage: string, target: string, sources: readonly [string, string][]) => {
+      if (!matchesBinding(loadRegistry(home), id, current.binding)) fail("vault identity changed during rebind; inspect the registry and preview again");
+      if (exists(target)) fail("the rebind destination became occupied; inspect the destination and preview again");
+      const moved: [string, string][] = [];
+      let published = false;
+      try {
+        for (const [from, to] of sources) move(from, to, () => moved.push([from, to]));
+        move(stage, target, () => { published = true; });
+      } catch (error) {
+        if (!published) {
+          for (const [from, to] of moved.reverse()) {
+            try { move(to, from, () => {}); } catch { /* Retain the original in the private archive. */ }
+          }
+        }
+        throw error;
+      }
+    };
     try {
       if (current.proposalSource) {
-        if (isDenied(stage, current.deny)) fail("staging directory is denied; inspect configured deny paths");
-        mkdirSync(stage, { mode: 0o700 });
-        const staged = snapshotProposalRebind(home, id, current.proposalSource, current.current, current.deny, stage);
+        if (isDenied(proposalStage, current.deny)) fail("staging directory is denied; inspect configured deny paths");
+        mkdirSync(proposalStage, { mode: 0o700 });
+        const staged = snapshotProposalRebind(home, id, current.proposalSource, current.current, current.deny, proposalStage);
         if (staged.fingerprint !== current.proposal?.fingerprint) fail("proposal data changed during preparation; request a new rebind preview");
       }
-      if (plan(home, id, options.enrichmentFrom).fingerprint !== current.fingerprint) fail("rebind inputs changed during preparation; request a new preview");
       if (current.enrichmentSource) {
-        publishEnrichmentRebind(current.target, current.enrichmentSource, current.deny);
-        recordEnrichmentRebindOwner(current.target, id, current.deny);
+        if (isDenied(enrichmentStage, current.deny)) fail("staging file is denied; inspect configured deny paths");
+        stageEnrichmentRebind(current.target, current.enrichmentSource, enrichmentStage, current.deny);
       }
-      if (current.proposal) move(stage, current.proposalTarget);
-      if (!matchesBinding(loadRegistry(home), id, current.binding)) fail("vault identity changed during publication; inspect the registry");
-      if (current.proposalSource && snapshotProposalRebind(home, id, current.proposalSource, current.current, current.deny).fingerprint !== current.proposal?.fingerprint)
-        fail("proposal source changed during publication; inspect the source and destination stores");
-      if (current.enrichmentSource && snapshotEnrichmentRebind(current.target, current.enrichmentSource, current.deny).fingerprint !== current.enrichment?.fingerprint)
-        fail("enrichment source changed during publication; inspect the source and destination stores");
-      if (current.proposal) move(current.proposal.source, join(archive, "proposals-" + current.proposalSource));
-      for (const file of current.enrichment?.paths ?? []) move(file, join(archive, basename(file)));
+      if (plan(home, id, options.enrichmentFrom).fingerprint !== current.fingerprint) fail("rebind inputs changed during preparation; request a new preview");
+      if (current.enrichment) {
+        recordEnrichmentRebindOwner(current.target, id, current.deny);
+        commit(enrichmentStage, current.target.base, current.enrichment.paths.map(file => [file, join(archive, basename(file))]));
+      }
+      if (current.proposal && current.proposalSource) {
+        if (snapshotProposalRebind(home, id, current.proposalSource, current.current, current.deny).fingerprint !== current.proposal.fingerprint)
+          fail("proposal source changed during publication; inspect the source and destination stores");
+        commit(proposalStage, current.proposalTarget, [[current.proposal.source, join(archive, "proposals-" + current.proposalSource)]]);
+      }
       return { ...result, applied: true, backup: archive };
     } catch (cause) {
       throw new Error(`vaults rebind: recovery may be incomplete; keep both stores and inspect ${archive} and vmem doctor before retrying`, { cause });

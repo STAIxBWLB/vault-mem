@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import * as atomicRename from "../src/atomic-rename.ts";
+import { expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -76,7 +77,7 @@ test("an occupied destination refuses confirmation without changing either bindi
     const preview = f.cli("vaults", "rebind", "test");
     const newProposal = f.submit("new-proposal");
     expect(newProposal.stored).toBe(true);
-    expect(() => f.confirm(preview.fingerprint)).toThrow("current binding already holds data");
+    expect(() => f.confirm(preview.fingerprint)).toThrow("current binding already holds proposal data");
     expect(readStoredProposal(f.home, f.old, prior.id).id).toBe(prior.id);
     expect(listProposals(f.home, { vault: "test" }, { channel: "cli" }).items.map(item => item.id)).toEqual([newProposal.id]);
     expect(existsSync(join(f.home, "rebind-backups"))).toBe(false);
@@ -89,8 +90,19 @@ test("unowned legacy enrichment requires explicit selection", () => {
     f.store();
     rmSync(join(f.home, "enrichment", f.old + ".owner"));
     f.recreate();
-    expect(f.cli("doctor").vaults[0].storageWarnings[0].next).toBe(`vmem vaults rebind test --enrichment-from ${f.old}`);
-    expect(() => f.cli("vaults", "rebind", "test")).toThrow("ownership cannot be established");
+    const unrelated = join(f.root, "unrelated"), missing = join(f.root, "missing-vault");
+    for (const [id, path] of [["unrelated", unrelated], ["missing", missing]] as const) {
+      mkdirSync(join(path, "notes"), { recursive: true });
+      addVault(f.home, { id, path, kind: "personal", write: "mcp" });
+    }
+    renameSync(missing, join(f.root, "offline-vault"));
+    const doctor = f.cli("doctor");
+    expect(doctor.storageWarnings).toEqual([expect.objectContaining({ code: "UNASSIGNED_ENRICHMENT", next: "vmem help vaults rebind" })]);
+    expect(doctor.vaults.filter((vault: { healthy: boolean }) => vault.healthy).every((vault: { storageWarnings?: unknown[] }) => !vault.storageWarnings)).toBe(true);
+    expect(f.cli("vaults", "rebind", "unrelated")).toMatchObject({ applied: false, proposals: 0, enrichmentRecords: 0 });
+    expect(f.cli("vaults", "rebind", "test")).toMatchObject({ applied: false, proposals: 0, enrichmentRecords: 0 });
+    // Normal enrichment reads require all registered roots, unlike recovery inventory.
+    renameSync(join(f.root, "offline-vault"), missing);
     const preview = f.cli("vaults", "rebind", "test", "--enrichment-from", f.old);
     expect(f.confirm(preview.fingerprint, "--enrichment-from", f.old).applied).toBe(true);
     expect(readEnrichment(f.home, { vault: "test", path: f.record.path, kind: "embedding" })).toMatchObject({ status: "current", value: [1, 2] });
@@ -114,7 +126,7 @@ test("doctor and rebind preserve uncertain proposal evidence and enrichment rese
       const warnings = f.cli("doctor").vaults[0].storageWarnings;
       expect(warnings.map((item: { code: string }) => item.code)).toEqual(["PROPOSAL_APPLY_UNKNOWN", "ENRICHMENT_NEEDS_RECONCILIATION"]);
       expect(warnings[0].next).toBe(`vmem proposal reconcile test ${submitted.id}`);
-      expect(warnings[1].message).toContain("vmem_enrichment_reconcile");
+      expect(warnings[1].next).toBe("Call vmem_enrichment_reconcile with vault test");
     };
     checkDoctor();
     f.recreate();
@@ -126,3 +138,71 @@ test("doctor and rebind preserve uncertain proposal evidence and enrichment rese
     expect(readdirSync(join(f.home, "proposals"))).toEqual([preview.targetBinding]);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
+
+test("proposal and enrichment destinations are checked independently", () => {
+  const f = fixture();
+  try {
+    const submitted = f.submit();
+    f.store();
+    // A legacy sidecar can require explicit selection after proposal recovery.
+    rmSync(join(f.home, "enrichment", f.old + ".owner"));
+    const legacyBinding = "b".repeat(64);
+    writeFileSync(join(f.home, "enrichment", legacyBinding + ".json"), JSON.stringify({
+      schemaVersion: 1, binding: legacyBinding, model: "synthetic", dimension: 2, records: [f.record],
+    }), { mode: 0o600 });
+    rmSync(join(f.home, "enrichment", f.old + ".delta"));
+    f.recreate();
+    const proposals = f.cli("vaults", "rebind", "test");
+    expect(proposals).toMatchObject({ proposals: 1, enrichmentRecords: 0 });
+    expect(f.confirm(proposals.fingerprint).applied).toBe(true);
+    const sidecar = f.cli("vaults", "rebind", "test", "--enrichment-from", legacyBinding);
+    expect(sidecar).toMatchObject({ proposals: 0, enrichmentRecords: 1 });
+    expect(f.confirm(sidecar.fingerprint, "--enrichment-from", legacyBinding).applied).toBe(true);
+    expect(listProposals(f.home, { vault: "test" }, { channel: "cli" }).items[0]?.id).toBe(submitted.id);
+    expect(readEnrichment(f.home, { vault: "test", path: f.record.path, kind: "embedding" })).toMatchObject({ status: "current", value: [1, 2] });
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("failure publishing the second store leaves the first recovered and the second retryable", () => {
+  const f = fixture();
+  try {
+    const submitted = f.submit();
+    f.store();
+    f.recreate();
+    const preview = f.cli("vaults", "rebind", "test");
+    const rename = atomicRename.renameAtomic;
+    const spy = spyOn(atomicRename, "renameAtomic").mockImplementation((from, to, exchange, purpose) => {
+      if (from.endsWith("/prepared-proposals")) throw new Error("fixture publication failure");
+      rename(from, to, exchange, purpose);
+    });
+    try { expect(() => f.confirm(preview.fingerprint)).toThrow("recovery may be incomplete"); }
+    finally { spy.mockRestore(); }
+    expect(readEnrichment(f.home, { vault: "test", path: f.record.path, kind: "embedding" })).toMatchObject({ status: "current", value: [1, 2] });
+    expect(readStoredProposal(f.home, f.old, submitted.id).id).toBe(submitted.id);
+    const retry = f.cli("vaults", "rebind", "test");
+    expect(retry).toMatchObject({ proposals: 1, enrichmentRecords: 0 });
+    expect(f.confirm(retry.fingerprint).applied).toBe(true);
+    expect(listProposals(f.home, { vault: "test" }, { channel: "cli" }).items[0]?.id).toBe(submitted.id);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+for (const blocked of ["proposals", "enrichment"] as const) {
+  test(`an occupied ${blocked} destination leaves the other orphan recoverable`, () => {
+    const f = fixture();
+    try {
+      const old = f.submit();
+      f.store();
+      f.recreate();
+      const replacement = blocked === "proposals" ? f.submit("new-proposal").id : undefined;
+      if (blocked === "enrichment") f.store({ ...f.record, value: [3, 4] });
+      const preview = f.cli("vaults", "rebind", "test");
+      expect(preview.blocked).toEqual([blocked]);
+      expect(f.confirm(preview.fingerprint)).toMatchObject({ applied: true, blocked: [blocked] });
+      expect(listProposals(f.home, { vault: "test" }, { channel: "cli" }).items.map(item => item.id))
+        .toEqual([replacement ?? old.id]);
+      expect(readEnrichment(f.home, { vault: "test", path: f.record.path, kind: "embedding" })).toMatchObject({
+        status: "current", value: blocked === "enrichment" ? [3, 4] : [1, 2],
+      });
+    } finally { rmSync(f.root, { recursive: true, force: true }); }
+  });
+}

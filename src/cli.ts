@@ -182,13 +182,18 @@ function runWith(args: string[], env: NodeJS.ProcessEnv, text: TextOptions = PLA
     case "status": case "doctor": {
       if (positional.length) throw new UsageError(`${command}: unexpected arguments`);
       const config = loadRegistry(home.home);
+      const unassignedEnrichment = new Set<string>();
       const vaults = registryStatus(home.home).map(vault => {
         if (command !== "doctor" || !vault.healthy) return { ...vault, checks: undefined };
         const checks: Record<string, { ok: boolean; issue?: string }> = {};
         let storageWarnings: RebindWarning[] = [];
         const spec = config.vaults.find(item => item.id === vault.id);
         if (spec) {
-          try { storageWarnings = rebindDiagnostics(home.home, spec, config); }
+          try {
+            const diagnostics = rebindDiagnostics(home.home, spec, config);
+            storageWarnings = diagnostics.warnings;
+            for (const binding of diagnostics.unassigned) unassignedEnrichment.add(binding);
+          }
           catch { storageWarnings = [{ code: "STORAGE_UNVERIFIED", message: "proposal or enrichment storage could not be verified; inspect the private stores and configured deny paths", next: `vmem vaults rebind ${vault.id}` }]; }
         }
         if (vault.remote) {
@@ -219,7 +224,12 @@ function runWith(args: string[], env: NodeJS.ProcessEnv, text: TextOptions = PLA
       const healthy = vaults.every(v => v.healthy && (!v.checks || Object.values(v.checks).every(check => check.ok))) && (!sources || sources.every(source => source.healthy));
       const shadow = command === "status" && config.vaults.some(vault => vault.decide?.noteType === "shadow")
         ? config.vaults.map(vault => ({ vault: vault.id, ...noteTypeStatus(home.home, vault, config) })) : undefined;
-      const status: StatusResult = { ...home, version, agentMem: agentMemInfo, healthy, vaults, ...(shadow ? { noteTypeShadow: shadow } : {}), ...(config.specs !== undefined ? { specs: sources ?? config.specs } : {}) };
+      const storageWarnings: RebindWarning[] = unassignedEnrichment.size ? [{
+        code: "UNASSIGNED_ENRICHMENT",
+        message: "legacy enrichment sidecars have no verified vault ownership; verify their origin in VMEM_HOME/enrichment before choosing a binding",
+        next: "vmem help vaults rebind",
+      }] : [];
+      const status: StatusResult = { ...home, version, agentMem: agentMemInfo, healthy, vaults, ...(storageWarnings.length ? { storageWarnings } : {}), ...(shadow ? { noteTypeShadow: shadow } : {}), ...(config.specs !== undefined ? { specs: sources ?? config.specs } : {}) };
       result = status;
       render = () => command === "doctor" ? renderDoctor(status, text) : renderStatus(status, text);
       if (command === "doctor" && !healthy) code = 1;

@@ -3,8 +3,8 @@ import { borrowExpectedRootLock } from "./expected-root.ts";
 import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, lstatSync, mkdirSync, openSync, opendirSync, readSync, realpathSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
-import { isAbsolute, join, relative, resolve } from "node:path";
-import { isDenied } from "./platform.ts";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { canonicalPath, isDenied } from "./platform.ts";
 import { loadRegistry, LOCK_FILE, syncDirectory } from "./registry.ts";
 import { MUTATION_LOCK } from "./writer.ts";
 import { logBinding, matchesBinding } from "./vault-log.ts";
@@ -74,13 +74,21 @@ function parseStore(value: unknown, binding: string, onRecord?: (record: Enrichm
   }
   return value as unknown as EnrichmentStore;
 }
-function location(home: string, vault: VaultSpec, roots: VaultSpec[], denyPaths: string[], create: boolean) {
+function location(home: string, vault: VaultSpec, roots: VaultSpec[], denyPaths: string[], create: boolean, allowMissingRoots = false) {
   const configured = resolve(home);
   if (isDenied(configured, denyPaths)) fail("home is denied; choose an allowed VMEM_HOME");
   let root: string;
   try { root = realpathSync(configured); } catch { return fail("home is unavailable; restore the configured VMEM_HOME and retry"); }
   let protectedRoots: string[];
-  try { protectedRoots = roots.map(v => realpathSync(v.path)); } catch { return fail("a registered vault root is unavailable; restore it or unregister it before using enrichment"); }
+  try {
+    protectedRoots = roots.flatMap(v => {
+      try { return [v.path, realpathSync(v.path)]; }
+      catch (error) {
+        if (allowMissingRoots && missing(error)) return [v.path, canonicalPath(v.path)];
+        throw error;
+      }
+    });
+  } catch { return fail("a registered vault root is unavailable; restore it or unregister it before using enrichment"); }
   if (isDenied(root, denyPaths) || protectedRoots.some(path => within(path, root))) fail("home is denied or inside a vault; choose an allowed VMEM_HOME outside all vaults");
   let stat: ReturnType<typeof lstatSync>;
   try { stat = lstatSync(vault.path); } catch { return fail("vault root is unavailable; inspect the registry and restore the vault"); }
@@ -438,7 +446,7 @@ function recordOwner(loc: Location, vault: string, deny: string[]): void {
 }
 
 export function enrichmentBindings(home: string, vault: VaultSpec, roots: VaultSpec[], deny: string[]) {
-  const target = location(home, vault, roots, deny, false), bindings = new Set<string>();
+  const target = location(home, vault, roots, deny, false, true), bindings = new Set<string>();
   const targetOwner = ownerOf(target);
   if (targetOwner !== undefined && targetOwner !== vault.id) fail("current sidecar belongs to another vault; inspect the local enrichment store");
   let entries;
@@ -468,11 +476,15 @@ export function snapshotEnrichmentRebind(target: Location, from: string, deny: s
   return { paths, fingerprint, count: state.store.records.length };
 }
 
-export function publishEnrichmentRebind(target: Location, from: string, deny: string[]): void {
+export function stageEnrichmentRebind(target: Location, from: string, stage: string, deny: string[]): void {
   const source = boundLocation(target, from, deny), state = readFile(source);
-  compact(target, { ...state.store, binding: target.binding }, 0, deny, "link");
+  compact({ ...target, dir: dirname(stage), base: stage }, { ...state.store, binding: target.binding }, 0, deny, "link");
 }
 
 export function recordEnrichmentRebindOwner(target: Location, vault: string, deny: string[]): void {
   recordOwner(target, vault, deny);
+}
+
+export function readEnrichmentRebindTarget(target: Location): EnrichmentStore {
+  return readFile(target).store;
 }
