@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- `applyWrite` forwards its `now` to the vault log append, so a write's log line uses the same clock as its date stamps (#397). `promote-from-amem` passes its command-start clock, so its LEARN line now records the minute the command started, the same clock as `promoted_at`, instead of the minute of the append. Other CLI and MCP writes pass no clock and are unchanged. Tests that fix the clock now get deterministic log lines.
+
 ## [0.22.0] - 2026-12-05
 
 - N-1: 0.21.0 and 0.22.0 share the note and spec index files, the enrichment sidecar and the private `graph-layouts/` console cache; 0.21.0 ignores the new private `note-type-shadow/` store. Config: a vault's `decide` bumps an older config to format 7, and later registry writes keep that version even after `decide` is removed; 0.21.0 reads a format 7 config as a newer format, keeps `decide` on its registry writes and does not shadow. `vmem manifest --json` reports `configVersion` 7. MCP: tool names, arguments and receipt fields are unchanged. CLI: commands and options are unchanged; `vmem status` adds a Note type shadow section and, when a vault opts in, the JSON `noteTypeShadow` field.

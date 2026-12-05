@@ -368,7 +368,7 @@ function runWrite(home: string, request: WriteRequest, options: WriteOptions & {
     if (config.vaults.some(value => canonicalPath(home) === value.path || canonicalPath(home).startsWith(`${value.path}/`))) refuse("V04", "VMEM_HOME must be outside registered vaults");
     // A given event is checked like `log append` before any lock or note change, so a bad event never leaves an unlogged write.
     if (request.log !== undefined && request.log !== false && request.operation.op !== "check") {
-      const logIssues = checkLogEvent(home, { vault: request.vault, event: request.log, channel: request.channel }, options.env);
+      const logIssues = checkLogEvent(home, { vault: request.vault, event: request.log, channel: request.channel }, options.env, options.now);
       if (logIssues.length) throw new WriteRefusal(logIssues.map(issue => ({ ...issue, message: `log event refused, nothing written: ${issue.message}; fix the event fields (rules as for \`log append\`) or omit the event for the default line` })));
     }
     // link is one-step unless the caller confirms a preview fingerprint (opt-in two-step, #295).
@@ -575,7 +575,7 @@ function runWrite(home: string, request: WriteRequest, options: WriteOptions & {
       const source = op.op === "move" ? moveSourcePath(op.from, notes) : op.op === "link" ? notePath(op.from) : op.op === "supersede" ? notePath(op.old) : op.op === "merge" ? notePath(op.absorb) : op.op === "delete" ? notePath(op.path) : `vmem:${op.op}`;
       const dest = op.op === "move" || op.op === "link" ? notePath(op.to) : op.op === "supersede" ? notePath(op.next) : op.op === "merge" ? notePath(op.keep) : op.op === "delete" ? undefined : changes.find(change => change.after !== null)?.path;
       const event: LogEvent = request.log ?? { type, project: "-", source, ...(dest ? { dest } : {}), note: op.op };
-      try { result.log = appendLog(home, { vault: request.vault, event, channel: request.channel }, { env: options.env, binding: { vault, denyPaths: config.denyPaths ?? [], piiPatterns: config.piiPatterns ?? [], dev: Number(identity.dev), ino: Number(identity.ino) } }); }
+      try { result.log = appendLog(home, { vault: request.vault, event, channel: request.channel }, { env: options.env, now: options.now, binding: { vault, denyPaths: config.denyPaths ?? [], piiPatterns: config.piiPatterns ?? [], dev: Number(identity.dev), ino: Number(identity.ino) } }); }
       catch { result.log = { ok: false, appended: null, synced: false, bytesWritten: null, issues: [{ code: "LOG_IO", severity: "error", message: "log append failed after successful mutation" }] }; }
       result.logged = result.log.appended === true && result.log.synced;
     }
