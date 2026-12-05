@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
+    types: [opened, edited, synchronize, reopened, labeled]
 permissions:
   contents: read
 concurrency:
@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          # Full history: scripts/check-docs.mjs reads the docs/verified.json stamps.
+          # Full history: check-docs reads the docs/verified.json stamps.
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -44,20 +44,29 @@ jobs:
       - run: bun run check
       - run: npm pack --dry-run --ignore-scripts
 
+  closing-refs:
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: STAIxBWLB/repo-tools/.github/workflows/closing-refs.yml@82424e6db25023884254f7dd2325189b8e6b931f
+
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [check]
+    needs: [check, closing-refs]
     runs-on: ubuntu-latest
     timeout-minutes: 1
     steps:
       - name: Require every gating job to succeed
         env:
           RESULTS: ${{ toJSON(needs) }}
+          EVENT: ${{ github.event_name }}
         run: |
           node --input-type=module <<'NODE'
-          const jobs = Object.values(JSON.parse(process.env.RESULTS));
-          if (!jobs.length || jobs.some(job => job.result !== 'success')) {
-            throw new Error('Every gating job must succeed, including all matrix legs');
+          const jobs = JSON.parse(process.env.RESULTS);
+          if (jobs.check.result !== 'success' ||
+              (process.env.EVENT === 'pull_request' && jobs['closing-refs'].result !== 'success')) {
+            throw new Error('Every applicable gating job must succeed, including all matrix legs and the PR closing-reference check');
           }
           NODE

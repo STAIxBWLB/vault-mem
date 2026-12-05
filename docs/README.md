@@ -12,5 +12,5 @@ The [README](../README.md) is the entry point. Open a document when the task nee
 - [Release readiness](release-readiness.md): read before a release, or before quoting what is verified and which gates remain open.
 - [Release workflow](release-workflow.md): read before tagging a release or changing `.github/workflows/release.yml`.
 - [Cutover checklist](cutover-checklist.md): read before replacing an existing vault writer with vmem.
-- `verified.json`: the source commit each document was last checked against; `scripts/check-docs.mjs` reports a document as stale when its covered paths change after that commit.
+- `verified.json`: the source commit each document was last checked against; the repo-tools `check-docs` command reports a document as stale when its covered paths change after that commit.
 - `evidence/`: committed release evidence read by `bun run release:verify`.
