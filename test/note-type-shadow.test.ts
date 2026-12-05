@@ -6,8 +6,8 @@ import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run } from "../src/cli.ts";
-import { CONFIG_FILE, parseConfig, type VaultSpec } from "../src/config.ts";
-import { addVault, loadRegistry } from "../src/registry.ts";
+import { CONFIG_FILE, CONFIG_VERSION, parseConfig, type VaultSpec } from "../src/config.ts";
+import { addVault, loadRegistry, setVaultPii } from "../src/registry.ts";
 import { applyWrite } from "../src/writer.ts";
 import { noteTypeStatus } from "../src/note-type-shadow.ts";
 import type { WriteOp } from "../src/write-types.ts";
@@ -144,6 +144,17 @@ test("shadow settings are strict and stamped as format 7", () => {
   expect(f.config().version).toBe(7);
   expect(() => parseConfig({ vaults: [{ ...f.vault, decide: { noteType: "enforce" } }] })).toThrow("expected shadow");
   expect(() => parseConfig({ version: 7, vaults: [{ ...f.vault, decide: { noteType: "shadow", url: "https://example.invalid" } }] })).toThrow("url");
+  // A newer format's mode is kept for write-back and leaves shadowing off instead of refusing the config.
+  const future = parseConfig({ version: CONFIG_VERSION + 1, vaults: [{ ...f.vault, decide: { noteType: "enforce", level: 2 } }] });
+  expect(future.vaults[0]!.decide as unknown).toEqual({ noteType: "enforce", level: 2 });
+  expect(noteTypeStatus(f.home, future.vaults[0]!, future).enabled).toBe(false);
+  // A registry write by this build keeps the newer version, the unknown mode and its sibling fields.
+  const file = join(f.home, CONFIG_FILE), raw = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...raw, version: CONFIG_VERSION + 1, vaults: raw.vaults.map((v: VaultSpec) => ({ ...v, decide: { noteType: "enforce", level: 2 } })) }));
+  setVaultPii(f.home, "test", "allow", true);
+  const written = JSON.parse(readFileSync(file, "utf8"));
+  expect(written.version).toBe(CONFIG_VERSION + 1);
+  expect(written.vaults[0]).toMatchObject({ pii: "allow", decide: { noteType: "enforce", level: 2 } });
 });
 
 test("adec 0.2.0 abstains before contacting an off-prem provider for private state", async () => {

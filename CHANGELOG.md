@@ -3,6 +3,9 @@
 ## [Unreleased]
 
 - Optionally shadow the caller's note type after create with loopback adec and report recent shadow activity. Per-vault `decide.noteType` uses config format 7 (#389).
+- A config written by a newer format may set another `decide.noteType` value: this build keeps it on registry writes and leaves shadowing off instead of refusing the config. The exported `VaultSpec` type follows: `decide.noteType` is typed `unknown`, so TypeScript callers compare it with `"shadow"` before use.
+- Pin `@staix/cli-output` to 0.1.6 and `@staix/agent-hosts` to 0.7.0. The kiro host is not offered as a setup target.
+- Development: `check-docs` comes from `@staix/repo-tools` 0.1.3 with `allowSourceExport`, so a source export without Git metadata skips history checks in default mode as the removed local script did (#390). The closing-reference check runs in a separate `Repository gates` workflow, so a PR title or body edit no longer reruns the check matrix.
 
 ## [0.21.0] - 2026-12-04
 

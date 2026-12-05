@@ -11,5 +11,6 @@
       "required": true
     }
   ],
+  "allowSourceExport": true,
   "readmeStatusVersion": false
 }

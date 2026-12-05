@@ -17,7 +17,8 @@ export interface VaultSpec {
   canonTables?: CanonTableSpec[];
   graph?: { resolution?: number };
   enrichment?: { enabled: boolean };
-  decide?: { noteType: "shadow" };
+  /** Only `noteType: "shadow"` enables shadowing; another value comes from a newer config format and is kept off. */
+  decide?: { noteType?: unknown };
 }
 /** Advisory canonical tables and note-type shadowing do not participate in mutation identity or policy. */
 export function mutationVault(vault: VaultSpec): Omit<VaultSpec, "canonTables" | "decide"> {
@@ -181,8 +182,9 @@ export function parseVault(value: unknown, tolerant = false): VaultSpec {
   }
   if (v.decide !== undefined) {
     const decide = object(v.decide, ["noteType"], "vault.decide", tolerant);
-    if (decide.noteType !== "shadow") throw new Error("vault.decide.noteType: expected shadow; remove decide to turn shadowing off");
-    result.decide = { ...unknown(decide, ["noteType"], tolerant), noteType: "shadow" };
+    // A newer format may add modes: keep its value for write-back; only "shadow" turns shadowing on here.
+    if (decide.noteType !== "shadow" && !tolerant) throw new Error("vault.decide.noteType: expected shadow; remove decide to turn shadowing off");
+    result.decide = { ...decide };
   }
   if (v.graph !== undefined) {
     const graph = object(v.graph, ["resolution"], "vault.graph", tolerant);
