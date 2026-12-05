@@ -71,10 +71,10 @@ function context(home: string, id: string, channel: "cli" | "mcp" | undefined, w
   return { vault, config, channel, ...(write && vault.registry ? { projectIds: registryIds(vault.registry, config.denyPaths) } : {}) };
 }
 /** Validate and screen an event exactly as `appendLog` would, writing nothing. Returns the blocking issues (empty when valid). */
-export function checkLogEvent(home: string, request: LogRequest, env: NodeJS.ProcessEnv = runtimeEnv()): WriteIssue[] {
+export function checkLogEvent(home: string, request: LogRequest, env: NodeJS.ProcessEnv = runtimeEnv(), now?: Date): WriteIssue[] {
   try {
     const ctx = context(home, request.vault, request.channel, true);
-    return formatLogEvent(request.event, { ...ctx, env }).issues.filter(issue => issue.severity === "error");
+    return formatLogEvent(request.event, { ...ctx, env, now }).issues.filter(issue => issue.severity === "error");
   } catch (caught) {
     if (caught instanceof LogRefused) return caught.issues;
     throw caught;

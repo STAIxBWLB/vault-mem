@@ -7,6 +7,8 @@ import { addVault } from "../src/registry.ts";
 import { serveMcp } from "../src/mcp.ts";
 import { createVaultMcp } from "../src/mcp-vault.ts";
 import { run } from "../src/cli.ts";
+import { applyWrite } from "../src/writer.ts";
+import { CONFIG_FILE } from "../src/config.ts";
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 const note = (title: string, body: string) => `---\ntitle: ${JSON.stringify(title)}\ndescription: Synthetic evidence for navigation.\ntype: insight\ndomain: research\ntopics: ["[[research]]"]\n---\n# ${title}\n\n${body}\n\n## Topics\n\n- [[research]]\n`;
@@ -113,4 +115,16 @@ test("non-TTY CLI accepts an event and MCP write schemas stay closed apart from 
   const tools = createVaultMcp(f.home).tools, schema = (name: string) => tools.find(t => t.name === name)!.inputSchema as { properties: Record<string, unknown>; additionalProperties: boolean };
   for (const op of OPS) { expect(schema(op.tool).additionalProperties).toBe(false); expect(schema(op.tool).properties.log).toEqual(schema("vmem_create").properties.log); }
   expect(await mcp(f.home, "vmem_patch", { path: "old", oldString: "Changed text.", newString: "Again.", extra: 1 })).toEqual({ protocolError: -32602 });
+});
+
+test("log preflight screens the same injected clock the append formats", () => {
+  const f = fixture(), now = new Date(2031, 0, 2, 3, 4), file = join(f.home, CONFIG_FILE);
+  const config = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...config, piiPatterns: ["2031-01-02 03:04"], vaults: config.vaults.map((v: object) => ({ ...v, pii: "deny" })) }));
+  const create = { op: "create" as const, path: "clocked", frontmatter: { title: "Clocked Finding", type: "insight", domain: "research", description: "Synthetic clock fixture.", topics: ["[[research]]"] }, body: "# Clocked Finding\n\nSynthetic body.\n\n## Topics\n\n- [[research]]\n" };
+  const receipt = applyWrite(f.home, { vault: "test", operation: create, log: given }, { env: f.env, now });
+  expect(receipt).toMatchObject({ ok: false, applied: false, issues: [{ code: "V07" }] });
+  expect(existsSync(join(f.vault, "notes", "clocked.md"))).toBe(false);
+  // The same write passes once the injected minute no longer matches.
+  expect(applyWrite(f.home, { vault: "test", operation: create, log: given }, { env: f.env, now: new Date(2031, 0, 2, 3, 5) }).ok).toBe(true);
 });

@@ -368,7 +368,7 @@ function runWrite(home: string, request: WriteRequest, options: WriteOptions & {
     if (config.vaults.some(value => canonicalPath(home) === value.path || canonicalPath(home).startsWith(`${value.path}/`))) refuse("V04", "VMEM_HOME must be outside registered vaults");
     // A given event is checked like `log append` before any lock or note change, so a bad event never leaves an unlogged write.
     if (request.log !== undefined && request.log !== false && request.operation.op !== "check") {
-      const logIssues = checkLogEvent(home, { vault: request.vault, event: request.log, channel: request.channel }, options.env);
+      const logIssues = checkLogEvent(home, { vault: request.vault, event: request.log, channel: request.channel }, options.env, options.now);
       if (logIssues.length) throw new WriteRefusal(logIssues.map(issue => ({ ...issue, message: `log event refused, nothing written: ${issue.message}; fix the event fields (rules as for \`log append\`) or omit the event for the default line` })));
     }
     // link is one-step unless the caller confirms a preview fingerprint (opt-in two-step, #295).
