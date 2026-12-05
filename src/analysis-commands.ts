@@ -1,5 +1,5 @@
 import { runtimeEnv } from "./runtime.ts";
-import { analysisInput } from "./analysis-input.ts";
+import { analysisInput, observeLintTypes } from "./analysis-input.ts";
 import { lintDetails } from "./vault-lint.ts";
 import { analysisWriteText, explainText, lintText, neighborsText, pathText } from "./read-output.ts";
 import { buildGraph, graphNeighbors, graphPath } from "./vault-graph.ts";
@@ -30,8 +30,9 @@ export function runAnalysisCommand(command: string, args: string[], home: string
   if (command === "lint") {
     if (positional.length !== 1) throw new UsageError("lint: requires one vault id");
     if (flags.has("--write")) { const result = writeAnalysisReports(home,{vault:positional[0]!,kind:"lint",note:values["--note"],dryRun:flags.has("--dry-run")},env); return {text:flags.has("--json") ? JSON.stringify(result) : analysisWriteText(result,text,{kind:"lint",dryRun:flags.has("--dry-run")}),code:result.ok && (result.summary as {errors?:number}).errors === 0 ? 0 : 1}; }
-    const {snapshot} = analysisInput(home,positional[0]!,{hints:true});
-    const details = lintDetails(snapshot,values["--note"]), report = details.report;
+    const input = analysisInput(home,positional[0]!,{hints:true});
+    const details = lintDetails(input.snapshot,values["--note"]), report = details.report;
+    if (!flags.has("--dry-run")) observeLintTypes(home, input, values["--note"]);
     return {text:flags.has("--json") ? JSON.stringify(report) : lintText(details,text,{vault:positional[0]!,note:values["--note"]}),code:report.errors ? 1 : 0};
   }
   const action = positional.shift();

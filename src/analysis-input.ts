@@ -1,3 +1,4 @@
+import { queueNoteTypeLabels } from "./note-type-shadow.ts";
 import { createHash } from "node:crypto";
 import { readEnrichmentStore } from "./enrichment-store.ts";
 import { localDate } from "./local-date.ts";
@@ -129,4 +130,12 @@ export function analysisInput(home: string, id: string, options: { today?: strin
     return {vault,config,identity:{dev:Number(identity.dev),ino:Number(identity.ino)},snapshot};
   }
   finally { index.close(); }
+}
+
+/** A lint observation uses its existing screened snapshot; dry-run callers do not schedule it. */
+export function observeLintTypes(home: string, input: ReturnType<typeof analysisInput>, only?: string): void {
+  const { vault, config, identity, snapshot } = input;
+  if (vault.decide?.noteType !== "shadow") return;
+  const notes = only ? snapshot.notes.filter(note => `notes/${note.path.replace(/^notes\//, "")}` === only) : snapshot.notes;
+  queueNoteTypeLabels(home, { vault, denyPaths: config.denyPaths ?? [], piiPatterns: config.piiPatterns ?? [], ...identity }, notes);
 }

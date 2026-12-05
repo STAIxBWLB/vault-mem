@@ -9,7 +9,7 @@ import { scanAssertionExposure, type ExposureReceipt } from "./assertion-exposur
 import { explainGraphPath } from "./graph-evidence.ts";
 import { createSpecMcp } from "./mcp-spec.ts";
 import { SPEC_COMMANDS } from "./spec-command-table.ts";
-import { analysisInput } from "./analysis-input.ts";
+import { analysisInput, observeLintTypes } from "./analysis-input.ts";
 import { buildGraph, graphNeighbors, graphPath, LINK_RELATIONS } from "./vault-graph.ts";
 import { lintVault } from "./vault-lint.ts";
 import { writeAnalysisReports } from "./analysis-reports.ts";
@@ -246,7 +246,14 @@ export function createVaultMcp(home: string, env: NodeJS.ProcessEnv = runtimeEnv
     vmem_read_file: args => readVaultFile(pick(args), loadRegistry(home).denyPaths ?? [], str(args.path)!, (args.maxBytes as number | undefined) ?? 16384, args.offset as number | undefined),
     vmem_list_files: args => listVaultFiles(pick(args), loadRegistry(home).denyPaths ?? [], str(args.dir)!),
     vmem_report: args => write(args, { op: "report", path: str(args.path)!, text: str(args.body)! }, args.dryRun === true ? { dryRun: true } : {}),
-    vmem_lint: args => args.write === true ? writeAnalysisReports(home,{vault:pick(args).id,kind:"lint",channel:"mcp",expectedVault:pick(args),dryRun:args.dryRun === true},env) : lintVault(analysisInput(home,pick(args).id,{expectedVault:pick(args),hints:true}).snapshot),
+    vmem_lint: args => {
+      const vault = pick(args);
+      if (args.write === true) return writeAnalysisReports(home,{vault:vault.id,kind:"lint",channel:"mcp",expectedVault:vault,dryRun:args.dryRun === true},env);
+      const input = analysisInput(home,vault.id,{expectedVault:vault,hints:true});
+      const report = lintVault(input.snapshot);
+      if (args.dryRun !== true) observeLintTypes(home, input);
+      return report;
+    },
     vmem_graph_build: args => writeAnalysisReports(home,{vault:pick(args).id,kind:"graph",workspace:args.workspace === true,channel:"mcp",expectedVault:pick(args),dryRun:args.dryRun === true},env),
     vmem_graph_neighbors: args => graphNeighbors(buildGraph(analysisInput(home,pick(args).id,{expectedVault:pick(args)}).snapshot),str(args.path)!, (args.hops as 1|2|undefined) ?? 1, (args.limit as number|undefined) ?? 50, str(args.relation)),
     vmem_graph_path: args => graphPath(buildGraph(analysisInput(home,pick(args).id,{expectedVault:pick(args)}).snapshot),str(args.from)!,str(args.to)!,{maxHops:(args.maxHops as number|undefined) ?? 6,viaHubs:args.viaHubs === true,...(str(args.relation) === undefined ? {} : {relation:str(args.relation)!})}),

@@ -171,3 +171,11 @@ Runtime changes intentionally make `release:verify` report stale historical rele
 | `--log` | replace secret-looking substrings in existing log lines with `[redacted]`, and PII values that the vault policy denies on the `log` surface (allow-list entries excepted), under the log lock (refused with V06 when `denyPaths` covers the log). A line that fails the lint L09 structure check loses a trailing seconds field when that makes it valid, and is otherwise kept verbatim behind `# legacy: ` (readers skip `#` lines); no time, zone or TYPE is guessed. Other lines are kept byte for byte. Git history is not rewritten: rotate exposed credentials |
 
 `--map <file>` overrides defaults with strict JSON `{"enums": {"confidence|status|type": {"from": "to"}}, "keys": {"key": "drop" | "keep" | {"rename": "key"}}}` (at most 64 KiB and 1000 entries). For `tidy`, `--log` selects the log rule; tidy always writes its own `LINT` event.
+
+## Note-type shadow requests
+
+A vault with `decide.noteType: shadow` queues one best-effort adec `vmem.type.v1` request after a note create commits. The note, caller-supplied type, vault log and write receipt follow the same path as with shadowing off. The request sends the current type, at most 2 KiB of title, description and body excerpt, and a `ko` tag when the excerpt contains Hangul. Each call uses a 500 ms deadline and no retries. A one-shot CLI emits its receipt before the shadow request and may stay alive until the bounded call finishes.
+
+Personal vaults, person notes and notes in the people domain are flagged as PII, as are vaults whose notes policy allows or warns for a PII category. Adec uses on-prem providers for PII requests. vmem withholds text that a deny rule matches, even when a local allow-list exception let the note through. Person or people notes in an org vault with a deny rule also send an empty excerpt.
+
+An edit or lint observation posts the note's observed type as the label, including when the observation arrives while adec is still answering. Pending decisions that have no observation use the caller's type after seven days on the next qualifying vault activity. Failed shadow or label requests have no effect on note operations.

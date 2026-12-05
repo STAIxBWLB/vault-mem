@@ -1,3 +1,4 @@
+import { queueNoteTypeCreate, queueNoteTypeLabels } from "./note-type-shadow.ts";
 import { borrowExpectedRootLock } from "./expected-root.ts";
 import { capturePublicationPath, publishFile, cleanupOwnedFile, PublicationDrift, type PublicationPath } from "./write-files.ts";
 import { anchorIndex, normalizeTarget, noteKey, extractLinks } from "./links.ts";
@@ -335,6 +336,7 @@ function runWrite(home: string, request: WriteRequest, options: WriteOptions & {
   const temps = new Map<string, { fd: number; remove: boolean }>(), publicationPaths = new Map<string, PublicationPath>(), createdDirs: string[] = [], committed: PlannedChange[] = [];
   let changes: PlannedChange[] = [], issues: WriteIssue[] = [], fingerprint: string | undefined, root = "", applied = false, indexUpdated = false;
   let result: WriteReceipt | undefined;
+  let shadow: LogBinding | undefined;
   let appliedPaths: Set<string> | undefined;
   const backups = new Map<string, string>(), backupNames = new Set<string>(), retainedBackups = new Set<string>();
   const retainBackup = (path: string) => {
@@ -563,6 +565,9 @@ function runWrite(home: string, request: WriteRequest, options: WriteOptions & {
       throw error;
     }
     result = { ok: true, applied, issues, changes: receipts(changes), fingerprint, indexUpdated };
+    if (applied && vault.decide?.noteType === "shadow") {
+      shadow = { vault, denyPaths: config.denyPaths ?? [], piiPatterns: config.piiPatterns ?? [], dev: Number(identity.dev), ino: Number(identity.ino) };
+    }
     if (applied && relinkPlan) result.assertions = relinkSubjects(home, { vault: request.vault, from: relinkPlan.from, to: relinkPlan.to, channel: request.channel ?? "cli", planned: relinkPlan.subjects }, { env: options.env, now: options.now });
     if (request.log !== false) {
       const op = request.operation;
@@ -637,6 +642,16 @@ function runWrite(home: string, request: WriteRequest, options: WriteOptions & {
       if (issues.some(issue => issue.severity === "error")) result.ok = false;
       if (result.ok && result.applied) for (const warning of dateWarnings) warning.message = `content was saved; ${warning.message}`;
       if (result.ok && mergePreview) result.merge = mergePreview;
+    }
+  }
+  if (shadow) {
+    if (request.operation.op === "create") {
+      const note = changes.find(change => change.before === null && change.after !== null && change.path.startsWith("notes/"));
+      if (note && note.after !== null) queueNoteTypeCreate(home, shadow, { path: note.path, source: note.after });
+    } else {
+      const notes = changes.flatMap(change => change.before !== null && change.after !== null && change.path.startsWith("notes/")
+        ? [{ path: change.path, source: change.after }] : []);
+      if (notes.length) queueNoteTypeLabels(home, shadow, notes);
     }
   }
   return request?.channel === "mcp" ? boundMcpWriteReceipt(result!) : result!;
