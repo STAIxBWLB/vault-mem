@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- Development: `applyWrite` forwards an injected `now` to its vault log append, so tests that fix the clock get deterministic log lines; callers that pass no clock are unchanged (#397).
+- `applyWrite` forwards its `now` to the vault log append, so a write's log line uses the same clock as its date stamps (#397). `promote-from-amem` passes its command-start clock, so its LEARN line now records the minute the command started, the same clock as `promoted_at`, instead of the minute of the append. Other CLI and MCP writes pass no clock and are unchanged. Tests that fix the clock now get deterministic log lines.
 
 ## [0.22.0] - 2026-12-05
 
