@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-05
+
+- N-1: 0.21.0 and 0.22.0 share the note and spec index files, the enrichment sidecar and the private `graph-layouts/` console cache; 0.21.0 ignores the new private `note-type-shadow/` store. Config: a vault's `decide` bumps an older config to format 7, and later registry writes keep that version even after `decide` is removed; 0.21.0 reads a format 7 config as a newer format, keeps `decide` on its registry writes and does not shadow. `vmem manifest --json` reports `configVersion` 7. MCP: tool names, arguments and receipt fields are unchanged. CLI: commands and options are unchanged; `vmem status` adds a Note type shadow section and, when a vault opts in, the JSON `noteTypeShadow` field.
+
 - Optionally shadow the caller's note type after create with loopback adec and report recent shadow activity. Per-vault `decide.noteType` uses config format 7 (#389).
 - A config written by a newer format may set another `decide.noteType` value: this build keeps it on registry writes and leaves shadowing off instead of refusing the config. The exported `VaultSpec` type follows: `decide.noteType` is typed `unknown`, so TypeScript callers compare it with `"shadow"` before use.
 - Pin `@staix/cli-output` to 0.1.6 and `@staix/agent-hosts` to 0.7.0. The kiro host is not offered as a setup target.

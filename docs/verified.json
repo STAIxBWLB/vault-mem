@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "documents": {
     "README.md": {
-      "verifiedAgainst": "0d2bd7b310fbcd001aaf876242bbce8195a32183",
+      "verifiedAgainst": "f7538a7b82efa6f7400b52af4fc4db4ee71c44c8",
       "paths": [
         "src/",
         "bin/",
@@ -19,7 +19,7 @@
       ]
     },
     "docs/cutover-checklist.md": {
-      "verifiedAgainst": "0d2bd7b310fbcd001aaf876242bbce8195a32183",
+      "verifiedAgainst": "f7538a7b82efa6f7400b52af4fc4db4ee71c44c8",
       "paths": [
         "src/setup.ts",
         "src/registry.ts",
@@ -28,7 +28,7 @@
       ]
     },
     "docs/release-readiness.md": {
-      "verifiedAgainst": "0d2bd7b310fbcd001aaf876242bbce8195a32183",
+      "verifiedAgainst": "f7538a7b82efa6f7400b52af4fc4db4ee71c44c8",
       "paths": [
         "scripts/release-evidence.ts",
         "scripts/release-performance.ts",
@@ -36,11 +36,13 @@
         "scripts/release-tag.ts",
         "scripts/release-ci.ts",
         ".github/workflows/release.yml",
-        "scripts/package-smoke.ts"
+        "scripts/package-smoke.ts",
+        ".github/workflows/check.yml",
+        ".github/workflows/repo-gates.yml"
       ]
     },
     "docs/release-workflow.md": {
-      "verifiedAgainst": "ff8678f0049fb7c60c3c0e30679c1ff97a899968",
+      "verifiedAgainst": "f7538a7b82efa6f7400b52af4fc4db4ee71c44c8",
       "paths": [
         ".github/workflows/release.yml",
         "scripts/release-tag.ts",
@@ -49,7 +51,7 @@
       ]
     },
     "docs/reference/analysis.md": {
-      "verifiedAgainst": "0d2bd7b310fbcd001aaf876242bbce8195a32183",
+      "verifiedAgainst": "f7538a7b82efa6f7400b52af4fc4db4ee71c44c8",
       "paths": [
         "src/",
         "bin/",
@@ -66,7 +68,7 @@
       ]
     },
     "docs/reference/configuration.md": {
-      "verifiedAgainst": "0d2bd7b310fbcd001aaf876242bbce8195a32183",
+      "verifiedAgainst": "f7538a7b82efa6f7400b52af4fc4db4ee71c44c8",
       "paths": [
         "src/",
         "bin/",
@@ -83,7 +85,7 @@
       ]
     },
     "docs/reference/mcp-and-setup.md": {
-      "verifiedAgainst": "0d2bd7b310fbcd001aaf876242bbce8195a32183",
+      "verifiedAgainst": "f7538a7b82efa6f7400b52af4fc4db4ee71c44c8",
       "paths": [
         "src/",
         "bin/",
@@ -100,7 +102,7 @@
       ]
     },
     "docs/reference/promotion-and-sync.md": {
-      "verifiedAgainst": "0d2bd7b310fbcd001aaf876242bbce8195a32183",
+      "verifiedAgainst": "f7538a7b82efa6f7400b52af4fc4db4ee71c44c8",
       "paths": [
         "src/",
         "bin/",
@@ -117,7 +119,7 @@
       ]
     },
     "docs/reference/reads.md": {
-      "verifiedAgainst": "0d2bd7b310fbcd001aaf876242bbce8195a32183",
+      "verifiedAgainst": "f7538a7b82efa6f7400b52af4fc4db4ee71c44c8",
       "paths": [
         "src/",
         "bin/",
@@ -134,7 +136,7 @@
       ]
     },
     "docs/reference/specs.md": {
-      "verifiedAgainst": "0d2bd7b310fbcd001aaf876242bbce8195a32183",
+      "verifiedAgainst": "f7538a7b82efa6f7400b52af4fc4db4ee71c44c8",
       "paths": [
         "src/",
         "bin/",
@@ -151,7 +153,7 @@
       ]
     },
     "docs/reference/writes.md": {
-      "verifiedAgainst": "0d2bd7b310fbcd001aaf876242bbce8195a32183",
+      "verifiedAgainst": "f7538a7b82efa6f7400b52af4fc4db4ee71c44c8",
       "paths": [
         "src/",
         "bin/",
