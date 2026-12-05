@@ -1,6 +1,6 @@
 /** Internal bounded storage for proposal records and binding metadata. */
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, opendirSync, readSync, realpathSync, writeFileSync, type Stats } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { LOCK_FILE, syncDirectory } from "./registry.ts";
 import { capturePublicationPath, cleanupOwnedFile, publishFile } from "./write-files.ts";
@@ -68,7 +68,7 @@ function readBinding(home: string, binding: string, denyPaths: string[] = []): {
   requireAllowed(denyPaths, file);
   directory(root, binding, false, denyPaths);
   const captured = capturePublicationPath(root, file);
-  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const before = fstatSync(fd); validRecordFile(before);
     if (before.size > MAX_BINDING_BYTES) throw new Error("proposal: binding metadata exceeds its bound; inspect the proposal store");
@@ -91,12 +91,12 @@ function readBinding(home: string, binding: string, denyPaths: string[] = []): {
 }
 
 /** Bounded lookup prevents a re-registered vault id from silently choosing another store. */
-export function checkStoredBinding(home: string, vault: string, expected: string, denyPaths: string[] = [], issues: WriteIssue[] = []): boolean {
-  if (!DIGEST.test(expected) || !/^[a-z][a-z0-9-]{0,63}$/.test(vault)) throw new Error("proposal: invalid internal vault binding; inspect the registered vault");
+export function proposalBindings(home: string, denyPaths: string[] = [], issues: WriteIssue[] = []): { vault: string; bindingDigest: string }[] {
   const root = storeRoot(home, denyPaths), base = join(root, "proposals");
   requireAllowed(denyPaths, root, base);
-  try { validateDirectory(base); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return false; throw error; }
-  const parent = capturePublicationPath(root, join(base, ".scan")), dir = opendirSync(base); let count = 0, found = false;
+  try { validateDirectory(base); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return []; throw error; }
+  const parent = capturePublicationPath(root, join(base, ".scan")), dir = opendirSync(base); let count = 0;
+  const found: { vault: string; bindingDigest: string }[] = [];
   try {
     let entry;
     while ((entry = dir.readSync()) !== null) {
@@ -110,12 +110,21 @@ export function checkStoredBinding(home: string, vault: string, expected: string
         issues.push({ code: "PROPOSAL_BINDING_UNREADABLE", severity: "warning", message: `proposal binding ${entry.name}: metadata is incomplete, linked or corrupt; inspect the proposal store and retry after concurrent writes finish` });
         continue;
       }
-      if (binding.vault === vault && binding.bindingDigest !== expected) issues.push({ code: "PROPOSAL_ORPHANED_BINDING", severity: "warning", message: "vault root identity changed; old proposals remain bound to the previous root; restore that root or inspect the proposal store" });
-      if (binding.vault === vault && binding.bindingDigest === expected) found = true;
+      found.push(binding);
     }
   } finally { dir.closeSync(); }
   if (JSON.stringify(parent.parents) !== JSON.stringify(capturePublicationPath(root, join(base, ".scan")).parents)) throw new Error("proposal: store path changed during binding lookup; inspect the configured home");
   return found;
+}
+
+export function checkStoredBinding(home: string, vault: string, expected: string, denyPaths: string[] = [], issues: WriteIssue[] = []): boolean {
+  if (!DIGEST.test(expected) || !/^[a-z][a-z0-9-]{0,63}$/.test(vault)) throw new Error("proposal: invalid internal vault binding; inspect the registered vault");
+  const bindings = proposalBindings(home, denyPaths, issues).filter(binding => binding.vault === vault);
+  if (bindings.some(binding => binding.bindingDigest !== expected)) issues.push({
+    code: "PROPOSAL_ORPHANED_BINDING", severity: "warning",
+    message: `vault root identity changed; old proposals remain bound to the previous root; run vmem vaults rebind ${vault} to preview recovery`,
+  });
+  return bindings.some(binding => binding.bindingDigest === expected);
 }
 
 function publishNew(root: string, dir: string, file: string, bytes: Uint8Array, denyPaths: string[] = []): void {
@@ -132,7 +141,7 @@ function publishNew(root: string, dir: string, file: string, bytes: Uint8Array, 
 export function readStoredProposal(home: string, binding: string, id: string, denyPaths: string[] = []): ProposalRecord {
   const { root, file } = recordFile(home, binding, id, false, denyPaths), captured = capturePublicationPath(root, file);
   let fd: number;
-  try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW); }
+  try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") throw Object.assign(new Error("proposal: id not found; use proposal list to find an existing id"), { code: "ENOENT" });
     throw new Error("proposal: record is linked or unreadable; inspect the proposal store before retrying", { cause: error });
@@ -206,7 +215,7 @@ function evidenceFile(home: string, binding: string, id: string, fingerprint: st
 export function readStoredEvidence(home: string, binding: string, id: string, fingerprint: string, denyPaths: string[] = []): ProposalExecutionEvidence | null {
   const { root, file } = evidenceFile(home, binding, id, fingerprint, denyPaths), captured = capturePublicationPath(root, file);
   let fd: number;
-  try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW); }
+  try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw new Error("proposal: execution evidence is linked or unreadable; inspect the proposal store", { cause: error }); }
   try {
     const before = fstatSync(fd); validRecordFile(before);
@@ -252,7 +261,7 @@ function reasonFile(home: string, binding: string, id: string, digest: string, d
 export function readStoredReason(home: string, binding: string, id: string, digest: string, denyPaths: string[] = []): string {
   const { root, file } = reasonFile(home, binding, id, digest, denyPaths), captured = capturePublicationPath(root, file);
   let fd: number;
-  try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW); }
+  try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
   catch (error) { throw new Error("proposal: rejection reason record is missing, linked or unreadable; inspect the proposal store", { cause: error }); }
   try {
     const before = fstatSync(fd); validRecordFile(before);
@@ -302,7 +311,7 @@ export function replaceStoredProposal(home: string, binding: string, id: string,
   let published = false;
   try { withStoreLock(home, false, root => {
     const { file } = recordFile(root, binding, id, false, denyPaths), dir = directory(root, binding, false, denyPaths);
-    const sourceFd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+    const sourceFd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const before = fstatSync(sourceFd); validRecordFile(before);
       const current = readStoredProposal(root, binding, id, denyPaths);
@@ -331,4 +340,56 @@ export function replaceStoredProposal(home: string, binding: string, id: string,
     if (published) throw new Error("proposal: record update was published but finalization failed; inspect the proposal store before retrying", { cause: error });
     throw error;
   }
+}
+
+/** Fingerprint every stored file and optionally write a fully rebound copy into a private stage. */
+export function snapshotProposalRebind(home: string, vault: string, from: string, to: string, deny: string[], stage?: string) {
+  const root = storeRoot(home, deny), source = directory(root, from, false, deny);
+  const metadata = readBinding(root, from, deny);
+  if (metadata.vault !== vault) throw new Error("proposal: orphan belongs to another vault; inspect the proposal binding");
+  const issues: WriteIssue[] = [], ids = listStoredProposalIds(root, from, deny, issues);
+  if (issues.length) throw new Error("proposal: orphan contains unrecognized files; inspect and back up the proposal store before rebinding");
+  const hash = createHash("sha256"), seen = new Set<string>(), records = new Set(ids), reasons = new Set<string>();
+  const add = (name: string, before: Uint8Array, after: Uint8Array) => {
+    hash.update(name).update("\0").update(createHash("sha256").update(before).digest());
+    seen.add(name);
+    if (stage) publishNew(root, stage, join(stage, name), after, deny);
+  };
+  const bindingBytes = (bindingDigest: string) => Buffer.from(JSON.stringify({ schemaVersion: 1, vault, bindingDigest }));
+  add("binding.json", bindingBytes(from), bindingBytes(to));
+  for (const id of ids) {
+    const record = readStoredProposal(root, from, id, deny);
+    if (record.vault !== vault) throw new Error("proposal: orphan record names a different vault; inspect the proposal binding");
+    add(`${id}.json`, encodeProposalRecord(record), encodeProposalRecord({ ...record, bindingDigest: to }));
+    if (record.decisionReasonRef) reasons.add(`${id}.${record.decisionReasonRef}.reason.json`);
+  }
+  const dir = opendirSync(source), extras: string[] = [];
+  try {
+    for (let item = dir.readSync(), count = 0; item; item = dir.readSync()) {
+      if (++count > 10001) throw new Error("proposal: orphan exceeds its file bound; inspect the proposal store");
+      if (!seen.delete(item.name)) extras.push(item.name);
+    }
+  } finally { dir.closeSync(); }
+  if (seen.size) throw new Error("proposal: orphan changed while reading; stop concurrent writers and preview again");
+  for (const name of extras.sort()) {
+    const [id, digest, kind] = name.split(".");
+    if (!id || !digest || !records.has(id)) throw new Error("proposal: orphan contains evidence without its proposal; inspect the proposal store");
+    if (kind === "reason") {
+      const reason = { schemaVersion: 1 as const, id, digest, reason: readStoredReason(root, from, id, digest, deny) };
+      add(name, encodeProposalReason({ ...reason, bindingDigest: from }), encodeProposalReason({ ...reason, bindingDigest: to }));
+      reasons.delete(name);
+    } else {
+      const evidence = readStoredEvidence(root, from, id, digest, deny);
+      if (!evidence) throw new Error("proposal: orphan execution evidence disappeared; stop concurrent writers and preview again");
+      add(name, encodeProposalEvidence(evidence), encodeProposalEvidence({ ...evidence, bindingDigest: to }));
+    }
+  }
+  if (reasons.size) throw new Error("proposal: orphan rejection reason is missing; inspect the proposal store before rebinding");
+  return { source, fingerprint: hash.digest("hex"), count: ids.length };
+}
+
+export function proposalRebindTarget(home: string, target: string, deny: string[]): string {
+  const root = storeRoot(home, deny), base = join(root, "proposals"), path = join(base, target);
+  requireAllowed(deny, base, path);
+  return path;
 }

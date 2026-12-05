@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Add fingerprint-bound recovery of orphaned proposal and enrichment stores with `vmem vaults rebind`, and report orphaned or unresolved local state in doctor (#406).
+
 ## [0.22.1] - 2026-12-05
 
 - `applyWrite` forwards its `now` to the vault log append, so a write's log line uses the same clock as its date stamps (#397). `promote-from-amem` passes its command-start clock, so its LEARN line now records the minute the command started, the same clock as `promoted_at`, instead of the minute of the append. Other CLI and MCP writes pass no clock and are unchanged. Tests that fix the clock now get deterministic log lines.

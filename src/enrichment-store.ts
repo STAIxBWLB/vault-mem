@@ -1,6 +1,6 @@
 import { borrowExpectedRootLock } from "./expected-root.ts";
 /** Bounded, vault-bound local enrichment storage. No model is called here. */
-import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, fsyncSync, ftruncateSync, lstatSync, mkdirSync, openSync, opendirSync, readSync, realpathSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
@@ -87,8 +87,8 @@ function location(home: string, vault: VaultSpec, roots: VaultSpec[], denyPaths:
   if (!stat.isDirectory() || stat.isSymbolicLink() || realpathSync(vault.path) !== vault.path || isDenied(vault.path, denyPaths)) fail("vault root is linked, changed or denied; inspect the registry and policy");
   const binding = hash(JSON.stringify([vault.id, vault.path, stat.dev, stat.ino]));
   const dir = join(root, "enrichment"), stem = join(dir, binding);
-  const legacy = `${stem}.json`, base = `${stem}.base`, delta = `${stem}.delta`;
-  if ([dir, legacy, base, delta].some(file => isDenied(file, denyPaths))) fail("sidecar is denied; inspect configured deny paths");
+  const legacy = `${stem}.json`, base = `${stem}.base`, delta = `${stem}.delta`, owner = `${stem}.owner`;
+  if ([dir, legacy, base, delta, owner].some(file => isDenied(file, denyPaths))) fail("sidecar is denied; inspect configured deny paths");
   if (create) {
     try { mkdirSync(dir, { mode: 0o700 }); syncDirectory(root); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
@@ -97,7 +97,7 @@ function location(home: string, vault: VaultSpec, roots: VaultSpec[], denyPaths:
     const d = lstatSync(dir);
     if (!d.isDirectory() || d.isSymbolicLink() || (d.mode & 0o077) !== 0 || (typeof process.getuid === "function" && d.uid !== process.getuid())) fail("sidecar directory is linked or not private; inspect VMEM_HOME/enrichment");
   } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT" || create) throw error; }
-  return { root, dir, legacy, base, delta, binding };
+  return { root, dir, legacy, base, delta, owner, binding };
 }
 type Location = ReturnType<typeof location>;
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
@@ -254,7 +254,7 @@ function encodeFrame(frame: DeltaFrame): Buffer {
   payload.copy(bytes, FRAME_HEADER);
   return bytes;
 }
-function compact(loc: Location, store: EnrichmentStore, checkpoint: number, denyPaths: string[]): void {
+function compact(loc: Location, store: EnrichmentStore, checkpoint: number, denyPaths: string[], kind: "rename" | "link" = "rename"): void {
   const records = store.records.map(record => encodeRecord(record, record.kind === "embedding" ? store.dimension : undefined));
   const bytes = Buffer.from(JSON.stringify({ ...store, records, checkpoint }));
   if (bytes.length > MAX_ENRICHMENT_STORE_BYTES) fail("compacted sidecar exceeds the byte limit; reduce stored records before retrying");
@@ -264,7 +264,7 @@ function compact(loc: Location, store: EnrichmentStore, checkpoint: number, deny
   try {
     writeFileSync(out, bytes);
     fsyncSync(out);
-    publishFile(captured, { kind: "rename", temp }, () => {});
+    publishFile(captured, { kind, temp }, () => {});
     // The checkpoint must be durable before the caller can discard the replayed prefix.
     syncDirectory(loc.dir);
   } finally {
@@ -357,6 +357,7 @@ export function writeEnrichmentRecord(home: string, vault: VaultSpec, record: En
       syncDirectory(loc.dir);
     }
 
+    recordOwner(loc, vault.id, denyPaths);
     const delta = openDelta(loc, state.deltaStamp);
     try {
       let { validBytes, frames } = state;
@@ -401,4 +402,77 @@ export function writeEnrichmentRecord(home: string, vault: VaultSpec, record: En
   if (!published) fail("sidecar was not published; inspect the local store before retrying");
   if (failure) issues.push("sidecar was published but finalization failed; inspect the local store before retrying");
   return { applied: true, issues };
+}
+
+function boundLocation(current: Location, binding: string, deny: string[]): Location {
+  if (!digest.test(binding)) fail("invalid sidecar binding; use a digest from vmem doctor");
+  const stem = join(current.dir, binding);
+  const paths = { legacy: `${stem}.json`, base: `${stem}.base`, delta: `${stem}.delta`, owner: `${stem}.owner` };
+  if (Object.values(paths).some(path => isDenied(path, deny))) fail("sidecar binding is denied; inspect the configured deny paths");
+  return { ...current, ...paths, binding };
+}
+
+function ownerOf(loc: Location): string | undefined {
+  const raw = readSegment(loc, loc.owner, 4096);
+  if (!raw) return undefined;
+  const record = parseJson(raw);
+  if (!object(record) || Object.keys(record).sort().join(",") !== "binding,vault" ||
+      record.binding !== loc.binding || typeof record.vault !== "string" || !/^[a-z][a-z0-9-]{0,31}$/.test(record.vault))
+    fail("sidecar owner metadata is invalid; inspect the local enrichment store");
+  return record.vault;
+}
+
+function recordOwner(loc: Location, vault: string, deny: string[]): void {
+  const owner = ownerOf(loc);
+  if (owner === vault) return;
+  if (owner !== undefined) fail("sidecar belongs to another vault; inspect the local enrichment store");
+  const captured = capturePublicationPath(loc.root, loc.owner), temp = join(loc.dir, `.enrichment-${randomUUID()}.tmp`);
+  if (isDenied(temp, deny)) fail("temporary sidecar is denied; inspect configured deny paths");
+  const fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  try {
+    writeFileSync(fd, JSON.stringify({ binding: loc.binding, vault }));
+    fsyncSync(fd);
+    publishFile(captured, { kind: "link", temp }, () => {});
+    syncDirectory(loc.dir);
+  } finally { try { cleanupOwnedFile(temp, fd); } finally { closeSync(fd); } }
+}
+
+export function enrichmentBindings(home: string, vault: VaultSpec, roots: VaultSpec[], deny: string[]) {
+  const target = location(home, vault, roots, deny, false), bindings = new Set<string>();
+  const targetOwner = ownerOf(target);
+  if (targetOwner !== undefined && targetOwner !== vault.id) fail("current sidecar belongs to another vault; inspect the local enrichment store");
+  let entries;
+  try { entries = opendirSync(target.dir); } catch (error) {
+    if (missing(error)) return { target, sources: [] };
+    throw error;
+  }
+  try {
+    for (let item = entries.readSync(), count = 0; item; item = entries.readSync()) {
+      if (++count > 2048) fail("too many sidecar entries to inspect; inspect the local enrichment store");
+      const match = /^([a-f0-9]{64})\.(base|delta|json)$/.exec(item.name);
+      if (match) bindings.add(match[1]!);
+    }
+  } finally { entries.closeSync(); }
+  return { target, sources: [...bindings].sort().map(binding => {
+    const loc = boundLocation(target, binding, deny);
+    return { binding, owner: ownerOf(loc) };
+  }) };
+}
+
+export function snapshotEnrichmentRebind(target: Location, from: string, deny: string[]) {
+  const source = boundLocation(target, from, deny);
+  const state = readFile(source);
+  const paths = [source.base, source.legacy, source.delta, source.owner].filter(path => stamp(path) !== "missing");
+  if (!paths.length) fail("orphan sidecar is missing; inspect the local enrichment store");
+  const fingerprint = hash(JSON.stringify([state.baseStamp, state.legacyStamp, state.deltaStamp, stamp(source.owner)]));
+  return { paths, fingerprint, count: state.store.records.length };
+}
+
+export function publishEnrichmentRebind(target: Location, from: string, deny: string[]): void {
+  const source = boundLocation(target, from, deny), state = readFile(source);
+  compact(target, { ...state.store, binding: target.binding }, 0, deny, "link");
+}
+
+export function recordEnrichmentRebindOwner(target: Location, vault: string, deny: string[]): void {
+  recordOwner(target, vault, deny);
 }
