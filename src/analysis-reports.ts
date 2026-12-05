@@ -11,7 +11,7 @@ import { appendLog } from "./vault-log.ts";
 import type { AnalysisSnapshot } from "./analysis-types.ts";
 import type { WriteReceipt } from "./write-types.ts";
 import { applyWrite, sha256 } from "./writer.ts";
-import { analysisInput } from "./analysis-input.ts";
+import { analysisInput, observeLintTypes } from "./analysis-input.ts";
 import { lintVault } from "./vault-lint.ts";
 import { buildGraph, graphReport } from "./vault-graph.ts";
 
@@ -29,7 +29,8 @@ function trend(snapshot: AnalysisSnapshot, nodes: number, edges: number, communi
   return lines.join("\n")+"\n";
 }
 export function writeAnalysisReports(home: string, request: AnalysisRequest, env: NodeJS.ProcessEnv = runtimeEnv()) {
-  const {snapshot,vault,config,identity} = analysisInput(home,request.vault,{today:request.today,expectedVault:request.expectedVault,...(request.kind === "lint" ? {hints:true} : {})});
+  const input = analysisInput(home,request.vault,{today:request.today,expectedVault:request.expectedVault,...(request.kind === "lint" ? {hints:true} : {})});
+  const {snapshot,vault,config,identity} = input;
   if (request.workspace && request.kind !== "graph") throw new Error("workspace is only supported for graph build");
   const work = request.workspace ? workspaceInput(snapshot,vault,config) : undefined;
   const binding = {vault,denyPaths:config.denyPaths ?? [],piiPatterns:config.piiPatterns ?? [],dev:Number(identity.dev),ino:Number(identity.ino)};
@@ -76,5 +77,6 @@ export function writeAnalysisReports(home: string, request: AnalysisRequest, env
   const complete = receipts.length === outputs.length && receipts.every(r => r.ok);
   unchanged();
   const log = complete ? appendLog(home,{vault:request.vault,channel:request.channel,event:{type:request.kind === "lint" ? "LINT" : "GRAPH",project:"-",source:"vmem",dest:outputs[0]!.path,note:request.kind === "lint" ? "Vault lint report" : request.workspace ? "Workspace graph" : "Vault graph reports"}},{env,binding}) : undefined;
+  if (request.kind === "lint") observeLintTypes(home, input, request.note);
   return {ok:complete && log?.ok === true,applied:receipts.some(r => r.applied),summary,paths:outputs.map(o => o.path),receipts,log};
 }

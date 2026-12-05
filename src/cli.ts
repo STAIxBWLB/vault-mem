@@ -1,3 +1,4 @@
+import { noteTypeStatus } from "./note-type-shadow.ts";
 import { SKILL_NAMES } from "./skills-install.ts";
 import { MCP_ENV_KEYS, runtimeEnv } from "./runtime.ts";
 import { agentMemInfo } from "./platform.ts";
@@ -209,7 +210,9 @@ function runWith(args: string[], env: NodeJS.ProcessEnv, text: TextOptions = PLA
       });
       const sources = command === "doctor" && config.specs !== undefined ? specStatus(home.home, env) : undefined;
       const healthy = vaults.every(v => v.healthy && (!v.checks || Object.values(v.checks).every(check => check.ok))) && (!sources || sources.every(source => source.healthy));
-      const status: StatusResult = { ...home, version, agentMem: agentMemInfo, healthy, vaults, ...(config.specs !== undefined ? { specs: sources ?? config.specs } : {}) };
+      const shadow = command === "status" && config.vaults.some(vault => vault.decide?.noteType === "shadow")
+        ? config.vaults.map(vault => ({ vault: vault.id, ...noteTypeStatus(home.home, vault, config) })) : undefined;
+      const status: StatusResult = { ...home, version, agentMem: agentMemInfo, healthy, vaults, ...(shadow ? { noteTypeShadow: shadow } : {}), ...(config.specs !== undefined ? { specs: sources ?? config.specs } : {}) };
       result = status;
       render = () => command === "doctor" ? renderDoctor(status, text) : renderStatus(status, text);
       if (command === "doctor" && !healthy) code = 1;

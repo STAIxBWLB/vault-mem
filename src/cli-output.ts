@@ -18,7 +18,7 @@ type Check = { ok: boolean; issue?: string };
 export type VaultRow = Omit<VaultSpec, "pii"> & { pii: string; healthy?: boolean; issue?: string; checks?: Record<string, Check>;
   tidy?: { pending: Record<string, number>; notes: number; unparsable: string[]; hint: string } };
 export type SpecRow = SpecSourceSpec & { healthy?: boolean; issue?: string };
-export interface StatusResult extends ResolvedHome { version: string; agentMem?: { version: string; hostApi: number; hostApiMin: number }; healthy: boolean; vaults: VaultRow[]; specs?: SpecRow[] }
+export interface StatusResult extends ResolvedHome { version: string; agentMem?: { version: string; hostApi: number; hostApiMin: number }; healthy: boolean; vaults: VaultRow[]; specs?: SpecRow[]; noteTypeShadow?: { vault: string; enabled: boolean; sent: number; abstained: number; failed: number }[] }
 export interface Manifest { name: string; version: string; configVersion: number; mcp: { server: string; shared?: boolean; env?: string[]; tools: (string | { name: string; readOnly: boolean })[] }; commands: string[]; skills: string[]; instructionBlock: string }
 
 const report = (name: string, o: TextOptions) => new Report(o.columns, o.ascii).header("vmem", name);
@@ -34,6 +34,11 @@ export function renderStatus(r: StatusResult, o: TextOptions): string {
   out.section("Vaults");
   if (r.vaults.length) out.table(["Vault", "Kind", "Write", "PII", "Health", "Path"], r.vaults.map(v => [v.id, v.kind, v.write, v.pii, v.healthy ? "ok" : "failed", v.path]));
   else out.note(NO_VAULTS).next("vmem help vaults add");
+  if (r.vaults.length) {
+    const shadow = r.noteTypeShadow ?? r.vaults.map(vault => ({ vault: vault.id, enabled: false, sent: 0, abstained: 0, failed: 0 }));
+    out.section("Note type shadow").table(["Vault", "Mode", "Sent", "Abstained", "Failed"],
+      shadow.map(row => [row.vault, row.enabled ? "shadow" : "off", String(row.sent), String(row.abstained), String(row.failed)]));
+  }
   out.section("Spec sources");
   if (r.specs?.length) out.table(["Source", "Write", "PII", "Path"], r.specs.map(s => [s.id, s.write, s.pii, s.path]));
   else out.note("no spec sources registered").next("vmem help specs add");

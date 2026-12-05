@@ -12,6 +12,7 @@ import { moveSourcePath } from "./write-operations.ts";
 import { evidenceProblem } from "./evidence.ts";
 
 const TYPES = new Set(["insight", "decision", "observation", "person", "project", "method", "moc", "reference"]);
+export const NOTE_TYPES: ReadonlySet<string> = TYPES;
 const CONFIDENCE = new Set(["proven", "likely", "experimental"]);
 const STATUS = new Set(["active", "superseded", "archived"]);
 const CATEGORY = new Set(["gap", "prompt", "workflow"]);

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Optionally shadow the caller's note type after create with loopback adec and report recent shadow activity. Per-vault `decide.noteType` uses config format 7 (#389).
+
 ## [0.21.0] - 2026-12-04
 
 - N-1: 0.20.0 and 0.21.0 share the note and spec index files, the enrichment sidecar, the private `graph-layouts/` console cache and config format 6. MCP: tool names, arguments and receipt fields are unchanged. CLI: commands and options are unchanged. `vmem manifest --json` adds `skills`; a consumer that rejects unknown manifest keys must accept it. On suite-managed hosts, setup now reports skills as asuite-managed on apply, hands over unmodified vmem skill copies on undo while keeping the MCP entry, receipt and console manifest, and leaves the console manifest to asuite when any selected host is suite-managed.
