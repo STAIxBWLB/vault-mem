@@ -47,6 +47,6 @@ function inspectSkills(dir: string) {
 }
 inspectSkills(join(root, "skills"));
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-if (JSON.stringify(pkg.dependencies) !== JSON.stringify({ "@staix/agent-hosts": "0.7.0", "@staix/agent-mem": ">=0.33.0 <1.0.0", "@staix/cli-output": "0.1.6", "@staix/mcp-stdio": "1.2.1" })) errors.push("runtime dependencies must be exactly @staix/agent-mem >=0.33.0 <1.0.0, @staix/cli-output 0.1.6 and @staix/mcp-stdio 1.2.1, plus @staix/agent-hosts 0.7.0");
+if (JSON.stringify(pkg.dependencies) !== JSON.stringify({ "@staix/agent-hosts": "0.7.0", "@staix/agent-mem": ">=0.33.0 <1.0.0", "@staix/cli-output": "0.1.6", "@staix/mcp-stdio": "1.2.1" })) errors.push("runtime dependencies must be exactly @staix/agent-mem >=0.33.0 <1.0.0, @staix/cli-output 0.1.6 and @staix/mcp-stdio 1.2.1, plus @staix/agent-hosts 0.7.0; restore these pins in package.json and run bun install, or for an intended pin change update scripts/check-boundary.ts and the test/foundation.test.ts fixture in the same change");
 if (errors.length) { console.error(errors.join("\n")); process.exit(1); }
 console.log("boundary: ok");

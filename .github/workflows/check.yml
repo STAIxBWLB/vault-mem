@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    types: [opened, edited, synchronize, reopened, labeled]
+    types: [opened, synchronize, reopened, labeled]
 permissions:
   contents: read
 concurrency:
@@ -44,29 +44,21 @@ jobs:
       - run: bun run check
       - run: npm pack --dry-run --ignore-scripts
 
-  closing-refs:
-    if: github.event_name == 'pull_request'
-    permissions:
-      contents: read
-      pull-requests: read
-    uses: STAIxBWLB/repo-tools/.github/workflows/closing-refs.yml@82424e6db25023884254f7dd2325189b8e6b931f
-
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [check, closing-refs]
+    needs: [check]
     runs-on: ubuntu-latest
     timeout-minutes: 1
     steps:
       - name: Require every gating job to succeed
         env:
           RESULTS: ${{ toJSON(needs) }}
-          EVENT: ${{ github.event_name }}
         run: |
           node --input-type=module <<'NODE'
-          const jobs = JSON.parse(process.env.RESULTS);
-          if (jobs.check.result !== 'success' ||
-              (process.env.EVENT === 'pull_request' && jobs['closing-refs'].result !== 'success')) {
-            throw new Error('Every applicable gating job must succeed, including all matrix legs and the PR closing-reference check');
+          const jobs = Object.entries(JSON.parse(process.env.RESULTS));
+          const failed = jobs.filter(([, job]) => job.result !== 'success').map(([name, job]) => `${name} (${job.result})`);
+          if (!jobs.length || failed.length) {
+            throw new Error(`Gating job did not succeed: ${failed.join(', ') || 'none ran'}. Open the failed matrix leg in this run, fix the failure and push, or re-run the jobs if they were cancelled or skipped.`);
           }
           NODE

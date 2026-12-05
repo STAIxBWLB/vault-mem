@@ -1,0 +1,15 @@
+name: Repository gates
+# Separate from Check so a PR title or body edit reruns only this read-only job, not the check matrix.
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+permissions: {}
+concurrency:
+  group: repo-gates-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  closing-refs:
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: STAIxBWLB/repo-tools/.github/workflows/closing-refs.yml@29b687288ffd78e0139cc13cf0a2fd488a137a3e # v0.1.3
