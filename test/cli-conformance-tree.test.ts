@@ -44,7 +44,7 @@ mkdirSync(join(repo, "docs"), { recursive: true });
 writeFileSync(join(repo, "SPEC.md"), "---\nid: root\ntype: goal\ntitle: Synthetic root\n---\n# Root\n\nSynthetic spec body.\n");
 git(repo, "init", "-q"); git(repo, "add", "-A"); git(repo, "commit", "-qm", "spec");
 addVault(home, { id: "mine", path: vault, kind: "personal", write: "cli" });
-addVault(home, { id: "team", path: org, kind: "org", write: "cli" });
+addVault(home, { id: "team", path: org, kind: "org", write: "cli", enrichment: { enabled: true } });
 writeFileSync(join(root, "draft.md"), note("Draft", "Draft body."));
 writeFileSync(join(root, "batch.json"), JSON.stringify({ ops: [{ op: "declare", subject: "s:alpha", note: "notes/alpha.md" }, { op: "assert", subject: "s:alpha", relation: "status", value: "active", kind: "state", from: "2026-01-01", to: "open", source: ["mem:synthetic"] }] }));
 const proposalFile = (path: string) => { const file = join(root, `${path}.json`); writeFileSync(file, JSON.stringify({ op: "create", path, frontmatter: { type: "insight", domain: "research", description: "Synthetic finding.", topics: ["[[research]]"], source: "https://example.invalid/source", evidence: [{ source: "https://example.invalid/source", sha256: "a".repeat(64), quote: "Synthetic quote" }] }, body: `# ${path}\n\nSynthetic.\n\n## Topics\n\n- [[research]]\n` })); return file; };
@@ -133,6 +133,7 @@ const CASES: { name: string; args: string[]; kind: Kind }[] = [
   { name: "setup", args: ["setup", "claude", "--root", pkg], kind: "other" },
   { name: "manifest", args: ["manifest"], kind: "view" },
   { name: "vaults add", args: ["vaults", "add", "extra", extra, "--kind", "personal", "--write", "cli"], kind: "other" },
+  { name: "enrichment prune", args: ["enrichment", "prune", "team"], kind: "other" },
   { name: "vaults rebind", args: ["vaults", "rebind", "team"], kind: "other" },
   { name: "vaults remove", args: ["vaults", "remove", "team"], kind: "other" },
   { name: "specs remove", args: ["specs", "remove", "app"], kind: "other" },

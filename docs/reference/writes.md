@@ -2,7 +2,7 @@
 
 Use `--expected-root /absolute/vault` with a vault write to require the canonical registered root to match the path you previewed. Both paths are resolved through symlinks. The registry lock keeps the vault binding fixed until the operation finishes. A mismatch returns `VAULT_DRIFT` before any write. Check `vmem vaults list`, then preview again. Relative paths are invalid. Omit the flag to use the current registration as before.
 
-The flag is available on `new`, `append`, `patch`, `frontmatter`, `link`, `supersede`, `merge`, `move`, `delete`, `tidy`, `report`, `assert`, `assertions purge`, `log append`, proposal mutations, `lint --write`, `graph build`, `promote-from-amem`, `promote`, `sync`, `settings`, `vaults pii`, `vaults rebind` and `vaults remove`. For `promote`, it binds the `--to` vault. Keep the flag when confirming. Host setup, spec sources and registration of a new vault have no existing vault binding to check.
+The flag is available on `new`, `append`, `patch`, `frontmatter`, `link`, `supersede`, `merge`, `move`, `delete`, `tidy`, `report`, `assert`, `assertions purge`, `log append`, proposal mutations, `enrichment prune`, `lint --write`, `graph build`, `promote-from-amem`, `promote`, `sync`, `settings`, `vaults pii`, `vaults rebind` and `vaults remove`. For `promote`, it binds the `--to` vault. Keep the flag when confirming. Host setup, spec sources and registration of a new vault have no existing vault binding to check.
 
 Read before a note write, assertion append, merge, move, delete or tidy, before interpreting a write receipt or issue code, or before appending to the vault log.
 
