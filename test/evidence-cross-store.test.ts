@@ -266,3 +266,14 @@ test("the CLI marks verified_amem as ok, like the other verified statuses", asyn
   const text = evidenceText(await crossStoreEvidenceReport(f.spec("mine"), "c", loadRegistry(f.home), f.reader), { color: false, ascii: true, columns: 80 } as TextOptions);
   expect(text).toMatch(/\n  ok 0: verified_amem; /);
 });
+
+test("same-vault evidence is verified without cross-store and keeps the same status with it", async () => {
+  const f = fixture(), mine = f.spec("mine");
+  f.cite(f.mine, "local", [{ source: "vault:mine/lantern", sha256: sha(SIBLING), quote: "Lanterns guide" }]);
+  const plain = evidenceReport(mine, "local");
+  expect(plain.evidence[0]).toMatchObject({ source: "vault:mine/lantern", status: "verified", kind: "path" });
+  expect(await crossStoreEvidenceReport(mine, "local", loadRegistry(f.home))).toEqual(plain);
+  symlinkSync(join(f.mine, "lantern.md"), join(f.mine, "linked.md"));
+  f.cite(f.mine, "local", [{ source: "vault:mine/linked", sha256: sha(SIBLING), quote: "Lanterns guide" }]);
+  expect(evidenceReport(mine, "local").evidence[0]).toMatchObject({ status: "unsupported", reason: "outside_vault" });
+});

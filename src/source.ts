@@ -45,3 +45,10 @@ export function missingSourceWarnings(value:unknown,root:string|undefined):strin
   const missing=new Set(sourceReferences(value).filter(ref=>ref.kind==="path"&&!existsSync(resolve(root,ref.value))).map(ref=>ref.value));
   return [...missing].map(path=>`source path does not exist: ${path}`);
 }
+
+/** Parse the established flat vault-reference form without changing stored source strings. */
+export function vaultSourceTarget(source: string): { kind: "vault"; vault: string; stem: string } | undefined {
+  const match = /^vault:([A-Za-z0-9][A-Za-z0-9_-]{0,63})\/([^/\\\0]{1,200})$/.exec(source);
+  if (match && !match[2]!.startsWith(".")) return { kind: "vault", vault: match[1]!, stem: match[2]!.replace(/\.md$/, "") };
+  return undefined;
+}

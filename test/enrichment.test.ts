@@ -311,3 +311,48 @@ test("hybrid fallback excludes a note denied after it was indexed", async () => 
     } finally { index.close(); }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+for (const withRegistry of [false, true]) {
+  test(`vault-relative assertion and enrichment evidence verifies ${withRegistry ? "with" : "without"} a project registry`, async () => {
+    const { appendAssertions, readJournal } = await import("../src/assertions.ts");
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "vmem-vault-evidence-")));
+    try {
+      const home = join(root, "home"), vault = join(root, "vault"), notes = join(vault, "notes");
+      mkdirSync(notes, { recursive: true });
+      const note = "# Alpha\n\nA unique synthetic quote.\n";
+      writeFileSync(join(notes, "alpha.md"), note);
+      const registry = join(root, "registry.yaml");
+      if (withRegistry) {
+        writeFileSync(join(root, "workspace.config.yaml"), "{}");
+        writeFileSync(registry, "projects: []\n");
+      }
+      addVault(home, { id: "mine", path: vault, kind: "personal", write: "mcp", enrichment: { enabled: true }, ...(withRegistry ? { registry } : {}) });
+      const sha256 = createHash("sha256").update(note).digest("hex");
+      const evidence = { source: "vault:mine/alpha", quote: "A unique synthetic quote.", sha256 };
+      const fact = (subject: string, source = evidence) => ({
+        op: "assert", subject, relation: "status", value: "active", kind: "state", from: "2026", to: "open", evidence: [source],
+      });
+      const invalid = appendAssertions(home, { vault: "mine", ops: [
+        { op: "declare", subject: "s:invalid" }, fact("s:invalid", { ...evidence, sha256: "0".repeat(64) }),
+      ] });
+      expect(invalid).toMatchObject({ applied: false, issues: [expect.objectContaining({ code: "EVIDENCE", message: expect.stringContaining("sha_mismatch") })] });
+      expect(appendAssertions(home, { vault: "mine", ops: [{ op: "declare", subject: "s:direct" }, fact("s:direct")] })).toMatchObject({ ok: true, applied: true });
+      expect(intakeEnrichment(home, {
+        vault: "mine", path: "alpha", contentHash: sha256, kind: "fact", producer: { skill: "fixture", version: "1", model: "test" },
+        createdAt: "2026-12-06T00:00:00.000Z", channel: "mcp",
+        value: [{ op: "declare", subject: "s:intake" }, fact("s:intake")],
+      })).toMatchObject({ ok: true, applied: true });
+      if (withRegistry) {
+        expect(appendAssertions(home, { vault: "mine", ops: [
+          { op: "declare", subject: "s:workspace" }, fact("s:workspace", { ...evidence, source: "work/vault/notes/alpha.md" }),
+        ] })).toMatchObject({ ok: true, applied: true });
+      }
+      const journal = readJournal(vault).segments.flatMap(segment => segment.entries);
+      const sources = journal.flatMap(entry => entry.payload?.evidence ?? []);
+      expect(sources).toEqual([
+        { ...evidence, status: "verified" }, { ...evidence, status: "verified" },
+        ...(withRegistry ? [{ ...evidence, source: "vault/notes/alpha.md", status: "verified" }] : []),
+      ]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+}

@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - Preview and archive old decided proposals with `vmem proposal prune` before the listing bound (#404).
+- Verify same-vault evidence references against the registered vault root, including standalone vaults (#405).
 
 - Preview and prune obsolete enrichment records with `vmem enrichment prune`, and show live usage against both caps in status (#403).
 
