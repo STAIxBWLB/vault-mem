@@ -381,6 +381,7 @@ test("an invalid owner file leaves other unassigned sidecars reported", () => {
     expect(warnings[0]!.message).toContain("c".repeat(64));
     expect(warnings[1]!.message).toContain(f.old);
     expect(warnings[1]!.message).not.toContain("c".repeat(64));
+    expect(warnings[1]).toMatchObject({ next: expect.stringMatching(/^Resolve the storage verification warning first/) });
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
@@ -390,6 +391,21 @@ test("doctor on a home that does not exist yet reports no storage warning", () =
     const doctor = JSON.parse(run(["doctor", "--json"], { VMEM_HOME: join(root, "absent") }).text);
     expect(doctor.storageWarnings).toBeUndefined();
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("a denied sidecar binding refuses the vault-free inventory without naming it", () => {
+  const f = fixture();
+  try {
+    f.store();
+    rmSync(join(f.home, "enrichment", f.old + ".owner"));
+    removeVault(f.home, "test", true);
+    const config = JSON.parse(readFileSync(join(f.home, "vmem.config.json"), "utf8"));
+    writeFileSync(join(f.home, "vmem.config.json"), JSON.stringify({ ...config, denyPaths: [join(f.home, "enrichment", f.old + ".delta")] }));
+    const doctor = f.cli("doctor"), text = JSON.stringify(doctor.storageWarnings);
+    expect(doctor.storageWarnings.map((item: { code: string }) => item.code)).toEqual(["STORAGE_UNVERIFIED"]);
+    expect(text).toContain("denied");
+    expect(text).not.toContain(f.old);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
 test("doctor leaves owned sidecars out of the vault-free inventory", () => {

@@ -494,8 +494,9 @@ export function unownedEnrichmentBindings(home: string, roots: VaultSpec[], deny
   const at: Location = { root, dir, legacy: "", base: "", delta: "", owner: "", binding: "" };
   const unowned: string[] = [], unverified: string[] = [];
   for (const binding of sidecarStems(at)) {
-    // Invalid owner metadata makes only its own binding uncertain.
-    try { if (ownerOf(boundLocation(at, binding, deny)) === undefined) unowned.push(binding); }
+    // A denied binding refuses the whole inventory without naming it; unreadable owner metadata marks only its own binding.
+    const loc = boundLocation(at, binding, deny);
+    try { if (ownerOf(loc) === undefined) unowned.push(binding); }
     catch { unverified.push(binding); }
   }
   return { unowned, unverified };
