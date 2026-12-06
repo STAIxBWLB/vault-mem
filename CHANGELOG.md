@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Report the linked package version and asuite repair options in `vmem-status` on suite-managed hosts (#424).
+
 ## [0.24.0] - 2026-12-06
 
 - N-1: 0.23.0 and 0.24.0 share the note and spec index files, the proposal store format and config format 7. Enrichment sidecar: 0.24.0 stores a `valueDigest` with each fact or inferred-link intake, and 0.23.0 refuses a sidecar holding such a record as invalid; upgrade every vmem install that shares the vmem home before the first fact or link intake under 0.24.0. 0.23.0 ignores the private `proposal-archive/` directory, so proposals archived by `vmem proposal prune` do not appear in its listings. MCP: tool names and arguments are unchanged. `vmem_enrichment_intake` accepts distinct fact and link values for the same note version and refuses an identical value; a note version whose completed intake of that kind 0.23.0 recorded without a digest refuses further intakes of that kind until the note changes, and `vmem_proposal_list` may add a `PROPOSAL_STORE_NEAR_LIMIT` warning. CLI: adds `vmem proposal prune`, `vmem enrichment work|intake|get|reconcile|prune` and `vmem similar`; `vmem status --json` adds an optional per-vault `enrichmentUsage` field.

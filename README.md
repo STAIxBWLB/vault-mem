@@ -70,7 +70,7 @@ The package includes `vault-connect`, `vault-enrich`, `vault-extract`, `vault-gr
 
 Outside asuite, `vmem setup claude|codex|kimi|qwen --apply` installs the skills alongside the MCP entry. `--undo` removes only unmodified vmem-owned skills. Pi, jcode, OpenCode, Gemini and Antigravity do not have an automatic skill root; use `vmem skills export <dir>` to prepare self-contained directories for another host.
 
-For suite-managed hosts, asuite links the bundled skill directories declared in `vmem manifest --json`. To hand over existing vmem-owned copies, run `vmem setup <host> --undo`, then `asuite sync --tools vmem --apply`. The handover keeps the MCP entry, setup receipt and console manifest.
+For suite-managed hosts, asuite links the bundled skill directories declared in `vmem manifest --json`. To hand over existing vmem-owned copies, run `vmem setup <host> --undo`, then `asuite sync --tools vmem --apply`. The handover keeps the MCP entry, setup receipt and console manifest. Suite-managed skill links carry no `.vmem-skill.json` marker, so `vmem-status` reads their version from the linked package's `package.json`.
 
 Each installed directory has a `.vmem-skill.json` ownership marker with its package version and SHA-256 over its files, excluding the marker. Unexpected empty directories are treated as modifications. An absent skill is installed; an owned, unchanged skill can be replaced. Locally modified skills and foreign directories or symlinks are reported and left untouched. An existing export directory with unrelated entries is refused. Setup reports each result; a conflict does not prevent other requested changes.
 
