@@ -581,10 +581,6 @@
   },
   {
     "file": "proposal-commands.ts",
-    "message": "proposal: use submit, list, show, apply, reject or reconcile"
-  },
-  {
-    "file": "proposal-commands.ts",
     "message": "proposal: ‹› requires an integer ‹›..‹›"
   },
   {

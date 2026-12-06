@@ -126,6 +126,7 @@ const CASES: { name: string; args: string[]; kind: Kind }[] = [
   { name: "proposal show", args: ["proposal", "show", "mine", proposalA], kind: "view" },
   { name: "proposal apply", args: ["proposal", "apply", "mine", proposalA], kind: "other" },
   { name: "proposal reject", args: ["proposal", "reject", "mine", proposalB, "--reason", "duplicate"], kind: "other" },
+  { name: "proposal prune", args: ["proposal", "prune", "mine", "--older-than-days", "90"], kind: "other" },
   { name: "proposal reconcile", args: ["proposal", "reconcile", "mine", proposalR], kind: "other" },
   { name: "promote-from-amem", args: ["promote-from-amem", "mine"], kind: "view" },
   { name: "promote", args: ["promote", "mine", "alpha", "--to", "team"], kind: "other" },

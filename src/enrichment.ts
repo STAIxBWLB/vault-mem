@@ -1,3 +1,4 @@
+import { hasArchivedProposal } from "./proposal-storage.ts";
 import { borrowExpectedRootLock, withExpectedRoot } from "./expected-root.ts";
 /** Explicit, offline enrichment work and intake. */
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readSync, realpathSync, writeFileSync } from "node:fs";
@@ -244,6 +245,8 @@ export function reconcileEnrichment(home: string, request: { vault: string; path
         if (journal.ignored.length || journal.segments.some(segment => segment.untrusted || segment.unsupported || segment.tornTail || segment.partialBatch || segment.entries.some(entry => entry.purged))) fail("journal coverage cannot prove non-publication; inspect and repair the journal before reconciling");
         if (journal.segments.some(segment => segment.entries.some(entry => (entry.payload?.origin as { intakeId?: unknown } | undefined)?.intakeId === value.token))) fail("the intake was published to the journal; reconcile it as published");
       } else {
+        if (hasArchivedProposal(home, vault.id, value.token as string, config.denyPaths ?? []))
+          fail("the intake proposal was archived after publication; reconcile it as published");
         try {
           showProposal(home, { vault: vault.id, id: value.token as string }, { channel: request.channel });
           fail("the intake proposal was published; reconcile it as published");

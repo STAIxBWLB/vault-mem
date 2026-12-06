@@ -1,11 +1,11 @@
 import { dlopen, FFIType, ptr } from "bun:ffi";
 
 /** Atomic no-replace and directory exchange. Unsupported kernels or filesystems are refused. */
-export function renameAtomic(from: string, to: string, exchange: boolean, purpose: "skill" | "rebind" = "skill"): void {
+export function renameAtomic(from: string, to: string, exchange: boolean, purpose: "skill" | "rebind" | "proposal archive" = "skill"): void {
   const inspect = purpose === "skill" ? "inspect the skill root" : "inspect the destination";
   if (process.platform !== "linux" && process.platform !== "darwin") {
     if (purpose === "skill") throw new Error("atomic skill rename is unsupported on this platform; use vmem skills export on a supported host");
-    throw new Error("atomic rebind rename is unsupported on this platform; retry on a supported host");
+    throw new Error(`atomic ${purpose} rename is unsupported on this platform; retry on a supported host`);
   }
   const fromBytes = Buffer.alloc(Buffer.byteLength(from) + 1), toBytes = Buffer.alloc(Buffer.byteLength(to) + 1);
   fromBytes.write(from); toBytes.write(to);
