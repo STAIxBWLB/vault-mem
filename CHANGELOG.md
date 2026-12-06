@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Add JSON CLI enrichment and similar commands, including same-vault intake batches and 4,096-dimension vectors (#402).
+
 - Preview and archive old decided proposals with `vmem proposal prune` before the listing bound (#404).
 - Verify same-vault evidence references against the registered vault root, including standalone vaults (#405).
 

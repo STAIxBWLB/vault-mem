@@ -13,7 +13,7 @@ import { isDenied } from "./platform.ts";
 import { notePath } from "./write-operations.ts";
 import { screenMetadata } from "./write-validation.ts";
 import { VaultIndex, MAX_NOTE_BYTES } from "./vault-index.ts";
-import { readEnrichmentStore, writeEnrichmentRecord, validateEnrichmentRecord, isIntakeKind, pruneEnrichmentStore, type PruneReason, type EnrichmentKind, type EnrichmentProducer, type EnrichmentRecord } from "./enrichment-store.ts";
+import { readEnrichmentStore, writeEnrichmentRecord, validateEnrichmentRecord, isIntakeKind, pruneEnrichmentStore, openEnrichmentWriteSession, enrichmentSessionStore, type EnrichmentWriteSession, type PruneReason, type EnrichmentKind, type EnrichmentProducer, type EnrichmentRecord } from "./enrichment-store.ts";
 import type { VaultSpec } from "./config.ts";
 import { appendAssertions, readJournal } from "./assertions.ts";
 import { submitProposal, showProposal } from "./proposal-provider.ts";
@@ -106,10 +106,13 @@ export function listEnrichmentWork(home: string, request: EnrichmentWorkRequest)
   } finally { index.close(); }
 }
 export interface EnrichmentIntakeRequest { vault: string; path: string; contentHash: string; kind: EnrichmentKind; producer: EnrichmentProducer; createdAt: string; value: unknown; channel: "cli" | "mcp" }
-export function intakeEnrichment(home: string, request: EnrichmentIntakeRequest, options: { env?: NodeJS.ProcessEnv; expectedVault?: VaultSpec } = {}) {
+export function intakeEnrichment(home: string, request: EnrichmentIntakeRequest, options: { env?: NodeJS.ProcessEnv; expectedVault?: VaultSpec; session?: EnrichmentWriteSession } = {}) {
   if (!request || typeof request !== "object" || Object.keys(request).some(k => !["vault", "path", "contentHash", "kind", "producer", "createdAt", "value", "channel"].includes(k)) || !kinds.includes(request.kind) || (request.channel !== "cli" && request.channel !== "mcp") || typeof request.contentHash !== "string" || !/^[a-f0-9]{64}$/.test(request.contentHash)) fail("invalid intake request; supply a vault, source path, SHA-256, kind, producer, creation time and value");
   const { config, vault, check } = context(home, request.vault, request.channel), path = sourcePath(request.path);
   if (options.expectedVault && JSON.stringify(options.expectedVault) !== JSON.stringify(vault)) fail("vault binding changed since MCP startup; reconnect the MCP session (or restart vmem mcp)");
+  const session = options.session;
+  const writeRecord = (record: EnrichmentRecord, verify: () => void, validate?: (store: import("./enrichment-store.ts").EnrichmentStore) => void, mutation?: number) =>
+    writeEnrichmentRecord(home, vault, record, verify, validate, mutation, session);
   const candidate: EnrichmentRecord = { path, contentHash: request.contentHash, kind: request.kind, producer: request.producer, createdAt: request.createdAt, value: request.value };
   validateEnrichmentRecord(candidate);
   const issues = screenMetadata({ producer: request.producer, ...(request.kind === "embedding" ? {} : { value: request.value }) }, { vault, config }, path);
@@ -136,7 +139,7 @@ export function intakeEnrichment(home: string, request: EnrichmentIntakeRequest,
     // Reserve a durable intent before calling a second store. A crash or lost response can never auto-replay it.
     const token = randomUUID(), pending: EnrichmentRecord = { path, contentHash: request.contentHash, kind: request.kind, producer: request.producer, createdAt: request.createdAt, valueDigest, value: { state: "pending", token } };
     const findReservation = (store: { records: EnrichmentRecord[] }) => store.records.find(r => r.path === path && r.kind === request.kind && r.contentHash === request.contentHash && r.valueDigest === valueDigest && reservation(r)?.token === token);
-    const reserved = writeEnrichmentRecord(home, vault, pending, checkSource, store => {
+    const reserved = writeRecord(pending, checkSource, store => {
       const previous = store.records.filter(r => r.path === path && r.kind === request.kind);
       if (previous.some(r => reservation(r)?.state === "pending")) fail("a prior intake has an unresolved outcome; inspect the journal or proposals and reconcile it before retrying");
       if (previous.some(r => r.contentHash === request.contentHash && reservation(r)?.state === "complete" && r.valueDigest === undefined))
@@ -147,18 +150,18 @@ export function intakeEnrichment(home: string, request: EnrichmentIntakeRequest,
     if (reserved.issues.length) return { ...bound, ok: false, applied: false, kind: request.kind, issues: reserved.issues, issue: "intake reservation needs inspection; inspect the sidecar before retrying" };
     const releaseReservation = () => {
       const released: EnrichmentRecord = { ...pending, value: { state: "released", token } };
-      return writeEnrichmentRecord(home, vault, released, () => {}, store => {
+      return writeRecord(released, () => {}, store => {
         const prior = findReservation(store);
         if (!prior || reservation(prior)?.state !== "pending") fail("intake reservation changed; inspect it before retrying");
       });
     };
     let started = false, sourceRefusal: unknown;
     try {
-      const result = withMutationLock(vault, config.denyPaths ?? [], mutationFd => {
+      const publish = (mutationFd: number) => {
         checkSource();
         const currentConfig = loadRegistry(home), currentVault = currentConfig.vaults.find(v => v.id === vault.id);
         if (!currentVault || JSON.stringify(currentVault) !== JSON.stringify(vault)) fail("vault binding changed; reload settings and retry");
-        const activeStore = readEnrichmentStore(home, currentVault, currentConfig.vaults, currentConfig.denyPaths ?? []);
+        const activeStore = session ? enrichmentSessionStore(session) : readEnrichmentStore(home, currentVault, currentConfig.vaults, currentConfig.denyPaths ?? []);
         const active = findReservation(activeStore);
         if (!active || reservation(active)?.state !== "pending") fail("intake reservation changed; inspect its outcome and request new work");
         started = true;
@@ -169,13 +172,14 @@ export function intakeEnrichment(home: string, request: EnrichmentIntakeRequest,
         if (!applied) return { receipt, applied: "stored" in receipt && receipt.stored === null ? null : false, trackingIssues: [] as string[] };
         const complete: EnrichmentRecord = { ...pending, value: { state: "complete", token, receipt } };
         try {
-          const stored = writeEnrichmentRecord(home, vault, complete, checkSource, store => {
+          const stored = writeRecord(complete, checkSource, store => {
             const prior = findReservation(store);
             if (!prior || reservation(prior)?.state !== "pending") fail("intake reservation changed; inspect the journal or proposals and sidecar before retrying");
           }, mutationFd);
           return { receipt, applied: true, trackingIssues: stored.issues };
         } catch { return { receipt, applied: true, trackingIssues: ["result was published but local intake tracking failed; inspect the journal or proposals and reconcile before retrying"] }; }
-      });
+      };
+      const result = session ? publish(session.mutationFd) : withMutationLock(vault, config.denyPaths ?? [], publish);
       const { receipt, applied, trackingIssues } = result;
       if (!applied) {
         if (applied === false) {
@@ -194,7 +198,7 @@ export function intakeEnrichment(home: string, request: EnrichmentIntakeRequest,
   }
   if (request.kind !== "embedding" && (typeof request.value !== "string" || !request.value.trim() || Buffer.byteLength(request.value) > 8192)) fail("summary or community label must be nonempty text of at most 8192 bytes; shorten the result");
   const record: EnrichmentRecord = { path, contentHash: request.contentHash, kind: request.kind, producer: request.producer, createdAt: request.createdAt, value: request.value };
-  const stored = writeEnrichmentRecord(home, vault, record, () => {
+  const stored = writeRecord(record, () => {
     if (sha256(noteBytes(vault, path, config.denyPaths ?? [])) !== request.contentHash) fail("source content hash is stale; reread the note and regenerate the result");
   });
   return { ok: stored.issues.length === 0, applied: true, vault: vault.id, path, contentHash: request.contentHash, kind: request.kind, producer: request.producer, createdAt: request.createdAt, issues: stored.issues };
@@ -302,4 +306,13 @@ export function pruneEnrichment(home: string, id: string, options: { confirm?: b
   if (!options.confirm) return work();
   return withMutationLock(vault, deny, () =>
     borrowExpectedRootLock(home) === undefined ? withExpectedRoot(home, id, vault.path, work) : work());
+}
+
+/** One store replay and one registry lock for a batch against a selected vault. */
+export function withEnrichmentIntakeBatch<T>(home: string, id: string, work: (session: EnrichmentWriteSession) => T): T {
+  const { config, vault, check } = context(home, id, "cli");
+  return withMutationLock(vault, config.denyPaths ?? [], mutation => withExpectedRoot(home, id, vault.path, () => {
+    check();
+    return work(openEnrichmentWriteSession(home, vault, config, mutation));
+  }));
 }

@@ -131,6 +131,11 @@ export function vaultTools(ids: readonly string[], orgIds: readonly string[] = [
 }
 type Issue = { code: string; severity: "error"; message: string };
 const refusal = (code: string, message: string) => ({ refused: true as const, issues: [{ code, severity: "error", message } as Issue] });
+export function vaultOperationRefusal(error: unknown) {
+  return refusal(error instanceof ExpectedRootError ? error.code : (error as { code?: unknown } | null)?.code === "V04" ? "V04" : "REFUSED",
+    error instanceof Error ? error.message.slice(0, 500) : "operation refused");
+}
+
 /** Keep a `vmem_assert` reply inside the 48 KiB frame bound without hiding a batch that was already applied. */
 export function assertReply(reply: AssertReceipt & { refused?: true }): unknown {
   if (assertFrameBytes(reply, "result") <= ASSERT_FRAME_BYTES) return reply;
@@ -370,7 +375,7 @@ export function createVaultMcp(home: string, env: NodeJS.ProcessEnv = runtimeEnv
       const id = name === "vmem_promote" ? str(args.to)! : pick(args).id;
       return await withExpectedRoot(home, id, expectedRoot, () => handler(forward));
     }
-    catch (error) { return refusal(error instanceof ExpectedRootError ? error.code : (error as { code?: unknown }).code === "V04" ? "V04" : "REFUSED", error instanceof Error ? error.message.slice(0, 500) : "operation refused"); }
+    catch (error) { return vaultOperationRefusal(error); }
   };
   return { tools: [...tools, ...specs.tools], handlers: guarded, vaults, defaultVault, instructions: VMEM_INSTRUCTIONS };
 }
