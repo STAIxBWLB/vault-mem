@@ -3,7 +3,7 @@ import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs
 import { basename, dirname, join } from "node:path";
 import { renameAtomic } from "./atomic-rename.ts";
 import type { VaultSpec, VmemConfig } from "./config.ts";
-import { enrichmentBindings, stageEnrichmentRebind, readEnrichmentRebindTarget, recordEnrichmentRebindOwner, snapshotEnrichmentRebind } from "./enrichment-store.ts";
+import { enrichmentBindings, stageEnrichmentRebind, readEnrichmentRebindTarget, recordEnrichmentRebindOwner, snapshotEnrichmentRebind, unownedEnrichmentBindings } from "./enrichment-store.ts";
 import { borrowExpectedRootLock, withExpectedRoot } from "./expected-root.ts";
 import { isDenied } from "./platform.ts";
 import { proposalBindingDigest } from "./proposal-provider.ts";
@@ -63,6 +63,13 @@ export function rebindDiagnostics(home: string, vault: VaultSpec, config: VmemCo
     warnings.push({ code: "ENRICHMENT_NEEDS_RECONCILIATION", message: "an enrichment intake needs reconciliation; inspect the work list and the journal or proposal first", next: `Call vmem_enrichment_reconcile with vault ${vault.id}` });
   }
   return { warnings, unassigned: storage.sidecars.filter(item => !item.owner).map(item => item.binding) };
+}
+
+/** Unassigned legacy sidecars found without a diagnosable vault: no owner record and no proposal store for the binding. */
+export function homeUnassignedEnrichment(home: string, config: VmemConfig): string[] {
+  const deny = config.denyPaths ?? [];
+  const owned = new Set(proposalBindings(home, deny).map(item => item.bindingDigest));
+  return unownedEnrichmentBindings(home, deny).filter(binding => !owned.has(binding));
 }
 
 function plan(home: string, id: string, enrichmentFrom?: string) {

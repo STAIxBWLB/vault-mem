@@ -4,13 +4,13 @@ import * as registry from "../src/registry.ts";
 import { expect, spyOn, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { run } from "../src/cli.ts";
 import { readEnrichment } from "../src/enrichment.ts";
 import { readEnrichmentStore, writeEnrichmentRecord, type EnrichmentRecord } from "../src/enrichment-store.ts";
 import { createStoredEvidence, readStoredEvidence, readStoredProposal, replaceStoredProposal } from "../src/proposal-storage.ts";
 import { listProposals, showProposal, submitProposal } from "../src/proposal-provider.ts";
-import { addVault, loadRegistry } from "../src/registry.ts";
+import { addVault, loadRegistry, removeVault } from "../src/registry.ts";
 import { withExpectedRoot, borrowExpectedRootLock } from "../src/expected-root.ts";
 import { proposalRecordDigest } from "../src/proposals.ts";
 import { sha256 } from "../src/writer.ts";
@@ -241,7 +241,10 @@ test("an unflushed new archive is removed and refused with a next step", () => {
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
-test("an unflushed new archive that cannot be removed is named in the refusal", () => {
+const root = process.getuid?.() === 0;
+
+// Root bypasses the 0500 permission fixtures below.
+test.skipIf(root)("an unflushed new archive that cannot be removed is named in the refusal", () => {
   const f = fixture();
   const parent = join(f.home, "rebind-backups");
   try {
@@ -274,6 +277,46 @@ test("an unflushed archive removal keeps the original refusal", () => {
     try { expect(() => f.confirm(preview.fingerprint)).toThrow(new Error(reason)); }
     finally { stage.mockRestore(); flush.mockRestore(); }
     expect(readdirSync(join(f.home, "rebind-backups"))).toEqual([]);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test.skipIf(root)("a staged copy that cannot be removed keeps the refusal and names the archive", () => {
+  const f = fixture();
+  let archive = "";
+  try {
+    f.store();
+    f.recreate();
+    const preview = f.cli("vaults", "rebind", "test");
+    const real = enrichmentStore.stageEnrichmentRebind, reason = "fixture refusal after staging";
+    const spy = spyOn(enrichmentStore, "stageEnrichmentRebind").mockImplementation((...args) => {
+      real(...args);
+      archive = dirname(args[2]);
+      chmodSync(archive, 0o500);
+      throw new Error(reason);
+    });
+    try { expect(() => f.confirm(preview.fingerprint)).toThrow(new RegExp(`^${reason}; staged copies could not be removed \\([A-Z]+\\), delete .*rebind-backups/rebind-`)); }
+    finally { spy.mockRestore(); if (archive) chmodSync(archive, 0o700); }
+    expect(readdirSync(join(f.home, "rebind-backups"))).toHaveLength(1);
+    expect(f.cli("vaults", "rebind", "test")).toMatchObject({ fingerprint: preview.fingerprint, enrichmentRecords: 1 });
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("doctor reports unassigned legacy sidecars when no vault can be diagnosed", () => {
+  const f = fixture();
+  try {
+    f.store();
+    rmSync(join(f.home, "enrichment", f.old + ".owner"));
+    removeVault(f.home, "test", true);
+    expect(f.cli("doctor").storageWarnings).toEqual([expect.objectContaining({ code: "UNASSIGNED_ENRICHMENT", message: expect.stringContaining(f.old) })]);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("doctor leaves owned sidecars out of the vault-free inventory", () => {
+  const f = fixture();
+  try {
+    f.store();
+    removeVault(f.home, "test", true);
+    expect(f.cli("doctor").storageWarnings).toBeUndefined();
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 

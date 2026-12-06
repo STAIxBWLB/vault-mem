@@ -1,4 +1,4 @@
-import { rebindDiagnostics, rebindVault, type RebindWarning } from "./vault-rebind.ts";
+import { homeUnassignedEnrichment, rebindDiagnostics, rebindVault, type RebindWarning } from "./vault-rebind.ts";
 import { noteTypeStatus } from "./note-type-shadow.ts";
 import { SKILL_NAMES } from "./skills-install.ts";
 import { MCP_ENV_KEYS, runtimeEnv } from "./runtime.ts";
@@ -183,6 +183,7 @@ function runWith(args: string[], env: NodeJS.ProcessEnv, text: TextOptions = PLA
       if (positional.length) throw new UsageError(`${command}: unexpected arguments`);
       const config = loadRegistry(home.home);
       const unassignedEnrichment = new Set<string>();
+      let diagnosed = false;
       const vaults = registryStatus(home.home).map(vault => {
         if (command !== "doctor" || !vault.healthy) return { ...vault, checks: undefined };
         const checks: Record<string, { ok: boolean; issue?: string }> = {};
@@ -193,6 +194,7 @@ function runWith(args: string[], env: NodeJS.ProcessEnv, text: TextOptions = PLA
             const diagnostics = rebindDiagnostics(home.home, spec, config);
             storageWarnings = diagnostics.warnings;
             for (const binding of diagnostics.unassigned) unassignedEnrichment.add(binding);
+            diagnosed = true;
           }
           catch (error) {
             const detail = error instanceof Error ? error.message : "unknown storage failure";
@@ -227,11 +229,18 @@ function runWith(args: string[], env: NodeJS.ProcessEnv, text: TextOptions = PLA
       const healthy = vaults.every(v => v.healthy && (!v.checks || Object.values(v.checks).every(check => check.ok))) && (!sources || sources.every(source => source.healthy));
       const shadow = command === "status" && config.vaults.some(vault => vault.decide?.noteType === "shadow")
         ? config.vaults.map(vault => ({ vault: vault.id, ...noteTypeStatus(home.home, vault, config) })) : undefined;
-      const storageWarnings: RebindWarning[] = unassignedEnrichment.size ? [{
+      const homeWarnings: RebindWarning[] = [];
+      if (command === "doctor" && !diagnosed) {
+        try { for (const binding of homeUnassignedEnrichment(home.home, config)) unassignedEnrichment.add(binding); }
+        catch (error) {
+          homeWarnings.push({ code: "STORAGE_UNVERIFIED", message: error instanceof Error ? error.message : "unknown storage failure", next: "Inspect the private proposal and enrichment stores and configured deny paths" });
+        }
+      }
+      const storageWarnings: RebindWarning[] = unassignedEnrichment.size ? [...homeWarnings, {
         code: "UNASSIGNED_ENRICHMENT",
         message: `legacy enrichment sidecars have no verified vault ownership (bindings ${[...unassignedEnrichment].sort().join(", ")}); verify their origin in VMEM_HOME/enrichment before choosing a binding`,
         next: "After verifying ownership, run vmem vaults rebind <vault> --enrichment-from <binding> (vmem doctor --json prints each binding unwrapped) or move the sidecar aside under VMEM_HOME",
-      }] : [];
+      }] : homeWarnings;
       const status: StatusResult = { ...home, version, agentMem: agentMemInfo, healthy, vaults, ...(storageWarnings.length ? { storageWarnings } : {}), ...(shadow ? { noteTypeShadow: shadow } : {}), ...(config.specs !== undefined ? { specs: sources ?? config.specs } : {}) };
       result = status;
       render = () => command === "doctor" ? renderDoctor(status, text) : renderStatus(status, text);
