@@ -4,7 +4,7 @@ import * as registry from "../src/registry.ts";
 import { expect, spyOn, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { run } from "../src/cli.ts";
 import { readEnrichment } from "../src/enrichment.ts";
 import { readEnrichmentStore, writeEnrichmentRecord, type EnrichmentRecord } from "../src/enrichment-store.ts";
@@ -294,9 +294,12 @@ test.skipIf(root)("a staged copy that cannot be removed keeps the refusal and na
       chmodSync(archive, 0o500);
       throw new Error(reason);
     });
-    try { expect(() => f.confirm(preview.fingerprint)).toThrow(new RegExp(`^${reason}; staged copies could not be removed \\([A-Z]+\\), delete .*rebind-backups/rebind-`)); }
+    let message = "";
+    try { f.confirm(preview.fingerprint); } catch (error) { message = (error as Error).message; }
     finally { spy.mockRestore(); if (archive) chmodSync(archive, 0o700); }
-    expect(readdirSync(join(f.home, "rebind-backups"))).toHaveLength(1);
+    expect(message).toMatch(/^fixture refusal after staging; staged copies could not be removed \((EACCES|EPERM|ENOTEMPTY)\), delete /);
+    expect(message.endsWith(`delete ${archive} after inspection`)).toBe(true);
+    expect(readdirSync(join(f.home, "rebind-backups"))).toEqual([basename(archive)]);
     expect(f.cli("vaults", "rebind", "test")).toMatchObject({ fingerprint: preview.fingerprint, enrichmentRecords: 1 });
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
@@ -308,6 +311,34 @@ test("doctor reports unassigned legacy sidecars when no vault can be diagnosed",
     rmSync(join(f.home, "enrichment", f.old + ".owner"));
     removeVault(f.home, "test", true);
     expect(f.cli("doctor").storageWarnings).toEqual([expect.objectContaining({ code: "UNASSIGNED_ENRICHMENT", message: expect.stringContaining(f.old) })]);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("doctor withholds the vault-free inventory when the home is inside a registered vault", () => {
+  const f = fixture();
+  try {
+    f.store();
+    rmSync(join(f.home, "enrichment", f.old + ".owner"));
+    removeVault(f.home, "test", true);
+    mkdirSync(join(f.root, "notes"));
+    addVault(f.home, { id: "outer", path: f.root, kind: "personal", write: "mcp" });
+    const warnings = f.cli("doctor").storageWarnings as { code: string; message: string }[];
+    expect(warnings.map(item => item.code)).toEqual(["STORAGE_UNVERIFIED"]);
+    expect(warnings[0]!.message).toContain("inside a vault");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("doctor withholds unassigned sidecars while proposal ownership is unreadable", () => {
+  const f = fixture();
+  try {
+    f.submit();
+    f.store();
+    rmSync(join(f.home, "enrichment", f.old + ".owner"));
+    removeVault(f.home, "test", true);
+    writeFileSync(join(f.home, "proposals", f.old, "binding.json"), "{");
+    const warnings = f.cli("doctor").storageWarnings as { code: string; message: string }[];
+    expect(warnings.map(item => item.code)).toEqual(["STORAGE_UNVERIFIED"]);
+    expect(warnings[0]!.message).toContain("proposal ownership is incomplete");
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 

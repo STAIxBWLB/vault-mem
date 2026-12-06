@@ -74,7 +74,8 @@ function parseStore(value: unknown, binding: string, onRecord?: (record: Enrichm
   }
   return value as unknown as EnrichmentStore;
 }
-function location(home: string, vault: VaultSpec, roots: VaultSpec[], denyPaths: string[], create: boolean, allowMissingRoots = false) {
+/** The canonical home, refused when denied or inside a registered vault root. */
+function homeRoot(home: string, roots: VaultSpec[], denyPaths: string[], allowMissingRoots: boolean): string {
   const configured = resolve(home);
   if (isDenied(configured, denyPaths)) fail("home is denied; choose an allowed VMEM_HOME");
   let root: string;
@@ -90,6 +91,10 @@ function location(home: string, vault: VaultSpec, roots: VaultSpec[], denyPaths:
     });
   } catch { return fail("a registered vault root is unavailable; restore it or unregister it before using enrichment"); }
   if (isDenied(root, denyPaths) || protectedRoots.some(path => within(path, root))) fail("home is denied or inside a vault; choose an allowed VMEM_HOME outside all vaults");
+  return root;
+}
+function location(home: string, vault: VaultSpec, roots: VaultSpec[], denyPaths: string[], create: boolean, allowMissingRoots = false) {
+  const root = homeRoot(home, roots, denyPaths, allowMissingRoots);
   let stat: ReturnType<typeof lstatSync>;
   try { stat = lstatSync(vault.path); } catch { return fail("vault root is unavailable; inspect the registry and restore the vault"); }
   if (!stat.isDirectory() || stat.isSymbolicLink() || realpathSync(vault.path) !== vault.path || isDenied(vault.path, denyPaths)) fail("vault root is linked, changed or denied; inspect the registry and policy");
@@ -475,11 +480,8 @@ function sidecarSources(at: Location, deny: string[]): { binding: string; owner:
 }
 
 /** Sidecar bindings with no owner record, read from VMEM_HOME/enrichment without a registered vault. */
-export function unownedEnrichmentBindings(home: string, deny: string[]): string[] {
-  const configured = resolve(home);
-  if (isDenied(configured, deny)) fail("home is denied; choose an allowed VMEM_HOME");
-  let root: string;
-  try { root = realpathSync(configured); } catch { return fail("home is unavailable; restore the configured VMEM_HOME and retry"); }
+export function unownedEnrichmentBindings(home: string, roots: VaultSpec[], deny: string[]): string[] {
+  const root = homeRoot(home, roots, deny, true);
   const dir = join(root, "enrichment");
   if (isDenied(dir, deny)) fail("sidecar directory is denied; inspect configured deny paths");
   if (!checkSidecarDir(dir, false)) return [];
