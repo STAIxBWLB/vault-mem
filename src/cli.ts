@@ -234,7 +234,7 @@ function runWith(args: string[], env: NodeJS.ProcessEnv, text: TextOptions = PLA
         try {
           const found = homeUnassignedEnrichment(home.home, config);
           for (const binding of found.unassigned) unassignedEnrichment.add(binding);
-          if (found.unreadable.length) homeWarnings.push({ code: "STORAGE_UNVERIFIED", message: `proposal ownership is unreadable for enrichment bindings ${found.unreadable.join(", ")}`, next: "Inspect VMEM_HOME/proposals before choosing an enrichment binding" });
+          if (found.unreadable.length) homeWarnings.push({ code: "STORAGE_UNVERIFIED", message: `enrichment ownership cannot be verified for bindings ${found.unreadable.join(", ")}`, next: "Inspect VMEM_HOME/enrichment owner files and VMEM_HOME/proposals before choosing an enrichment binding" });
         }
         catch (error) {
           homeWarnings.push({ code: "STORAGE_UNVERIFIED", message: error instanceof Error ? error.message : "unknown storage failure", next: "Inspect the private proposal and enrichment stores and configured deny paths" });

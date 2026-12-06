@@ -68,7 +68,8 @@ export function rebindDiagnostics(home: string, vault: VaultSpec, config: VmemCo
 /** Unassigned legacy sidecars found without a diagnosable vault: no owner record and no proposal store for the binding. */
 export function homeUnassignedEnrichment(home: string, config: VmemConfig): { unassigned: string[]; unreadable: string[] } {
   const deny = config.denyPaths ?? [], issues: WriteIssue[] = [];
-  const unowned = unownedEnrichmentBindings(home, config.vaults, deny);
+  const { unowned, unverified } = unownedEnrichmentBindings(home, config.vaults, deny);
+  if (!unowned.length && !unverified.length) return { unassigned: [], unreadable: [] };
   const owned = new Set(proposalBindings(home, deny, issues).map(item => item.bindingDigest));
   for (const registered of config.vaults) {
     try { owned.add(proposalBindingDigest(logBinding(registered, config))); }
@@ -78,7 +79,7 @@ export function homeUnassignedEnrichment(home: string, config: VmemConfig): { un
   const unreadable = new Set(issues.filter(issue => issue.code === "PROPOSAL_BINDING_UNREADABLE")
     .map(issue => /^proposal binding ([a-f0-9]{64}):/.exec(issue.message)?.[1]).filter((binding): binding is string => !!binding));
   const candidates = unowned.filter(binding => !owned.has(binding));
-  return { unassigned: candidates.filter(binding => !unreadable.has(binding)), unreadable: candidates.filter(binding => unreadable.has(binding)) };
+  return { unassigned: candidates.filter(binding => !unreadable.has(binding)), unreadable: [...candidates.filter(binding => unreadable.has(binding)), ...unverified].sort() };
 }
 
 function plan(home: string, id: string, enrichmentFrom?: string) {

@@ -338,7 +338,7 @@ test("doctor withholds unassigned sidecars while proposal ownership is unreadabl
     writeFileSync(join(f.home, "proposals", f.old, "binding.json"), "{");
     const warnings = f.cli("doctor").storageWarnings as { code: string; message: string }[];
     expect(warnings.map(item => item.code)).toEqual(["STORAGE_UNVERIFIED"]);
-    expect(warnings[0]!.message).toContain(`proposal ownership is unreadable for enrichment bindings ${f.old}`);
+    expect(warnings[0]!.message).toContain(`enrichment ownership cannot be verified for bindings ${f.old}`);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
@@ -365,6 +365,31 @@ test("the vault-free inventory leaves out the current binding of a registered ro
     expect(doctor.vaults[0].healthy).toBe(false);
     expect(doctor.storageWarnings).toBeUndefined();
   } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("an invalid owner file leaves other unassigned sidecars reported", () => {
+  const f = fixture();
+  try {
+    f.store();
+    rmSync(join(f.home, "enrichment", f.old + ".owner"));
+    removeVault(f.home, "test", true);
+    const other = join(f.home, "enrichment", "c".repeat(64));
+    writeFileSync(other + ".delta", "", { mode: 0o600 });
+    writeFileSync(other + ".owner", "{", { mode: 0o600 });
+    const warnings = f.cli("doctor").storageWarnings as { code: string; message: string }[];
+    expect(warnings.map(item => item.code)).toEqual(["STORAGE_UNVERIFIED", "UNASSIGNED_ENRICHMENT"]);
+    expect(warnings[0]!.message).toContain("c".repeat(64));
+    expect(warnings[1]!.message).toContain(f.old);
+    expect(warnings[1]!.message).not.toContain("c".repeat(64));
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("doctor on a home that does not exist yet reports no storage warning", () => {
+  const root = mkdtempSync(join(tmpdir(), "vmem-fresh-home-"));
+  try {
+    const doctor = JSON.parse(run(["doctor", "--json"], { VMEM_HOME: join(root, "absent") }).text);
+    expect(doctor.storageWarnings).toBeUndefined();
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("doctor leaves owned sidecars out of the vault-free inventory", () => {

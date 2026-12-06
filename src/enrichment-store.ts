@@ -463,6 +463,10 @@ export function enrichmentBindings(home: string, vault: VaultSpec, roots: VaultS
 }
 
 function sidecarSources(at: Location, deny: string[]): { binding: string; owner: string | undefined }[] {
+  return sidecarStems(at).map(binding => ({ binding, owner: ownerOf(boundLocation(at, binding, deny)) }));
+}
+
+function sidecarStems(at: Location): string[] {
   const bindings = new Set<string>();
   let entries;
   try { entries = opendirSync(at.dir); } catch (error) {
@@ -476,17 +480,25 @@ function sidecarSources(at: Location, deny: string[]): { binding: string; owner:
       if (match) bindings.add(match[1]!);
     }
   } finally { entries.closeSync(); }
-  return [...bindings].sort().map(binding => ({ binding, owner: ownerOf(boundLocation(at, binding, deny)) }));
+  return [...bindings].sort();
 }
 
 /** Sidecar bindings with no owner record, read from VMEM_HOME/enrichment without a registered vault. */
-export function unownedEnrichmentBindings(home: string, roots: VaultSpec[], deny: string[]): string[] {
+export function unownedEnrichmentBindings(home: string, roots: VaultSpec[], deny: string[]): { unowned: string[]; unverified: string[] } {
+  const none = { unowned: [], unverified: [] };
+  try { lstatSync(resolve(home)); } catch (error) { if (missing(error)) return none; throw error; }
   const root = homeRoot(home, roots, deny, true);
   const dir = join(root, "enrichment");
   if (isDenied(dir, deny)) fail("sidecar directory is denied; inspect configured deny paths");
-  if (!checkSidecarDir(dir, false)) return [];
+  if (!checkSidecarDir(dir, false)) return none;
   const at: Location = { root, dir, legacy: "", base: "", delta: "", owner: "", binding: "" };
-  return sidecarSources(at, deny).filter(item => item.owner === undefined).map(item => item.binding);
+  const unowned: string[] = [], unverified: string[] = [];
+  for (const binding of sidecarStems(at)) {
+    // Invalid owner metadata makes only its own binding uncertain.
+    try { if (ownerOf(boundLocation(at, binding, deny)) === undefined) unowned.push(binding); }
+    catch { unverified.push(binding); }
+  }
+  return { unowned, unverified };
 }
 
 export function snapshotEnrichmentRebind(target: Location, from: string, deny: string[]) {
