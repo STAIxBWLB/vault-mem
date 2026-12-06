@@ -121,7 +121,7 @@ Enable enrichment per vault in Settings or with `vmem settings`. These tools use
 
 ### CLI JSON input
 
-Use `vmem enrichment work|intake|get|reconcile <file|->` and `vmem similar <file|->` with the JSON fields below. Use `-` to read stdin. An object returns one JSON result and an array returns results in input order, up to 32 requests and 2 MiB total. An intake array targets one vault and shares the registry lock and sidecar read. Each item retains its own receipt and reservation. The command exits 1 if any item fails, and prints the successful receipts as well.
+Use `vmem enrichment work|intake|get|reconcile <file|->` and `vmem similar <file|->` with the JSON fields below. Use `-` to read stdin. An object returns one JSON result and an array returns results in input order, up to 32 requests and 2 MiB total. An intake array targets one vault and shares the registry lock and sidecar read. Each item retains its own receipt and reservation. The command exits 1 if any item fails, and prints the successful receipts as well. Tool refusals use `{refused: true, issues: [{code, severity, message}]}` as in MCP.
 
 The CLI accepts the full 4,096-dimension embedding limit. MCP also checks the encoded 64 KiB request frame, so large vectors may need the CLI depending on the number encodings. Reconcile takes `confirm` and `fingerprint` in JSON after a separate preview. `vmem enrichment prune` continues to use its existing flags.
 

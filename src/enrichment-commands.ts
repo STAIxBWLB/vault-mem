@@ -2,8 +2,8 @@ import { validArguments } from "@staix/mcp-stdio";
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { canonicalPath, isDenied } from "./platform.ts";
 import { loadRegistry } from "./registry.ts";
-import { vaultTools } from "./mcp-vault.ts";
-import { absoluteExpectedRoot, withExpectedRoot } from "./expected-root.ts";
+import { vaultOperationRefusal, vaultTools } from "./mcp-vault.ts";
+import { absoluteExpectedRoot, ExpectedRootError, withExpectedRoot } from "./expected-root.ts";
 import { intakeEnrichment, listEnrichmentWork, readEnrichment, reconcileEnrichment, withEnrichmentIntakeBatch, type EnrichmentIntakeRequest } from "./enrichment.ts";
 import type { EnrichmentWriteSession } from "./enrichment-store.ts";
 import { similarNotes } from "./enrichment-query.ts";
@@ -17,7 +17,15 @@ type Action = keyof typeof tools;
 
 function readInput(file: string, deny: string[]): unknown {
   if (file !== "-" && isDenied(canonicalPath(file), deny)) throw new UsageError("enrichment input is denied; choose an allowed file");
-  const fd = file === "-" ? 0 : openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  let fd = 0;
+  if (file !== "-") {
+    try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
+    catch (error) {
+      if (["ELOOP", "EMLINK"].includes((error as NodeJS.ErrnoException).code ?? ""))
+        throw new UsageError("enrichment input links are refused; pass the target file or use - for stdin");
+      throw error;
+    }
+  }
   try {
     if (file !== "-") {
       const info = fstatSync(fd);
@@ -32,7 +40,8 @@ function readInput(file: string, deny: string[]): unknown {
   } finally { if (file !== "-") closeSync(fd); }
 }
 
-const refused = (error: unknown) => ({ ok: false, applied: false, refused: true, issue: error instanceof Error ? error.message : "enrichment operation failed; inspect the selected vault and retry" });
+const refused = vaultOperationRefusal;
+const unregisteredVault = () => refused(Object.assign(new Error("enrichment vault field names an unregistered vault id; select an id from vmem vaults list"), { code: "V04" }));
 
 /** CLI JSON avoids the MCP frame bound while using the same argument schemas and providers. */
 export function runEnrichmentCommand(action: Action, args: string[], home: string, env: NodeJS.ProcessEnv) {
@@ -48,13 +57,18 @@ export function runEnrichmentCommand(action: Action, args: string[], home: strin
 
   const receipts: Record<string, unknown>[] = [];
   const accepted = items.flatMap((item: unknown, index: number) => {
+    const requestedVault = (item as { vault?: unknown } | null)?.vault;
+    if (typeof requestedVault === "string" && !ids.includes(requestedVault)) {
+      receipts[index] = unregisteredVault();
+      return [];
+    }
     if (!validArguments(item, schema)) {
       receipts[index] = refused(new UsageError("enrichment request does not match the tool schema; check the command reference and correct the fields"));
       return [];
     }
     const request = item as Record<string, unknown>, vault = config.vaults.find(spec => spec.id === (request.vault ?? defaultVault));
     if (!vault) {
-      receipts[index] = refused(new UsageError("enrichment vault is not registered; select an id from vmem vaults list"));
+      receipts[index] = unregisteredVault();
       return [];
     }
     return [{ request, index, vault }];
@@ -76,9 +90,11 @@ export function runEnrichmentCommand(action: Action, args: string[], home: strin
       }
     };
     if (expectedRoot === undefined) return invoke();
-    if (!absoluteExpectedRoot(expectedRoot)) throw new UsageError("enrichment expectedRoot must be absolute; use the registered root");
     if (!session) return withExpectedRoot(home, vault.id, expectedRoot, invoke);
-    if (realpathSync(expectedRoot) !== vault.path) throw new UsageError("enrichment expectedRoot differs from the registered vault; preview or read the source again");
+    if (!absoluteExpectedRoot(expectedRoot)) throw new ExpectedRootError("V01", "expected root must be an absolute path; supply the previewed vault directory");
+    let matches = false;
+    try { matches = realpathSync(expectedRoot) === vault.path; } catch { /* An unavailable path cannot match. */ }
+    if (!matches) throw new ExpectedRootError("VAULT_DRIFT", "vault is registered elsewhere or its root is unavailable; check vmem vaults list, then preview again");
     return invoke();
   };
 
@@ -100,11 +116,11 @@ export function runEnrichmentCommand(action: Action, args: string[], home: strin
       for (const item of remaining) receipts[item.index] = failure;
       if (!remaining.length) {
         const index = group.at(-1)!.index;
-        receipts[index] = { ...receipts[index], ok: false, issue: failure.issue };
+        receipts[index] = { ...receipts[index], ok: false, issue: failure.issues[0]!.message };
       }
     }
   } else {
     for (const item of accepted) runItem(item);
   }
-  return { text: JSON.stringify(batch ? receipts : receipts[0]), code: receipts.some(receipt => receipt.ok === false) ? 1 : 0 };
+  return { text: JSON.stringify(batch ? receipts : receipts[0]), code: receipts.some(receipt => receipt.ok === false || receipt.refused === true) ? 1 : 0 };
 }
