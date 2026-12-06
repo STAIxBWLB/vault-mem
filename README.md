@@ -18,7 +18,7 @@ vmem --version
 ```sh
 vmem vaults add personal /absolute/vault --kind personal --write mcp   # the directory must contain notes/
 vmem status                     # home, agent-mem version, registered vaults and health
-vmem doctor                     # agent-mem version, path, remote, registry, pending-tidy and spec-source checks; exits 1 when unhealthy
+vmem doctor                     # agent-mem version, path, remote, registry, pending-tidy, spec-source and orphaned-store checks; exits 1 when unhealthy
 vmem setup claude               # dry run: the MCP entry it would add
 vmem setup claude --apply       # register `vmem mcp` in the host, then restart the host session
 vmem search personal "project discovery"
