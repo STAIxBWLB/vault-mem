@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Preview and prune obsolete enrichment records with `vmem enrichment prune`, and show live usage against both caps in status (#403).
+
 - Allow distinct fact and inferred-link intakes for the same note version and refuse identical values by digest (#401).
 
 - `vmem doctor` reports unassigned legacy enrichment sidecars even when no registered vault can be diagnosed, for example after the last vault is unregistered (#411).

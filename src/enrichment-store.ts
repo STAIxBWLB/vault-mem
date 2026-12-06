@@ -9,7 +9,7 @@ import { loadRegistry, LOCK_FILE, syncDirectory } from "./registry.ts";
 import { MUTATION_LOCK } from "./writer.ts";
 import { logBinding, matchesBinding } from "./vault-log.ts";
 import { capturePublicationPath, cleanupOwnedFile, publishFile } from "./write-files.ts";
-import type { VaultSpec } from "./config.ts";
+import type { VaultSpec, VmemConfig } from "./config.ts";
 
 export const MAX_ENRICHMENT_STORE_BYTES = 128 * 1024 * 1024;
 const DELTA_BYTES = 16 * 1024 * 1024;
@@ -278,7 +278,7 @@ function encodeFrame(frame: DeltaFrame): Buffer {
   payload.copy(bytes, FRAME_HEADER);
   return bytes;
 }
-function compact(loc: Location, store: EnrichmentStore, checkpoint: number, denyPaths: string[], kind: "rename" | "link" = "rename"): void {
+function compact(loc: Location, store: EnrichmentStore, checkpoint: number, denyPaths: string[], kind: "rename" | "link" = "rename", verify: () => void = () => {}): void {
   const records = store.records.map(record => encodeRecord(record, record.kind === "embedding" ? store.dimension : undefined));
   const bytes = Buffer.from(JSON.stringify({ ...store, records, checkpoint }));
   if (bytes.length > MAX_ENRICHMENT_STORE_BYTES) fail("compacted sidecar exceeds the byte limit; reduce stored records before retrying");
@@ -288,6 +288,7 @@ function compact(loc: Location, store: EnrichmentStore, checkpoint: number, deny
   try {
     writeFileSync(out, bytes);
     fsyncSync(out);
+    verify();
     publishFile(captured, { kind, temp }, () => {});
     // The checkpoint must be durable before the caller can discard the replayed prefix.
     syncDirectory(loc.dir);
@@ -370,8 +371,8 @@ export function writeEnrichmentRecord(home: string, vault: VaultSpec, record: En
     const decoded = dimension === undefined ? record : { ...record, value: decodeVector(frame.record.value, dimension) };
     applyFrame(next, records, sizes, { ...frame, record: decoded });
     sizes.set(recordKey(record), Buffer.byteLength(JSON.stringify(frame.record)));
-    if (records.size > MAX_ENRICHMENT_RECORDS) fail("sidecar exceeds the live record limit; reduce stored records before retrying");
-    if (liveBytes(next, sizes, frame.sequence) > MAX_ENRICHMENT_STORE_BYTES) fail("sidecar exceeds the aggregate byte limit; reduce stored records before retrying");
+    if (records.size > MAX_ENRICHMENT_RECORDS) fail(`sidecar exceeds the live record limit; run vmem enrichment prune ${vault.id} before retrying`);
+    if (liveBytes(next, sizes, frame.sequence) > MAX_ENRICHMENT_STORE_BYTES) fail(`sidecar exceeds the aggregate byte limit; run vmem enrichment prune ${vault.id} before retrying`);
     validateCurrent(); verifyMutation();
     if (stamp(loc.base) !== state.baseStamp || stamp(loc.legacy) !== state.legacyStamp) fail("base changed before writing; stop concurrent edits and retry");
     if (state.legacy) {
@@ -527,4 +528,55 @@ export function recordEnrichmentRebindOwner(target: Location, vault: string, den
 
 export function readEnrichmentRebindTarget(target: Location): EnrichmentStore {
   return readFile(target).store;
+}
+
+export function enrichmentUsage(home: string, vault: VaultSpec, config: VmemConfig) {
+  const { store, sizes, sequence } = readFile(location(home, vault, config.vaults, config.denyPaths ?? [], false));
+  return { records: store.records.length, liveBytes: liveBytes(store, sizes, sequence), maxRecords: MAX_ENRICHMENT_RECORDS, maxBytes: MAX_ENRICHMENT_STORE_BYTES };
+}
+
+export type PruneReason = "missing" | "superseded" | "released";
+
+export function pruneEnrichmentStore(home: string, vault: VaultSpec, config: VmemConfig,
+  classify: (records: readonly EnrichmentRecord[]) => readonly (PruneReason | undefined)[], check: () => void, expected?: string) {
+  const deny = config.denyPaths ?? [], loc = location(home, vault, config.vaults, deny, false);
+  const state = readFile(loc), { store, sizes, sequence } = state;
+  const reasons = classify(store.records);
+  const fingerprintFor = (decisions: readonly (PruneReason | undefined)[]) =>
+    hash(JSON.stringify([config, loc.binding, state.baseStamp, state.legacyStamp, state.deltaStamp, decisions]));
+  const fingerprint = fingerprintFor(reasons), removed = { missing: 0, superseded: 0, released: 0 };
+  const keptSizes = new Map(sizes);
+  const kept = store.records.filter((record, i) => {
+    const reason = reasons[i];
+    if (!reason) return true;
+    removed[reason]++;
+    keptSizes.delete(recordKey(record));
+    return false;
+  });
+  const before = { records: store.records.length, liveBytes: liveBytes(store, sizes, sequence) };
+  const after = { records: kept.length, liveBytes: liveBytes(store, keptSizes, sequence) };
+  const result = { vault: vault.id, fingerprint, applied: false, before, after, removed };
+  check();
+  if (expected === undefined) return result;
+  if (borrowExpectedRootLock(home) === undefined) fail("prune needs the registry lock; retry through vmem enrichment prune");
+  if (expected !== fingerprint) fail("prune fingerprint is stale; request a new prune preview");
+  if (before.records === after.records) return result;
+  let baseStamp = state.baseStamp, legacyStamp = state.legacyStamp;
+  const verify = () => {
+    check();
+    if (stamp(loc.base) !== baseStamp || stamp(loc.legacy) !== legacyStamp || stamp(loc.delta) !== state.deltaStamp ||
+        fingerprintFor(classify(store.records)) !== fingerprint)
+      fail("sidecar or note retention changed before prune publication; request a new preview");
+  };
+  if (state.legacy) {
+    verify();
+    publishFile(capturePublicationPath(loc.root, loc.base), { kind: "rename", temp: loc.legacy }, () => {});
+    syncDirectory(loc.dir);
+    baseStamp = stamp(loc.base);
+    legacyStamp = "missing";
+  }
+  // Keep the old delta as a replayable prefix until this checkpoint is durable.
+  // The next normal intake discards that prefix before appending new work.
+  compact(loc, { ...store, records: kept }, sequence, deny, "rename", verify);
+  return { ...result, applied: true };
 }

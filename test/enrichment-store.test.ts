@@ -83,3 +83,57 @@ test("oversize sidecar is refused before reading its payload", async () => {
     finally { spy.mockRestore(); }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test("prune frees a full sidecar while retaining pending and current replay records", async () => {
+  const { existsSync, writeFileSync } = await import("node:fs");
+  const { run } = await import("../src/cli.ts");
+  const { MAX_ENRICHMENT_RECORDS } = await import("../src/enrichment-store.ts");
+  const { sha256 } = await import("../src/writer.ts");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "vmem-enrichment-prune-")));
+  try {
+    const home = join(root, "home"), path = join(root, "vault"), notes = join(path, "notes");
+    mkdirSync(notes, { recursive: true });
+    const note = "# Synthetic note\n";
+    writeFileSync(join(notes, "current.md"), note);
+    addVault(home, { id: "mine", path, kind: "personal", write: "mcp", enrichment: { enabled: true } });
+    const config = loadRegistry(home), vault = config.vaults[0]!, env = { VMEM_HOME: home };
+    const { binding } = readEnrichmentStore(home, vault, config.vaults, []);
+    const common = { contentHash: sha256(note), producer: { skill: "fixture", version: "1", model: "test" }, createdAt: "2026-11-21T00:00:00.000Z" };
+    const current = { ...common, path: "notes/current.md", kind: "fact", valueDigest: "a".repeat(64), value: { state: "complete", token: "current" } } as const;
+    const pending = { ...current, path: "notes/missing.md", value: { state: "pending", token: "pending" } } as const;
+    const stale = { ...current, contentHash: "b".repeat(64) };
+    const released = { ...current, valueDigest: "c".repeat(64), value: { state: "released", token: "released" } };
+    const deleted = Array.from({ length: MAX_ENRICHMENT_RECORDS - 4 }, (_, i) => ({
+      ...current, path: "notes/deleted.md", valueDigest: i.toString(16).padStart(64, "0"),
+    }));
+    mkdirSync(join(home, "enrichment"), { mode: 0o700 });
+    const legacy = join(home, "enrichment", binding + ".json");
+    writeFileSync(legacy, JSON.stringify({ schemaVersion: 1, binding, records: [current, pending, stale, released, ...deleted] }), { mode: 0o600 });
+    const intake: EnrichmentRecord = { ...common, path: "notes/current.md", kind: "summary", value: "fresh" };
+    expect(() => writeEnrichmentRecord(home, vault, intake, () => {})).toThrow("run vmem enrichment prune mine");
+    const status = JSON.parse(run(["status", "--json"], env).text).vaults[0].enrichmentUsage;
+    expect(status).toMatchObject({ records: MAX_ENRICHMENT_RECORDS, maxRecords: MAX_ENRICHMENT_RECORDS, maxBytes: 128 * 1024 * 1024 });
+    expect(status.liveBytes).toBeGreaterThan(0);
+    const args = ["enrichment", "prune", "mine", "--json"];
+    const preview = JSON.parse(run(args, env).text);
+    expect(preview).toMatchObject({ applied: false, before: { records: MAX_ENRICHMENT_RECORDS }, after: { records: 2 },
+      removed: { missing: deleted.length, superseded: 1, released: 1 } });
+    expect(existsSync(legacy)).toBe(true);
+    writeFileSync(join(notes, "deleted.md"), note);
+    expect(() => run([...args, "--confirm", "--fingerprint", preview.fingerprint], env)).toThrow("fingerprint is stale");
+    rmSync(join(notes, "deleted.md"));
+    const result = JSON.parse(run([...args, "--confirm", "--fingerprint", preview.fingerprint, "--expected-root", path], env).text);
+    expect(result.applied).toBe(true);
+    expect(result.after.liveBytes).toBeLessThan(result.before.liveBytes);
+    expect(readEnrichmentStore(home, vault, config.vaults, []).records).toEqual([current, pending]);
+    expect(writeEnrichmentRecord(home, vault, intake, () => {}).applied).toBe(true);
+    writeEnrichmentRecord(home, vault, released, () => {});
+    const again = JSON.parse(run(args, env).text);
+    expect(again.removed.released).toBe(1);
+    expect(JSON.parse(run([...args, "--confirm", "--fingerprint", again.fingerprint], env).text).applied).toBe(true);
+    expect(readEnrichmentStore(home, vault, config.vaults, []).records).toEqual([current, pending, intake]);
+    writeEnrichmentRecord(home, vault, { ...intake, value: "next" }, () => {});
+    expect(readEnrichmentStore(home, vault, config.vaults, []).records).toEqual([current, pending, { ...intake, value: "next" }]);
+
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

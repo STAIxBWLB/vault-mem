@@ -1,3 +1,5 @@
+import { enrichmentUsage } from "./enrichment-store.ts";
+import { pruneEnrichment } from "./enrichment.ts";
 import { homeUnassignedEnrichment, rebindDiagnostics, rebindVault, type RebindWarning } from "./vault-rebind.ts";
 import { noteTypeStatus } from "./note-type-shadow.ts";
 import { SKILL_NAMES } from "./skills-install.ts";
@@ -29,7 +31,7 @@ import { errorLine, paint, EXIT, terminalText } from "@staix/cli-output";
 import { absoluteExpectedRoot, ExpectedRootError, expectedRootFlags, withExpectedRoot } from "./expected-root.ts";
 import { renderWriteReceipt } from "./write-output.ts";
 import { PLAIN, UsageError, shellWord, takeColorFlag, textOptions, type TextOptions } from "./text-output.ts";
-import { renderDoctor, renderManifest, renderRecover, renderSettings, renderSkillsExport, renderRemove, renderSetup, renderSpecAdd, renderSpecsList, renderStats, renderStatus, renderVaultAdd, renderVaultRebind, renderVaultPii, renderVaultsList, type Manifest, type StatusResult } from "./cli-output.ts";
+import { renderDoctor, renderManifest, renderRecover, renderSettings, renderSkillsExport, renderRemove, renderSetup, renderSpecAdd, renderSpecsList, renderStats, renderStatus, renderVaultAdd, renderEnrichmentPrune, renderVaultRebind, renderVaultPii, renderVaultsList, type Manifest, type StatusResult } from "./cli-output.ts";
 function parse(args: string[], allowed: string[], values: string[]) {
   const flags: Record<string, string | boolean> = {}, positional: string[] = [];
   for (let i = 0; i < args.length; i++) {
@@ -171,11 +173,11 @@ function runWith(args: string[], env: NodeJS.ProcessEnv, text: TextOptions = PLA
   if (isWriteCommand(args[0]!)) return runWriteCommand(args[0]!, args.slice(1), homeSelection().home, env, text);
   if (args[0] === "brief") return runBriefCommand(args.slice(1), homeSelection().home, text);
   if (isReadCommand(args[0]!)) return runReadCommand(args[0]!, args.slice(1), homeSelection().home, text);
-  const group = args[0] === "vaults" || args[0] === "specs";
+  const group = args[0] === "vaults" || args[0] === "specs" || args[0] === "enrichment";
   const command = group ? `${args[0]} ${args[1] ?? ""}` : args[0];
   const tail = args.slice(group ? 2 : 1);
-  const options = command === "vaults add" ? ["--kind", "--write", "--pii", "--remote", "--registry"] : command === "vaults rebind" ? ["--fingerprint", "--enrichment-from"] : command === "vaults pii" ? ["--set"] : command === "specs add" ? ["--write", "--pii"] : command === "stats" ? ["--days"] : [];
-  const { flags, positional } = parse(tail, ["--json", ...options, ...(command === "vaults rebind" || command === "vaults remove" || command === "specs remove" || command === "vaults pii" || command === "recover" ? ["--confirm"] : [])], options);
+  const options = command === "enrichment prune" ? ["--fingerprint"] : command === "vaults add" ? ["--kind", "--write", "--pii", "--remote", "--registry"] : command === "vaults rebind" ? ["--fingerprint", "--enrichment-from"] : command === "vaults pii" ? ["--set"] : command === "specs add" ? ["--write", "--pii"] : command === "stats" ? ["--days"] : [];
+  const { flags, positional } = parse(tail, ["--json", ...options, ...(command === "enrichment prune" || command === "vaults rebind" || command === "vaults remove" || command === "specs remove" || command === "vaults pii" || command === "recover" ? ["--confirm"] : [])], options);
   const home = homeSelection();
   let result: unknown, code = 0, render: () => string;
   switch (command) {
@@ -185,6 +187,13 @@ function runWith(args: string[], env: NodeJS.ProcessEnv, text: TextOptions = PLA
       const unassignedEnrichment = new Set<string>();
       let diagnosed = false;
       const vaults = registryStatus(home.home).map(vault => {
+        if (command === "status") {
+          const spec = config.vaults.find(item => item.id === vault.id);
+          if (vault.healthy && spec?.enrichment?.enabled) {
+            try { return { ...vault, checks: undefined, enrichmentUsage: enrichmentUsage(home.home, spec, config) }; }
+            catch { return { ...vault, checks: undefined, enrichmentUsage: null }; }
+          }
+        }
         if (command !== "doctor" || !vault.healthy) return { ...vault, checks: undefined };
         const checks: Record<string, { ok: boolean; issue?: string }> = {};
         let storageWarnings: RebindWarning[] = [];
@@ -249,6 +258,16 @@ function runWith(args: string[], env: NodeJS.ProcessEnv, text: TextOptions = PLA
       result = status;
       render = () => command === "doctor" ? renderDoctor(status, text) : renderStatus(status, text);
       if (command === "doctor" && !healthy) code = 1;
+      break;
+    }
+    case "enrichment prune": {
+      if (positional.length !== 1) throw new UsageError("enrichment prune: choose one registered vault id; see vmem vaults list");
+      const pruned = pruneEnrichment(home.home, positional[0]!, {
+        confirm: flags["--confirm"] === true,
+        fingerprint: typeof flags["--fingerprint"] === "string" ? flags["--fingerprint"] : undefined,
+      });
+      result = pruned;
+      render = () => renderEnrichmentPrune(pruned, text, expectedRootFlags());
       break;
     }
     case "stats": {

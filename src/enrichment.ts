@@ -1,3 +1,4 @@
+import { borrowExpectedRootLock, withExpectedRoot } from "./expected-root.ts";
 /** Explicit, offline enrichment work and intake. */
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, readSync, realpathSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
@@ -11,7 +12,7 @@ import { isDenied } from "./platform.ts";
 import { notePath } from "./write-operations.ts";
 import { screenMetadata } from "./write-validation.ts";
 import { VaultIndex, MAX_NOTE_BYTES } from "./vault-index.ts";
-import { readEnrichmentStore, writeEnrichmentRecord, validateEnrichmentRecord, isIntakeKind, type EnrichmentKind, type EnrichmentProducer, type EnrichmentRecord } from "./enrichment-store.ts";
+import { readEnrichmentStore, writeEnrichmentRecord, validateEnrichmentRecord, isIntakeKind, pruneEnrichmentStore, type PruneReason, type EnrichmentKind, type EnrichmentProducer, type EnrichmentRecord } from "./enrichment-store.ts";
 import type { VaultSpec } from "./config.ts";
 import { appendAssertions, readJournal } from "./assertions.ts";
 import { submitProposal, showProposal } from "./proposal-provider.ts";
@@ -39,7 +40,7 @@ function sourcePath(path: string): string {
   if (!/^notes\/(?!\.)[^/\\\p{Cc}]+\.md$/u.test(result) || Buffer.byteLength(result) > 1024) return fail("source path is not a flat note path; choose a note from vmem list");
   return result;
 }
-function noteBytes(vault: VaultSpec, path: string, denied: string[]): Buffer {
+function noteBytes(vault: VaultSpec, path: string, denied: string[], charge?: (bytes: number) => boolean): Buffer {
   const normalized = sourcePath(path);
   let root: string;
   try { root = realpathSync(vault.path); } catch { return fail("vault root is unavailable; restore the registered vault and retry"); }
@@ -52,6 +53,7 @@ function noteBytes(vault: VaultSpec, path: string, denied: string[]): Buffer {
   try {
     const before = fstatSync(fd);
     if (!before.isFile() || before.size > MAX_NOTE_BYTES) fail("source note is not a bounded regular file; inspect or split the note");
+    if (charge && !charge(before.size + 1)) fail("prune note read budget is exhausted; keep unverified records");
     const bytes = Buffer.alloc(before.size + 1); let length = 0;
     while (length < bytes.length) { const n = readSync(fd, bytes, length, bytes.length - length, null); if (!n) break; length += n; }
     const after = fstatSync(fd);
@@ -253,4 +255,45 @@ export function reconcileEnrichment(home: string, request: { vault: string; path
     }
   });
   return { ok: stored.issues.length === 0, applied: true, path, kind: request.kind, issues: stored.issues };
+}
+
+export function pruneEnrichment(home: string, id: string, options: { confirm?: boolean; fingerprint?: string } = {}) {
+  if ((options.confirm === true) !== (options.fingerprint !== undefined) ||
+      (options.fingerprint !== undefined && !/^[a-f0-9]{64}$/.test(options.fingerprint)))
+    fail("prune confirmation requires the fingerprint from a fresh preview");
+  const { config, vault, check } = context(home, id, "cli"), deny = config.denyPaths ?? [];
+  const classify = (records: readonly EnrichmentRecord[]) => {
+    const root = realpathSync(vault.path), notes = join(root, "notes");
+    if (root !== vault.path || realpathSync(notes) !== notes || !lstatSync(notes).isDirectory() || isDenied(notes, deny))
+      fail("notes directory is linked, unavailable or denied; inspect the registered vault before pruning");
+    let budget = 128 * 1024 * 1024;
+    const charge = (bytes: number) => { if (bytes > budget) return false; budget -= bytes; return true; };
+    const paths = new Map<string, { missing: boolean; hash?: string; checked?: boolean }>();
+    return records.map((record): PruneReason | undefined => {
+      const state = isIntakeKind(record.kind) ? reservation(record)?.state : undefined;
+      if (state === "pending") return undefined;
+      if (state === "released") return "released";
+      const file = join(root, record.path);
+      if (isDenied(file, deny)) return undefined;
+      let info = paths.get(record.path);
+      if (!info) {
+        let missing = false;
+        try { lstatSync(file); } catch (error) { missing = (error as NodeJS.ErrnoException).code === "ENOENT"; }
+        info = { missing };
+        paths.set(record.path, info);
+      }
+      if (info.missing) return "missing";
+      if (!isIntakeKind(record.kind)) return undefined;
+      if (!info.checked) {
+        info.checked = true;
+        try { info.hash = sha256(noteBytes(vault, record.path, deny, charge)); }
+        catch { /* Linked, unreadable and over-budget sources remain protected. */ }
+      }
+      return info.hash !== undefined && info.hash !== record.contentHash ? "superseded" : undefined;
+    });
+  };
+  const work = () => pruneEnrichmentStore(home, vault, config, classify, check, options.fingerprint);
+  if (!options.confirm) return work();
+  return withMutationLock(vault, deny, () =>
+    borrowExpectedRootLock(home) === undefined ? withExpectedRoot(home, id, vault.path, work) : work());
 }
