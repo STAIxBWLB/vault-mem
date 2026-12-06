@@ -66,13 +66,19 @@ export function rebindDiagnostics(home: string, vault: VaultSpec, config: VmemCo
 }
 
 /** Unassigned legacy sidecars found without a diagnosable vault: no owner record and no proposal store for the binding. */
-export function homeUnassignedEnrichment(home: string, config: VmemConfig): string[] {
+export function homeUnassignedEnrichment(home: string, config: VmemConfig): { unassigned: string[]; unreadable: string[] } {
   const deny = config.denyPaths ?? [], issues: WriteIssue[] = [];
   const unowned = unownedEnrichmentBindings(home, config.vaults, deny);
   const owned = new Set(proposalBindings(home, deny, issues).map(item => item.bindingDigest));
-  // An unreadable proposal binding could own any of these sidecars, so none is classified.
-  if (issues.some(issue => issue.code === "PROPOSAL_BINDING_UNREADABLE")) throw new Error("proposal ownership is incomplete; inspect VMEM_HOME/proposals before choosing an enrichment binding");
-  return unowned.filter(binding => !owned.has(binding));
+  for (const registered of config.vaults) {
+    try { owned.add(proposalBindingDigest(logBinding(registered, config))); }
+    catch { /* A missing root has no derivable current binding. */ }
+  }
+  // An unreadable proposal binding leaves only its own digest uncertain.
+  const unreadable = new Set(issues.filter(issue => issue.code === "PROPOSAL_BINDING_UNREADABLE")
+    .map(issue => /^proposal binding ([a-f0-9]{64}):/.exec(issue.message)?.[1]).filter((binding): binding is string => !!binding));
+  const candidates = unowned.filter(binding => !owned.has(binding));
+  return { unassigned: candidates.filter(binding => !unreadable.has(binding)), unreadable: candidates.filter(binding => unreadable.has(binding)) };
 }
 
 function plan(home: string, id: string, enrichmentFrom?: string) {

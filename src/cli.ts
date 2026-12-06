@@ -231,7 +231,11 @@ function runWith(args: string[], env: NodeJS.ProcessEnv, text: TextOptions = PLA
         ? config.vaults.map(vault => ({ vault: vault.id, ...noteTypeStatus(home.home, vault, config) })) : undefined;
       const homeWarnings: RebindWarning[] = [];
       if (command === "doctor" && !diagnosed) {
-        try { for (const binding of homeUnassignedEnrichment(home.home, config)) unassignedEnrichment.add(binding); }
+        try {
+          const found = homeUnassignedEnrichment(home.home, config);
+          for (const binding of found.unassigned) unassignedEnrichment.add(binding);
+          if (found.unreadable.length) homeWarnings.push({ code: "STORAGE_UNVERIFIED", message: `proposal ownership is unreadable for enrichment bindings ${found.unreadable.join(", ")}`, next: "Inspect VMEM_HOME/proposals before choosing an enrichment binding" });
+        }
         catch (error) {
           homeWarnings.push({ code: "STORAGE_UNVERIFIED", message: error instanceof Error ? error.message : "unknown storage failure", next: "Inspect the private proposal and enrichment stores and configured deny paths" });
         }

@@ -338,7 +338,32 @@ test("doctor withholds unassigned sidecars while proposal ownership is unreadabl
     writeFileSync(join(f.home, "proposals", f.old, "binding.json"), "{");
     const warnings = f.cli("doctor").storageWarnings as { code: string; message: string }[];
     expect(warnings.map(item => item.code)).toEqual(["STORAGE_UNVERIFIED"]);
-    expect(warnings[0]!.message).toContain("proposal ownership is incomplete");
+    expect(warnings[0]!.message).toContain(`proposal ownership is unreadable for enrichment bindings ${f.old}`);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("an unreadable proposal binding leaves other unassigned sidecars reported", () => {
+  const f = fixture();
+  try {
+    f.store();
+    rmSync(join(f.home, "enrichment", f.old + ".owner"));
+    removeVault(f.home, "test", true);
+    const other = join(f.home, "proposals", "b".repeat(64));
+    mkdirSync(other, { recursive: true, mode: 0o700 });
+    writeFileSync(join(other, "binding.json"), "{");
+    expect(f.cli("doctor").storageWarnings).toEqual([expect.objectContaining({ code: "UNASSIGNED_ENRICHMENT", message: expect.stringContaining(f.old) })]);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("the vault-free inventory leaves out the current binding of a registered root", () => {
+  const f = fixture();
+  try {
+    f.store();
+    rmSync(join(f.home, "enrichment", f.old + ".owner"));
+    rmSync(join(f.path, "notes"), { recursive: true });
+    const doctor = f.cli("doctor");
+    expect(doctor.vaults[0].healthy).toBe(false);
+    expect(doctor.storageWarnings).toBeUndefined();
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
