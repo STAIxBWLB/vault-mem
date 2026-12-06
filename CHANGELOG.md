@@ -2,15 +2,15 @@
 
 ## [Unreleased]
 
-- Add JSON CLI enrichment and similar commands, including same-vault intake batches and 4,096-dimension vectors (#402).
+## [0.24.0] - 2026-12-06
 
-- Preview and archive old decided proposals with `vmem proposal prune` before the listing bound (#404).
-- Verify same-vault evidence references against the registered vault root, including standalone vaults (#405).
-
-- Preview and prune obsolete enrichment records with `vmem enrichment prune`, and show live usage against both caps in status (#403).
+- N-1: 0.23.0 and 0.24.0 share the note and spec index files, the proposal store format and config format 7. Enrichment sidecar: 0.24.0 stores a `valueDigest` with each fact or inferred-link intake, and 0.23.0 refuses a sidecar holding such a record as invalid; upgrade every vmem install that shares the vmem home before the first fact or link intake under 0.24.0. 0.23.0 ignores the private `proposal-archive/` directory, so proposals archived by `vmem proposal prune` do not appear in its listings. MCP: tool names and arguments are unchanged. `vmem_enrichment_intake` accepts distinct fact and link values for the same note version and refuses an identical value, and `vmem_proposal_list` may add a `PROPOSAL_STORE_NEAR_LIMIT` warning. CLI: adds `vmem proposal prune`, `vmem enrichment work|intake|get|reconcile|prune` and `vmem similar`; `vmem status --json` adds an optional per-vault `enrichmentUsage` field.
 
 - Allow distinct fact and inferred-link intakes for the same note version and refuse identical values by digest (#401).
-
+- Preview and prune obsolete enrichment records with `vmem enrichment prune`, and show live usage against both caps in status (#403).
+- Preview and archive old decided proposals with `vmem proposal prune` before the listing bound (#404).
+- Verify same-vault evidence references against the registered vault root, including standalone vaults (#405).
+- Add JSON CLI enrichment and similar commands, including same-vault intake batches and 4,096-dimension vectors (#402).
 - `vmem doctor` reports unassigned legacy enrichment sidecars even when no registered vault can be diagnosed, for example after the last vault is unregistered (#411).
 - Development: release performance evidence records the installed agent-mem version, and the rebind permission fixtures skip under root (#411).
 
