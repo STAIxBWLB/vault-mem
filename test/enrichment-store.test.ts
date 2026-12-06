@@ -137,3 +137,38 @@ test("prune frees a full sidecar while retaining pending and current replay reco
 
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test("prune names the missing confirmation flag and reports a confirmed no-op", async () => {
+  const { run } = await import("../src/cli.ts");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "vmem-prune-noop-")));
+  try {
+    const home = join(root, "home"), path = join(root, "vault");
+    mkdirSync(join(path, "notes"), { recursive: true });
+    addVault(home, { id: "mine", path, kind: "personal", write: "mcp", enrichment: { enabled: true } });
+    const args = ["enrichment", "prune", "mine", "--json"], env = { VMEM_HOME: home };
+    const preview = JSON.parse(run(args, env).text);
+    expect(preview.applied).toBe(false);
+    expect(() => run([...args, "--fingerprint", preview.fingerprint], env)).toThrow("--fingerprint requires --confirm");
+    expect(() => run([...args, "--confirm"], env)).toThrow("--confirm requires --fingerprint");
+    expect(JSON.parse(run([...args, "--confirm", "--fingerprint", preview.fingerprint], env).text))
+      .toMatchObject({ applied: true, removed: { missing: 0, superseded: 0, released: 0 } });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("status reports the class and cause of an enrichment usage read failure", async () => {
+  const { writeFileSync } = await import("node:fs");
+  const { run } = await import("../src/cli.ts");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "vmem-usage-error-")));
+  try {
+    const home = join(root, "home"), path = join(root, "vault"), dir = join(home, "enrichment");
+    mkdirSync(join(path, "notes"), { recursive: true });
+    const vault = addVault(home, { id: "mine", path, kind: "personal", write: "mcp", enrichment: { enabled: true } });
+    const { binding } = readEnrichmentStore(home, vault, [vault], []);
+    mkdirSync(dir, { mode: 0o700 });
+    writeFileSync(join(dir, binding + ".base"), "{", { mode: 0o600 });
+    const env = { VMEM_HOME: home };
+    expect(JSON.parse(run(["status", "--json"], env).text).vaults[0].enrichmentUsage)
+      .toEqual({ issue: { code: "STORE_VALIDATION", message: "enrichment: sidecar is not valid JSON; inspect the local enrichment store" } });
+    expect(run(["status"], env).text).toContain("STORE_VALIDATION");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

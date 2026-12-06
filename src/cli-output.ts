@@ -19,7 +19,7 @@ import type { VaultStats } from "./vault-stats.ts";
 
 type Check = { ok: boolean; issue?: string };
 export type VaultRow = Omit<VaultSpec, "pii"> & { pii: string; healthy?: boolean; issue?: string; checks?: Record<string, Check>;
-  enrichmentUsage?: ReturnType<typeof enrichmentUsage> | null; storageWarnings?: RebindWarning[]; tidy?: { pending: Record<string, number>; notes: number; unparsable: string[]; hint: string } };
+  enrichmentUsage?: ReturnType<typeof enrichmentUsage>; storageWarnings?: RebindWarning[]; tidy?: { pending: Record<string, number>; notes: number; unparsable: string[]; hint: string } };
 export type SpecRow = SpecSourceSpec & { healthy?: boolean; issue?: string };
 export interface StatusResult extends ResolvedHome { version: string; agentMem?: { version: string; hostApi: number; hostApiMin: number }; healthy: boolean; vaults: VaultRow[]; specs?: SpecRow[]; storageWarnings?: RebindWarning[]; noteTypeShadow?: { vault: string; enabled: boolean; sent: number; abstained: number; failed: number }[] }
 export interface Manifest { name: string; version: string; configVersion: number; mcp: { server: string; shared?: boolean; env?: string[]; tools: (string | { name: string; readOnly: boolean })[] }; commands: string[]; skills: string[]; instructionBlock: string }
@@ -47,9 +47,13 @@ export function renderStatus(r: StatusResult, o: TextOptions): string {
     out.section("Enrichment usage");
     out.table(["Vault", "Records", "Live bytes"], usage.map(vault => {
       const counts = vault.enrichmentUsage;
-      return [vault.id, counts ? `${counts.records} / ${counts.maxRecords}` : "unavailable",
-        counts ? `${counts.liveBytes} / ${counts.maxBytes}` : "unavailable"];
+      return [vault.id, counts && counts.records !== undefined ? `${counts.records} / ${counts.maxRecords}` : "unavailable",
+        counts && counts.records !== undefined ? `${counts.liveBytes} / ${counts.maxBytes}` : "unavailable"];
     }));
+    for (const vault of usage) {
+      const issue = vault.enrichmentUsage?.issue;
+      if (issue) out.bullet("warn", `${vault.id} ${issue.code}: ${issue.message}`);
+    }
   }
   out.section("Spec sources");
   if (r.specs?.length) out.table(["Source", "Write", "PII", "Path"], r.specs.map(s => [s.id, s.write, s.pii, s.path]));

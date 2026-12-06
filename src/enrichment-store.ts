@@ -531,8 +531,14 @@ export function readEnrichmentRebindTarget(target: Location): EnrichmentStore {
 }
 
 export function enrichmentUsage(home: string, vault: VaultSpec, config: VmemConfig) {
-  const { store, sizes, sequence } = readFile(location(home, vault, config.vaults, config.denyPaths ?? [], false));
-  return { records: store.records.length, liveBytes: liveBytes(store, sizes, sequence), maxRecords: MAX_ENRICHMENT_RECORDS, maxBytes: MAX_ENRICHMENT_STORE_BYTES };
+  try {
+    const { store, sizes, sequence } = readFile(location(home, vault, config.vaults, config.denyPaths ?? [], false));
+    return { records: store.records.length, liveBytes: liveBytes(store, sizes, sequence), maxRecords: MAX_ENRICHMENT_RECORDS, maxBytes: MAX_ENRICHMENT_STORE_BYTES };
+  } catch (error) {
+    const system = (error as NodeJS.ErrnoException | undefined)?.code;
+    const code = typeof system === "string" && /^E[A-Z0-9]+$/.test(system) ? system : "STORE_VALIDATION";
+    return { issue: { code, message: error instanceof Error ? error.message : "unknown sidecar read failure" } };
+  }
 }
 
 export type PruneReason = "missing" | "superseded" | "released";
@@ -560,7 +566,7 @@ export function pruneEnrichmentStore(home: string, vault: VaultSpec, config: Vme
   if (expected === undefined) return result;
   if (borrowExpectedRootLock(home) === undefined) fail("prune needs the registry lock; retry through vmem enrichment prune");
   if (expected !== fingerprint) fail("prune fingerprint is stale; request a new prune preview");
-  if (before.records === after.records) return result;
+  if (before.records === after.records) return { ...result, applied: true };
   let baseStamp = state.baseStamp, legacyStamp = state.legacyStamp;
   const verify = () => {
     check();

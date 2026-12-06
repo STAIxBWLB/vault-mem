@@ -258,9 +258,12 @@ export function reconcileEnrichment(home: string, request: { vault: string; path
 }
 
 export function pruneEnrichment(home: string, id: string, options: { confirm?: boolean; fingerprint?: string } = {}) {
-  if ((options.confirm === true) !== (options.fingerprint !== undefined) ||
-      (options.fingerprint !== undefined && !/^[a-f0-9]{64}$/.test(options.fingerprint)))
-    fail("prune confirmation requires the fingerprint from a fresh preview");
+  if (options.fingerprint !== undefined && !options.confirm)
+    fail("prune --fingerprint requires --confirm; use both flags after reviewing the preview");
+  if (options.confirm && options.fingerprint === undefined)
+    fail("prune --confirm requires --fingerprint; request a fresh preview");
+  if (options.fingerprint !== undefined && !/^[a-f0-9]{64}$/.test(options.fingerprint))
+    fail("prune fingerprint is invalid; use the SHA from a fresh preview");
   const { config, vault, check } = context(home, id, "cli"), deny = config.denyPaths ?? [];
   const classify = (records: readonly EnrichmentRecord[]) => {
     const root = realpathSync(vault.path), notes = join(root, "notes");

@@ -91,7 +91,6 @@ test("fact intake uses the assertion journal and inferred links require proposal
     const firstFact = { kind: "fact" as const, value: [{ op: "declare", subject: "s:alpha" }, { op: "assert", subject: "s:alpha", relation: "status", value: "active", kind: "state", from: "2026", to: "open", source: ["mem:fixture"] }] };
     const fact = intakeEnrichment(home, { ...base, ...firstFact });
     expect(fact).toMatchObject({ applied: true, ok: true, vault: "mine", path: "notes/alpha.md", contentHash: base.contentHash, producer: base.producer, createdAt: base.createdAt });
-    expect(intakeEnrichment(home, { ...base, ...firstFact, value: firstFact.value.map(op => Object.fromEntries(Object.entries(op).reverse())) })).not.toMatchObject({ applied: true });
     expect(evaluateAssertions(readJournal(vault), {}).items[0]?.origin).toMatchObject({ path: "notes/alpha.md", sha256: base.contentHash, status: "unverified" });
     const modified = `${note}\nOther content.\n`;
     writeFileSync(join(notes, "alpha.md"), modified);
@@ -100,7 +99,9 @@ test("fact intake uses the assertion journal and inferred links require proposal
     expect(intakeEnrichment(home, { ...newer, ...newFact })).toMatchObject({ applied: true });
     writeFileSync(join(notes, "alpha.md"), note);
     expect(intakeEnrichment(home, { ...base, ...newFact })).toMatchObject({ applied: true });
-    expect(() => intakeEnrichment(home, { ...base, ...newFact })).toThrow(/already has an intake record for this value/);
+    const reordered = newFact.value.map(op => Object.fromEntries(Object.entries(op).reverse()));
+    expect(JSON.stringify(reordered)).not.toBe(JSON.stringify(newFact.value));
+    expect(() => intakeEnrichment(home, { ...base, ...newFact, value: reordered })).toThrow(/already has an intake record for this value/);
     expect(listEnrichmentWork(home, { vault: "mine", kind: "fact" }).items).toContainEqual({ path: "notes/alpha.md", contentHash: base.contentHash });
     const link = intakeEnrichment(home, { ...base, kind: "inferred-link", value: { target: "beta" } });
     expect(link).toMatchObject({ applied: true, ok: true, path: "notes/alpha.md", contentHash: base.contentHash, producer: base.producer });
