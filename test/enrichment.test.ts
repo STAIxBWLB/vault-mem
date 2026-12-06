@@ -315,6 +315,7 @@ test("hybrid fallback excludes a note denied after it was indexed", async () => 
 for (const withRegistry of [false, true]) {
   test(`vault-relative assertion and enrichment evidence verifies ${withRegistry ? "with" : "without"} a project registry`, async () => {
     const { appendAssertions, readJournal } = await import("../src/assertions.ts");
+    const { symlinkSync } = await import("node:fs");
     const root = realpathSync(mkdtempSync(join(tmpdir(), "vmem-vault-evidence-")));
     try {
       const home = join(root, "home"), vault = join(root, "vault"), notes = join(vault, "notes");
@@ -336,6 +337,12 @@ for (const withRegistry of [false, true]) {
         { op: "declare", subject: "s:invalid" }, fact("s:invalid", { ...evidence, sha256: "0".repeat(64) }),
       ] });
       expect(invalid).toMatchObject({ applied: false, issues: [expect.objectContaining({ code: "EVIDENCE", message: expect.stringContaining("sha_mismatch") })] });
+      symlinkSync(join(notes, "alpha.md"), join(notes, "linked.md"));
+      expect(appendAssertions(home, { vault: "mine", ops: [
+        { op: "declare", subject: "s:linked" }, fact("s:linked", { ...evidence, source: "vault:mine/linked" }),
+      ] })).toMatchObject({ applied: false, issues: [expect.objectContaining({
+        code: "EVIDENCE", message: expect.stringMatching(/linked or changed; cite a regular flat note/),
+      })] });
       expect(appendAssertions(home, { vault: "mine", ops: [{ op: "declare", subject: "s:direct" }, fact("s:direct")] })).toMatchObject({ ok: true, applied: true });
       expect(intakeEnrichment(home, {
         vault: "mine", path: "alpha", contentHash: sha256, kind: "fact", producer: { skill: "fixture", version: "1", model: "test" },

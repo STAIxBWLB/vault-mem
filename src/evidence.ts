@@ -6,7 +6,7 @@ import { loosenedCells, piiPolicy } from "./pii.ts";
 import { screenContent } from "./write-validation.ts";
 import { parseFrontmatter } from "./frontmatter.ts";
 import { canonicalPath, isDenied } from "./platform.ts";
-import { sourceReferences, sourceWorkspaceRoot, vaultSourceTarget, type SourceReference } from "./source.ts";
+import { sameVaultSourceDenied, sourceReferences, sourceWorkspaceRoot, vaultSourceTarget, type SourceReference } from "./source.ts";
 import { MAX_NOTE_BYTES, h2Sections } from "./vault-index.ts";
 
 /** Version-1 evidence entry: quoted bytes that occur in one version of one source. Not a claim of truth. */
@@ -131,7 +131,7 @@ export function verifyEvidenceEntry(vault: VaultSpec, entry: EvidenceEntry, inde
   const target = ref.kind === "url" ? vaultSourceTarget(ref.value) : undefined;
   if (target?.vault === vault.id) {
     const local = { ...base, kind: "path" as const };
-    if (isDenied(ref.value, [...denyPaths]) || isDenied(`notes/${target.stem}.md`, [...denyPaths])) return { ...local, reason: "denied" };
+    if (sameVaultSourceDenied(vault, ref.value, [...denyPaths])) return { ...local, reason: "denied" };
     const data = siblingNote(vault, target.stem, denyPaths, budget ?? { remainingFiles: 1, remainingBytes: MAX_NOTE_BYTES });
     if (typeof data === "string") return data === "source_not_found"
       ? { ...local, status: "missing", reason: data } : { ...local, reason: data };
