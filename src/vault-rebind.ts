@@ -14,6 +14,7 @@ import type { WriteIssue } from "./write-types.ts";
 
 const digest = /^[a-f0-9]{64}$/;
 const fail = (message: string): never => { throw new Error(`vaults rebind: ${message}; run vmem doctor to inspect recovery state`); };
+const errorCode = (error: unknown): string => (error as NodeJS.ErrnoException | null)?.code ?? (error instanceof Error ? error.message : "unknown filesystem failure");
 const exists = (path: string): boolean => {
   try { lstatSync(path); return true; }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return false; throw error; }
@@ -104,9 +105,11 @@ function privateArchive(home: string, deny: string[]): string {
     fail("backup directory is linked or not private; inspect VMEM_HOME/rebind-backups");
   const archive = mkdtempSync(join(parent, "rebind-"));
   try { syncDirectory(parent); }
-  catch {
-    try { rmSync(archive, { recursive: true, force: true }); } catch { /* The refusal below still names the directory. */ }
-    fail("could not flush VMEM_HOME/rebind-backups; check its permissions and free space");
+  catch (error) {
+    const reason = `could not flush VMEM_HOME/rebind-backups (${errorCode(error)})`;
+    try { rmSync(archive, { recursive: true, force: true }); }
+    catch (cleanup) { fail(`${reason}, and removing the new archive failed (${errorCode(cleanup)}); delete ${archive} after inspection`); }
+    fail(`${reason}; check its permissions and free space`);
   }
   return archive;
 }
@@ -192,9 +195,9 @@ export function rebindVault(home: string, id: string, options: { confirm?: boole
       if (!renamedAny) {
         // Nothing moved, so the archive holds only staged copies; the originals are untouched.
         try { rmSync(archive, { recursive: true, force: true }); }
-        catch {
+        catch (cleanup) {
           const detail = cause instanceof Error ? cause.message : "unknown filesystem failure";
-          throw new Error(`${detail}; staged copies could not be removed, delete ${archive} after inspection`, { cause });
+          throw new Error(`${detail}; staged copies could not be removed (${errorCode(cleanup)}), delete ${archive} after inspection`, { cause });
         }
         try { syncDirectory(dirname(archive)); } catch { /* The copies are gone; an unflushed parent keeps the original refusal. */ }
         throw cause;
