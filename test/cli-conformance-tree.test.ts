@@ -16,6 +16,11 @@ import { renderCandidates } from "../src/write-output.ts";
 
 /** Exemptions recorded on #312 T1, each with its reason. */
 const EXEMPT: Record<string, string> = {
+  "enrichment work": "JSON-only request and receipt",
+  "enrichment intake": "JSON-only request and receipt",
+  "enrichment get": "JSON-only request and receipt",
+  "enrichment reconcile": "JSON-only request and receipt",
+  similar: "JSON-only request and receipt",
   mcp: "stdio is MCP protocol, not human output",
   completion: "emits shell source for evaluation",
   "--version": "machine-readable version scalar",

@@ -60,7 +60,7 @@ test("#114 AC3, #312 T2: the overview lists every command by section; per-comman
     ` vmem ${version}  validated knowledge vaults for agents and people`,
     "",
     "▸ Registry",
-    "  status               show the home, vaults, spec sources and vault health",
+    "  status                show the home, vaults, spec sources and vault health",
   ]);
   for (const section of HELP_SECTIONS) expect(text).toContain(`\n▸ ${section}\n`);
   for (const command of COMMANDS) expect(text).toContain(command.summary);

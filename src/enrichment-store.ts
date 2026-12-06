@@ -321,9 +321,33 @@ export function validateEnrichmentRecord(record: EnrichmentRecord): void {
   }
   parseStore(provisional, provisional.binding);
 }
+/** Batch replay state, valid only while its caller holds both mutation and registry locks. */
+export interface EnrichmentWriteSession {
+  mutationFd: number;
+  binding: string;
+  valid: boolean;
+  state: ReturnType<typeof readFile>;
+  location: Location;
+}
+
+export function openEnrichmentWriteSession(home: string, vault: VaultSpec, config: VmemConfig, mutationFd: number): EnrichmentWriteSession {
+  if (borrowExpectedRootLock(home) === undefined) fail("batch needs a registry lock; retry the intake batch");
+  const loc = location(home, vault, config.vaults, config.denyPaths ?? [], false);
+  return { mutationFd, binding: loc.binding, state: readFile(loc), location: loc, valid: true };
+}
+
+export function enrichmentSessionStore(session: EnrichmentWriteSession): EnrichmentStore {
+  if (!session.valid) fail("batch sidecar state is uncertain; inspect the receipts before retrying remaining items");
+  const { location: loc, state } = session;
+  if (stamp(loc.base) !== state.baseStamp || stamp(loc.legacy) !== state.legacyStamp || stamp(loc.delta) !== state.deltaStamp)
+    fail("batch sidecar changed after reservation; inspect the receipts and retry after concurrent changes stop");
+  return state.store;
+}
+
 /** Serialize under the registry lock; callers must recheck the note hash before returning their receipt. */
-export function writeEnrichmentRecord(home: string, vault: VaultSpec, record: EnrichmentRecord, validateCurrent: () => void, validateStore: (store: EnrichmentStore) => void = () => {}, heldMutation?: number): { applied: true; issues: string[] } {
+export function writeEnrichmentRecord(home: string, vault: VaultSpec, record: EnrichmentRecord, validateCurrent: () => void, validateStore: (store: EnrichmentStore) => void = () => {}, heldMutation?: number, session?: EnrichmentWriteSession): { applied: true; issues: string[] } {
   validateEnrichmentRecord(record);
+  heldMutation ??= session?.mutationFd;
   const config = loadRegistry(home), currentVault = config.vaults.find(v => v.id === vault.id);
   if (!currentVault || JSON.stringify(currentVault) !== JSON.stringify(vault)) fail("vault registration changed; reload settings and retry");
   if (!vault.enrichment?.enabled) fail("enrichment is disabled for this vault; enable it in settings first");
@@ -359,7 +383,13 @@ export function writeEnrichmentRecord(home: string, vault: VaultSpec, record: En
     validateCurrent();
     const denyPaths = current.denyPaths ?? [];
     const loc = location(home, vault, current.vaults, denyPaths, true);
-    const state = readFile(loc), { store, records, sizes } = state;
+    if (session && (borrowed === undefined || session.binding !== loc.binding || !session.valid))
+      fail("batch sidecar binding or state changed; inspect the receipts before retrying");
+    const state = session?.state ?? readFile(loc), { store } = state;
+    if (stamp(loc.base) !== state.baseStamp || stamp(loc.legacy) !== state.legacyStamp || stamp(loc.delta) !== state.deltaStamp)
+      fail("sidecar changed during intake; stop concurrent edits and retry");
+    const records = session ? new Map(state.records) : state.records;
+    const sizes = session ? new Map(state.sizes) : state.sizes;
     validateStore(store);
     const dimension = record.kind === "embedding" ? (record.value as number[]).length : undefined;
     if (dimension !== undefined && store.model !== undefined &&
@@ -375,6 +405,7 @@ export function writeEnrichmentRecord(home: string, vault: VaultSpec, record: En
     if (liveBytes(next, sizes, frame.sequence) > MAX_ENRICHMENT_STORE_BYTES) fail(`sidecar exceeds the aggregate byte limit; run vmem enrichment prune ${vault.id} before retrying`);
     validateCurrent(); verifyMutation();
     if (stamp(loc.base) !== state.baseStamp || stamp(loc.legacy) !== state.legacyStamp) fail("base changed before writing; stop concurrent edits and retry");
+    if (session) session.valid = false; // Never reuse cached state after an incomplete publication.
     if (state.legacy) {
       // Adopt the old file without rewriting its payload. Both names are valid as a zero-checkpoint base.
       publishFile(capturePublicationPath(loc.root, loc.base), { kind: "rename", temp: loc.legacy }, () => {});
@@ -384,12 +415,13 @@ export function writeEnrichmentRecord(home: string, vault: VaultSpec, record: En
     recordOwner(loc, vault.id, denyPaths);
     const delta = openDelta(loc, state.deltaStamp);
     try {
-      let { validBytes, frames } = state;
+      let { validBytes, frames, checkpoint } = state;
       if (state.checkpoint > 0 && state.sequence === state.checkpoint) {
         // A crash may leave any prefix of the compacted delta. It is fully represented by the base.
         validBytes = frames = 0;
       } else if (validBytes + bytes.length > DELTA_BYTES || frames >= DELTA_FRAMES) {
         compact(loc, store, state.sequence, denyPaths);
+        checkpoint = state.sequence;
         validBytes = frames = 0;
       }
       if (fstatSync(delta).size !== validBytes) {
@@ -400,12 +432,21 @@ export function writeEnrichmentRecord(home: string, vault: VaultSpec, record: En
       published = true;
       fsyncSync(delta);
       if (state.deltaStamp === "missing") syncDirectory(loc.dir);
-      if (validBytes + bytes.length >= DELTA_BYTES || frames + 1 >= DELTA_FRAMES) {
+      validBytes += bytes.length;
+      frames++;
+      if (validBytes >= DELTA_BYTES || frames >= DELTA_FRAMES) {
         compact(loc, { ...next, records: [...records.values()] }, frame.sequence, denyPaths);
         ftruncateSync(delta, 0);
         fsyncSync(delta);
+        checkpoint = frame.sequence;
+        validBytes = frames = 0;
+      }
+      if (session) {
+        session.state = { store: { ...next, records: [...records.values()] }, records, sizes, sequence: frame.sequence, checkpoint,
+          validBytes, frames, ...segmentStamps(loc), legacy: false };
       }
     } finally { closeSync(delta); }
+    if (session) session.valid = true;
     try { validateCurrent(); } catch { issues.push("source changed after the sidecar was published; inspect the note and regenerate the result"); }
     if (!matchesBinding(loadRegistry(home), vault.id, binding)) issues.push("vault binding or policy changed after publication; inspect the registry and sidecar before retrying");
   } catch (error) { failure = error; }

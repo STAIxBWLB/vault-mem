@@ -119,6 +119,12 @@ Standalone setup installs the 14 packaged skills into `skills/` under the Claude
 
 Enable enrichment per vault in Settings or with `vmem settings`. These tools use the selected MCP vault when `vault` is omitted. Intake and reconciliation also require `write: mcp`. Work supplies flat `notes/<name>.md` paths and lowercase SHA-256 content hashes. Pass that path and hash unchanged to intake. Paths are limited to 1,024 UTF-8 bytes. A stale hash is refused.
 
+### CLI JSON input
+
+Use `vmem enrichment work|intake|get|reconcile <file|->` and `vmem similar <file|->` with the JSON fields below. Use `-` to read stdin. An object returns one JSON result and an array returns results in input order, up to 32 requests and 2 MiB total. An intake array targets one vault and shares the registry lock and sidecar read. Each item retains its own receipt and reservation. The command exits 1 if any item fails, and prints the successful receipts as well.
+
+The CLI accepts the full 4,096-dimension embedding limit. MCP also checks the encoded 64 KiB request frame, so large vectors may need the CLI depending on the number encodings. Reconcile takes `confirm` and `fingerprint` in JSON after a separate preview. `vmem enrichment prune` continues to use its existing flags.
+
 ### Requests and results
 
 - `vmem_enrichment_work` returns `{vault, kind, items, next?}`. Each item has `path` and `contentHash`, and a pending intake adds `status: "needs-reconciliation"`. Pass the returned `next` as `after` to continue in path order. A successful fact or link intake leaves the note eligible for additional distinct values.

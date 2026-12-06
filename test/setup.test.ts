@@ -187,7 +187,7 @@ test("help and completion share one command table", () => {
     const script = completionScript(shell);
     for (const command of COMMANDS) expect(script).toContain(command.name.split(" ").at(-1)!);
   }
-  expect(completionScript("fish")).toContain("__fish_seen_subcommand_from enrichment; and test (commandline -opc)[2] = enrichment' -a 'prune'");
+  expect(completionScript("fish")).toContain("__fish_seen_subcommand_from enrichment; and test (commandline -opc)[2] = enrichment' -a 'work intake get reconcile prune'");
   const bash = Bun.spawnSync(["bash", "-n"], { stdin: Buffer.from(completionScript("bash")), stdout: "pipe", stderr: "pipe" });
   expect(bash.exitCode).toBe(0);
   expect(() => completionScript("pwsh")).toThrow();

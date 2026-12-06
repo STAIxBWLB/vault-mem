@@ -1,3 +1,4 @@
+import { runEnrichmentCommand } from "./enrichment-commands.ts";
 import { enrichmentUsage } from "./enrichment-store.ts";
 import { pruneEnrichment } from "./enrichment.ts";
 import { homeUnassignedEnrichment, rebindDiagnostics, rebindVault, type RebindWarning } from "./vault-rebind.ts";
@@ -164,6 +165,9 @@ function runWith(args: string[], env: NodeJS.ProcessEnv, text: TextOptions = PLA
     return { text: flags["--json"] ? JSON.stringify({ ...result, ...(next ? { next } : {}) }) : renderSettings(result, text, next), code: 0 };
   }
   if (args[0] === "spec") return runSpecCommand(args.slice(1), env, text);
+  if (args[0] === "similar") return runEnrichmentCommand("similar", args.slice(1), homeSelection().home, env);
+  if (args[0] === "enrichment" && (args[1] === "work" || args[1] === "intake" || args[1] === "get" || args[1] === "reconcile"))
+    return runEnrichmentCommand(args[1], args.slice(2), homeSelection().home, env);
   if (args[0] === "proposal") return runProposalCommand(args.slice(1), homeSelection().home, env, text);
   if (args[0] === "lint" || args[0] === "graph") return runAnalysisCommand(args[0],args.slice(1),homeSelection().home,env,text);
   if (args[0] === "promote" || args[0] === "sync") return runOrgCommand(args[0], args.slice(1), homeSelection().home, env, text);
