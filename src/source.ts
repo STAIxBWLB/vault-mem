@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
+import { canonicalPath, isDenied } from "./platform.ts";
 import type { VaultSpec } from "./config.ts";
 export type SourceValue = string | string[];
 export type SourceReference = {kind:"path"|"memory"|"url";value:string};
@@ -44,4 +45,19 @@ export function missingSourceWarnings(value:unknown,root:string|undefined):strin
   if(!root||value===undefined)return [];
   const missing=new Set(sourceReferences(value).filter(ref=>ref.kind==="path"&&!existsSync(resolve(root,ref.value))).map(ref=>ref.value));
   return [...missing].map(path=>`source path does not exist: ${path}`);
+}
+
+/** Parse the established flat vault-reference form without changing stored source strings. */
+export function vaultSourceTarget(source: string): { kind: "vault"; vault: string; stem: string } | undefined {
+  const match = /^vault:([A-Za-z0-9][A-Za-z0-9_-]{0,63})\/([^/\\\0]{1,200})$/.exec(source);
+  if (match && !match[2]!.startsWith(".")) return { kind: "vault", vault: match[1]!, stem: match[2]!.replace(/\.md$/, "") };
+  return undefined;
+}
+
+/** Apply current deny paths to both the URI and the note it names in this vault. */
+export function sameVaultSourceDenied(vault: VaultSpec, source: string, denyPaths: string[]): boolean {
+  const target = vaultSourceTarget(source);
+  if (target?.vault !== vault.id) return false;
+  const path = `notes/${target.stem}.md`;
+  return isDenied(source, denyPaths) || isDenied(path, denyPaths) || isDenied(canonicalPath(join(vault.path, path)), denyPaths);
 }

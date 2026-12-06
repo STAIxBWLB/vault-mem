@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import type { VaultSpec, VmemConfig } from "./config.ts";
 import { parseEvidence, verifyEvidenceEntry, type EvidenceReadBudget, type EvidenceReads } from "./evidence.ts";
 import { canonicalPath, isDenied } from "./platform.ts";
-import { sourceReferences, sourceWorkspaceRoot } from "./source.ts";
+import { sameVaultSourceDenied, sourceReferences, sourceWorkspaceRoot } from "./source.ts";
 import { screenContent } from "./write-validation.ts";
 import type { AssertionItem } from "./assertions.ts";
 
@@ -24,7 +24,7 @@ function deniedSource(source: string, vault: VaultSpec, config: VmemConfig): boo
   const deny = config.denyPaths ?? [];
   try {
     const ref = sourceReferences(source)[0]!;
-    if (ref.kind !== "path") return false;
+    if (ref.kind !== "path") return sameVaultSourceDenied(vault, ref.value, deny);
     const root = sourceWorkspaceRoot(vault);
     return isDenied(ref.value, deny) || (root !== undefined && isDenied(canonicalPath(resolve(root, ref.value)), deny));
   } catch { return true; }

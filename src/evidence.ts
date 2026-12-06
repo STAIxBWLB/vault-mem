@@ -6,7 +6,7 @@ import { loosenedCells, piiPolicy } from "./pii.ts";
 import { screenContent } from "./write-validation.ts";
 import { parseFrontmatter } from "./frontmatter.ts";
 import { canonicalPath, isDenied } from "./platform.ts";
-import { sourceReferences, sourceWorkspaceRoot, type SourceReference } from "./source.ts";
+import { sameVaultSourceDenied, sourceReferences, sourceWorkspaceRoot, vaultSourceTarget, type SourceReference } from "./source.ts";
 import { MAX_NOTE_BYTES, h2Sections } from "./vault-index.ts";
 
 /** Version-1 evidence entry: quoted bytes that occur in one version of one source. Not a claim of truth. */
@@ -128,6 +128,17 @@ export type EvidenceReads = Map<string, ReturnType<typeof boundedRead>>;
 export function verifyEvidenceEntry(vault: VaultSpec, entry: EvidenceEntry, index: number, denyPaths: readonly string[] = [], reads?: EvidenceReads, budget?: EvidenceReadBudget): EvidenceResult {
   const ref = sourceReferences(entry.source)[0]!;
   const base: EvidenceResult = { index, source: ref.value, kind: ref.kind, ...(entry.section !== undefined ? { section: entry.section } : {}), expectedSha256: entry.sha256, status: "unsupported" };
+  const target = ref.kind === "url" ? vaultSourceTarget(ref.value) : undefined;
+  if (target?.vault === vault.id) {
+    const local = { ...base, kind: "path" as const };
+    if (sameVaultSourceDenied(vault, ref.value, [...denyPaths])) return { ...local, reason: "denied" };
+    const data = siblingNote(vault, target.stem, denyPaths, budget ?? { remainingFiles: 1, remainingBytes: MAX_NOTE_BYTES });
+    if (typeof data === "string") return data === "source_not_found"
+      ? { ...local, status: "missing", reason: data } : { ...local, reason: data };
+    let text: string;
+    try { text = utf8.decode(data); } catch { return { ...local, reason: "invalid_utf8" }; }
+    return matchSource(local, data, text, entry);
+  }
   if (ref.kind !== "path") return { ...base, status: "unverified_external", reason: "external_reference" };
   if (budget) {
     if (budget.remainingFiles <= 0 || budget.remainingBytes <= 0) return { ...base, reason: "read_budget" };
@@ -258,9 +269,7 @@ export function screenEvidenceForTarget(value: unknown, source: unknown, target:
 export function crossStoreTarget(source: string): { kind: "amem"; id: string } | { kind: "vault"; vault: string; stem: string } | undefined {
   const amem = /^a?mem:([a-f0-9]{32})$/.exec(source);
   if (amem) return { kind: "amem", id: amem[1]! };
-  const vault = /^vault:([A-Za-z0-9][A-Za-z0-9_-]{0,63})\/([^/\\\0]{1,200})$/.exec(source);
-  if (vault && !vault[2]!.startsWith(".")) return { kind: "vault", vault: vault[1]!, stem: vault[2]!.replace(/\.md$/, "") };
-  return undefined;
+  return vaultSourceTarget(source);
 }
 /** Text from a looser-policy store may reach a stricter vault's report only after it passes that vault's screen. */
 function screened(text: string, source: VaultSpec | "amem", target: VaultSpec, config: VmemConfig): boolean {
@@ -308,7 +317,7 @@ export async function crossStoreEvidenceReport(vault: VaultSpec, target: string,
   const budget: EvidenceReadBudget = { remainingBytes: 16 * MAX_NOTE_BYTES, remainingFiles: MAX_EVIDENCE_ENTRIES };
   const evidence = report.evidence.map((result, index) => {
     const entry = parsed.entries[index], found = targets[index];
-    if (!entry || "problem" in entry || !found) return result;
+    if (!entry || "problem" in entry || !found || (found.kind === "vault" && found.vault === vault.id)) return result;
     const base: EvidenceResult = { ...result, status: "unsupported" };
     delete base.reason;
     let bytes: Buffer, source: VaultSpec | "amem";

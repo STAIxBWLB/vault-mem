@@ -18,7 +18,7 @@ import { AGENT_MARKERS } from "./log-format.ts";
 import type { LogEvent, LogReceipt } from "./log-types.ts";
 import { canonicalPath, isDenied } from "./platform.ts";
 import { loadRegistry, syncDirectory } from "./registry.ts";
-import { sourceReferences, sourceWorkspaceRoot } from "./source.ts";
+import { sourceReferences, sourceWorkspaceRoot, sameVaultSourceDenied, vaultSourceTarget } from "./source.ts";
 import { appendLog, checkLogEvent } from "./vault-log.ts";
 import { MAX_NOTE_BYTES } from "./vault-index.ts";
 import { screenContent, screenMetadata } from "./write-validation.ts";
@@ -532,7 +532,8 @@ function support(op: Record<string, unknown>, at: string, vault: VaultSpec, conf
     try { refs = sourceReferences(op.source); } catch (caught) { refuse("V01", `${at}: ${(caught as Error).message}`); }
     // A path reference is denied by its own value or by the workspace path it resolves to, as `src/analysis-input.ts` reads it.
     const root = sourceWorkspaceRoot(vault), denyPaths = config.denyPaths ?? [];
-    const denied = (ref: (typeof refs)[number]) => ref.kind === "path" && (isDenied(ref.value, denyPaths) || (root !== undefined && isDenied(canonicalPath(resolve(root, ref.value)), denyPaths)));
+    const denied = (ref: (typeof refs)[number]) => sameVaultSourceDenied(vault, ref.value, denyPaths) ||
+      (ref.kind === "path" && (isDenied(ref.value, denyPaths) || (root !== undefined && isDenied(canonicalPath(resolve(root, ref.value)), denyPaths))));
     for (const ref of refs) if (denied(ref)) refuse("V06", `${at}: source ${ref.value} is denied by current policy; cite another source`);
     out.source = refs.map(ref => ref.value);
   }
@@ -549,8 +550,10 @@ function support(op: Record<string, unknown>, at: string, vault: VaultSpec, conf
       if (result.reason === "denied") refuse("V06", `${at}.evidence[${index}]: source is denied by current policy; cite another source`);
       if (result.status === "unverified_external") { out.evidence.push({ ...entry, status: "unverified_external" }); continue; }
       if (result.status !== "verified") {
-        const next = result.reason === "unresolved_source_root" ? "register the vault with --registry so its workspace root resolves, or cite the source as an external reference (URL or mem: id)"
-          : result.reason === "outside_vault" ? "cite a flat notes/*.md of this vault by its workspace-relative path, for example vault/notes/x.md"
+        const next = result.reason === "unresolved_source_root" ? "cite a note as vault:<this-vault-id>/<stem> or register the workspace with --registry"
+          : result.reason === "outside_vault" && vaultSourceTarget(entry.source)?.vault === vault.id
+            ? "the source note or vault path is linked or changed; cite a regular flat note in the registered vault"
+          : result.reason === "outside_vault" ? "cite a flat note of this vault as vault:<this-vault-id>/<stem> or by its workspace-relative path"
           : "re-read the source and copy the quote and its current sha256 exactly";
         refuse("EVIDENCE", `${at}.evidence[${index}]: ${result.status}${result.reason ? ` (${result.reason})` : ""}; ${next}`);
       }

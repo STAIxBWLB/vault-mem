@@ -28,3 +28,26 @@ test("current policy withholds only denied evidence and rechecks values", () => 
   rmSync(join(notes, "allowed.md"));
   expect(screenAssertion(item, vault, config, new Map(), { remainingBytes: 1024, remainingFiles: 5 }).evidence?.[0]).toEqual({ source: sources[0], status: "unavailable" });
 });
+
+test("read policy withholds a same-vault source after its note becomes denied", async () => {
+  const { appendAssertions } = await import("../src/assertions.ts");
+  const { readAssertions } = await import("../src/assertion-read.ts");
+  const { addVault, loadRegistry } = await import("../src/registry.ts");
+  const { CONFIG_FILE } = await import("../src/config.ts");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "vmem-local-evidence-deny-"))); roots.push(root);
+  const home = join(root, "home"), path = join(root, "vault"), notes = join(path, "notes"), file = join(notes, "example.md");
+  mkdirSync(notes, { recursive: true });
+  writeFileSync(file, "# Synthetic note\n");
+  addVault(home, { id: "test", path, kind: "personal", write: "mcp" });
+  const source = "vault:test/example";
+  expect(appendAssertions(home, { vault: "test", ops: [
+    { op: "declare", subject: "s:example" },
+    { op: "assert", subject: "s:example", relation: "status", kind: "state", value: "active", from: "2026", to: "open", source: [source] },
+  ] })).toMatchObject({ applied: true, ok: true });
+  expect(readAssertions(home, { vault: "test", subject: "s:example" }).items[0]?.source).toEqual([source]);
+  const config = loadRegistry(home);
+  for (const denied of [source, "notes/example.md", file]) {
+    writeFileSync(join(home, CONFIG_FILE), JSON.stringify({ ...config, denyPaths: [denied] }));
+    expect(readAssertions(home, { vault: "test", subject: "s:example" }).items[0]?.source).toEqual([{ withheld: true }]);
+  }
+});
