@@ -230,7 +230,7 @@ function runWith(args: string[], env: NodeJS.ProcessEnv, text: TextOptions = PLA
       const storageWarnings: RebindWarning[] = unassignedEnrichment.size ? [{
         code: "UNASSIGNED_ENRICHMENT",
         message: `legacy enrichment sidecars have no verified vault ownership (bindings ${[...unassignedEnrichment].sort().join(", ")}); verify their origin in VMEM_HOME/enrichment before choosing a binding`,
-        next: "After verifying ownership, run vmem vaults rebind <vault> --enrichment-from <binding> or move the sidecar aside under VMEM_HOME",
+        next: "After verifying ownership, run vmem vaults rebind <vault> --enrichment-from <binding> (vmem doctor --json prints each binding unwrapped) or move the sidecar aside under VMEM_HOME",
       }] : [];
       const status: StatusResult = { ...home, version, agentMem: agentMemInfo, healthy, vaults, ...(storageWarnings.length ? { storageWarnings } : {}), ...(shadow ? { noteTypeShadow: shadow } : {}), ...(config.specs !== undefined ? { specs: sources ?? config.specs } : {}) };
       result = status;

@@ -187,11 +187,12 @@ export function rebindVault(home: string, id: string, options: { confirm?: boole
     } catch (cause) {
       if (!renamedAny) {
         // Nothing moved, so the archive holds only staged copies; the originals are untouched.
-        try { rmSync(archive, { recursive: true, force: true }); syncDirectory(dirname(archive)); }
+        try { rmSync(archive, { recursive: true, force: true }); }
         catch {
           const detail = cause instanceof Error ? cause.message : "unknown filesystem failure";
           throw new Error(`${detail}; staged copies could not be removed, delete ${archive} after inspection`, { cause });
         }
+        try { syncDirectory(dirname(archive)); } catch { /* The copies are gone; an unflushed parent keeps the original refusal. */ }
         throw cause;
       }
       const detail = cause instanceof Error ? cause.message : "unknown filesystem failure";

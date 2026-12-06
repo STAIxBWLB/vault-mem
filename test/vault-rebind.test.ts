@@ -1,5 +1,6 @@
 import * as enrichmentStore from "../src/enrichment-store.ts";
 import * as atomicRename from "../src/atomic-rename.ts";
+import * as registry from "../src/registry.ts";
 import { expect, spyOn, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -220,6 +221,25 @@ test("a pre-move refusal reaches the CLI unchanged and removes the empty archive
     finally { spy.mockRestore(); }
     expect(readdirSync(join(f.home, "rebind-backups"))).toEqual([]);
     expect(f.cli("vaults", "rebind", "test")).toMatchObject({ fingerprint: preview.fingerprint, enrichmentRecords: 1 });
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("an unflushed archive removal keeps the original refusal", () => {
+  const f = fixture();
+  try {
+    f.store();
+    f.recreate();
+    const preview = f.cli("vaults", "rebind", "test");
+    const real = enrichmentStore.stageEnrichmentRebind, sync = registry.syncDirectory, reason = "fixture refusal before any move";
+    let armed = false;
+    const stage = spyOn(enrichmentStore, "stageEnrichmentRebind").mockImplementation((...args) => { real(...args); armed = true; throw new Error(reason); });
+    const flush = spyOn(registry, "syncDirectory").mockImplementation(path => {
+      if (armed && path.endsWith("rebind-backups")) throw new Error("fixture flush failure");
+      return sync(path);
+    });
+    try { expect(() => f.confirm(preview.fingerprint)).toThrow(new Error(reason)); }
+    finally { stage.mockRestore(); flush.mockRestore(); }
+    expect(readdirSync(join(f.home, "rebind-backups"))).toEqual([]);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
