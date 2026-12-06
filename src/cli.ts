@@ -190,8 +190,7 @@ function runWith(args: string[], env: NodeJS.ProcessEnv, text: TextOptions = PLA
         if (command === "status") {
           const spec = config.vaults.find(item => item.id === vault.id);
           if (vault.healthy && spec?.enrichment?.enabled) {
-            try { return { ...vault, checks: undefined, enrichmentUsage: enrichmentUsage(home.home, spec, config) }; }
-            catch { return { ...vault, checks: undefined, enrichmentUsage: null }; }
+            return { ...vault, checks: undefined, enrichmentUsage: enrichmentUsage(home.home, spec, config) };
           }
         }
         if (command !== "doctor" || !vault.healthy) return { ...vault, checks: undefined };
