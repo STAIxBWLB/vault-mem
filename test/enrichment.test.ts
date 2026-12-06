@@ -88,9 +88,10 @@ test("fact intake uses the assertion journal and inferred links require proposal
     const settings = { vault: "mine", changes: { enrichmentEnabled: true } }, preview = changeSettings(home, settings);
     changeSettings(home, { ...settings, confirm: true, fingerprint: preview.fingerprint });
     const base = { vault: "mine", path: "alpha", contentHash: createHash("sha256").update(note).digest("hex"), producer: { skill: "fixture", version: "1", model: "test" }, createdAt: "2026-11-21T00:00:00.000Z", channel: "mcp" as const };
-    const fact = intakeEnrichment(home, { ...base, kind: "fact", value: [{ op: "declare", subject: "s:alpha" }, { op: "assert", subject: "s:alpha", relation: "status", value: "active", kind: "state", from: "2026", to: "open", source: ["mem:fixture"] }] });
+    const firstFact = { kind: "fact" as const, value: [{ op: "declare", subject: "s:alpha" }, { op: "assert", subject: "s:alpha", relation: "status", value: "active", kind: "state", from: "2026", to: "open", source: ["mem:fixture"] }] };
+    const fact = intakeEnrichment(home, { ...base, ...firstFact });
     expect(fact).toMatchObject({ applied: true, ok: true, vault: "mine", path: "notes/alpha.md", contentHash: base.contentHash, producer: base.producer, createdAt: base.createdAt });
-    expect(() => intakeEnrichment(home, { ...base, kind: "fact", value: [{ op: "assert", subject: "s:alpha", relation: "status", value: "active", kind: "state", from: "2026", to: "open", source: ["mem:fixture"] }] })).toThrow(/already has an intake record/);
+    expect(intakeEnrichment(home, { ...base, ...firstFact, value: firstFact.value.map(op => Object.fromEntries(Object.entries(op).reverse())) })).not.toMatchObject({ applied: true });
     expect(evaluateAssertions(readJournal(vault), {}).items[0]?.origin).toMatchObject({ path: "notes/alpha.md", sha256: base.contentHash, status: "unverified" });
     const modified = `${note}\nOther content.\n`;
     writeFileSync(join(notes, "alpha.md"), modified);
@@ -98,9 +99,15 @@ test("fact intake uses the assertion journal and inferred links require proposal
     const newFact = { kind: "fact" as const, value: [{ op: "assert", subject: "s:alpha", relation: "status", value: "new", kind: "state", from: "2026", to: "open", source: ["mem:fixture"] }] };
     expect(intakeEnrichment(home, { ...newer, ...newFact })).toMatchObject({ applied: true });
     writeFileSync(join(notes, "alpha.md"), note);
-    expect(() => intakeEnrichment(home, { ...base, ...newFact })).toThrow(/already has an intake record/);
+    expect(intakeEnrichment(home, { ...base, ...newFact })).toMatchObject({ applied: true });
+    expect(() => intakeEnrichment(home, { ...base, ...newFact })).toThrow(/already has an intake record for this value/);
+    expect(listEnrichmentWork(home, { vault: "mine", kind: "fact" }).items).toContainEqual({ path: "notes/alpha.md", contentHash: base.contentHash });
     const link = intakeEnrichment(home, { ...base, kind: "inferred-link", value: { target: "beta" } });
     expect(link).toMatchObject({ applied: true, ok: true, path: "notes/alpha.md", contentHash: base.contentHash, producer: base.producer });
+    expect(() => intakeEnrichment(home, { ...base, kind: "inferred-link", value: { target: "beta" } })).toThrow(/already has an intake record for this value/);
+    writeFileSync(join(notes, "gamma.md"), note.replace("# Alpha", "# Gamma"));
+    expect(intakeEnrichment(home, { ...base, kind: "inferred-link", value: { target: "gamma" } })).toMatchObject({ applied: true });
+    expect(listEnrichmentWork(home, { vault: "mine", kind: "inferred-link" }).items).toContainEqual({ path: "notes/alpha.md", contentHash: base.contentHash });
     if (!("receipt" in link) || !link.receipt || !("id" in link.receipt)) throw new Error("expected proposal receipt");
     const id = link.receipt.id;
     const proposal = previewProposalApply(home, { vault: "mine", id }, { channel: "mcp" });
@@ -135,6 +142,18 @@ test("uncertain reservations require fingerprint-bound reconciliation before ret
     expect(() => reconcileEnrichment(home, { ...publishedRequest, confirm: true, fingerprint: preview.fingerprint })).toThrow(/stale/);
     expect(reconcileEnrichment(home, { ...publishedRequest, confirm: true, fingerprint: publishedPreview.fingerprint })).toMatchObject({ ok: true, applied: true });
     expect(listEnrichmentWork(home, { vault: "mine", kind: "fact" }).items).toEqual([]);
+    for (const digit of ["a", "b"]) {
+      writeEnrichmentRecord(home, spec, { path: "notes/alpha.md", contentHash: hash, kind: "fact", producer: { skill: "fixture", version: "1", model: "test" }, createdAt: "2026-11-21T00:00:00.000Z", valueDigest: digit.repeat(64), value: { state: "pending", token: digit } }, () => {});
+    }
+    const first = reconcileEnrichment(home, request);
+    expect(first).toMatchObject({ intakeId: "a" });
+    expect(reconcileEnrichment(home, { ...request, confirm: true, fingerprint: first.fingerprint })).toMatchObject({ applied: true });
+    expect(listEnrichmentWork(home, { vault: "mine", kind: "fact" }).items).toMatchObject([{ status: "needs-reconciliation" }]);
+    const second = reconcileEnrichment(home, request);
+    expect(second).toMatchObject({ intakeId: "b" });
+    expect(() => reconcileEnrichment(home, { ...request, confirm: true, fingerprint: first.fingerprint })).toThrow(/stale/);
+    expect(reconcileEnrichment(home, { ...request, confirm: true, fingerprint: second.fingerprint })).toMatchObject({ applied: true });
+
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
