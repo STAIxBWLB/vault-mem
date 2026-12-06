@@ -103,7 +103,11 @@ function privateArchive(home: string, deny: string[]): string {
   if (!info.isDirectory() || realpathSync(parent) !== parent || (info.mode & 0o077) !== 0 || (process.getuid && info.uid !== process.getuid()))
     fail("backup directory is linked or not private; inspect VMEM_HOME/rebind-backups");
   const archive = mkdtempSync(join(parent, "rebind-"));
-  syncDirectory(parent);
+  try { syncDirectory(parent); }
+  catch {
+    try { rmSync(archive, { recursive: true, force: true }); } catch { /* The refusal below still names the directory. */ }
+    fail("could not flush VMEM_HOME/rebind-backups; check its permissions and free space");
+  }
   return archive;
 }
 

@@ -224,6 +224,23 @@ test("a pre-move refusal reaches the CLI unchanged and removes the empty archive
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
+test("an unflushed new archive is removed and refused with a next step", () => {
+  const f = fixture();
+  try {
+    f.store();
+    f.recreate();
+    const preview = f.cli("vaults", "rebind", "test"), sync = registry.syncDirectory;
+    const flush = spyOn(registry, "syncDirectory").mockImplementation(path => {
+      if (path.endsWith("rebind-backups")) throw new Error("fixture flush failure");
+      return sync(path);
+    });
+    try { expect(() => f.confirm(preview.fingerprint)).toThrow(/could not flush VMEM_HOME\/rebind-backups; check its permissions/); }
+    finally { flush.mockRestore(); }
+    expect(readdirSync(join(f.home, "rebind-backups"))).toEqual([]);
+    expect(f.cli("vaults", "rebind", "test")).toMatchObject({ fingerprint: preview.fingerprint, enrichmentRecords: 1 });
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
 test("an unflushed archive removal keeps the original refusal", () => {
   const f = fixture();
   try {
