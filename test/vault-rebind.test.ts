@@ -4,13 +4,13 @@ import * as registry from "../src/registry.ts";
 import { expect, spyOn, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { run } from "../src/cli.ts";
 import { readEnrichment } from "../src/enrichment.ts";
 import { readEnrichmentStore, writeEnrichmentRecord, type EnrichmentRecord } from "../src/enrichment-store.ts";
 import { createStoredEvidence, readStoredEvidence, readStoredProposal, replaceStoredProposal } from "../src/proposal-storage.ts";
 import { listProposals, showProposal, submitProposal } from "../src/proposal-provider.ts";
-import { addVault, loadRegistry } from "../src/registry.ts";
+import { addVault, loadRegistry, removeVault } from "../src/registry.ts";
 import { withExpectedRoot, borrowExpectedRootLock } from "../src/expected-root.ts";
 import { proposalRecordDigest } from "../src/proposals.ts";
 import { sha256 } from "../src/writer.ts";
@@ -241,7 +241,10 @@ test("an unflushed new archive is removed and refused with a next step", () => {
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
-test("an unflushed new archive that cannot be removed is named in the refusal", () => {
+const root = process.getuid?.() === 0;
+
+// Root bypasses the 0500 permission fixtures below.
+test.skipIf(root)("an unflushed new archive that cannot be removed is named in the refusal", () => {
   const f = fixture();
   const parent = join(f.home, "rebind-backups");
   try {
@@ -274,6 +277,143 @@ test("an unflushed archive removal keeps the original refusal", () => {
     try { expect(() => f.confirm(preview.fingerprint)).toThrow(new Error(reason)); }
     finally { stage.mockRestore(); flush.mockRestore(); }
     expect(readdirSync(join(f.home, "rebind-backups"))).toEqual([]);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test.skipIf(root)("a staged copy that cannot be removed keeps the refusal and names the archive", () => {
+  const f = fixture();
+  let archive = "";
+  try {
+    f.store();
+    f.recreate();
+    const preview = f.cli("vaults", "rebind", "test");
+    const real = enrichmentStore.stageEnrichmentRebind, reason = "fixture refusal after staging";
+    const spy = spyOn(enrichmentStore, "stageEnrichmentRebind").mockImplementation((...args) => {
+      real(...args);
+      archive = dirname(args[2]);
+      chmodSync(archive, 0o500);
+      throw new Error(reason);
+    });
+    let message = "";
+    try { f.confirm(preview.fingerprint); } catch (error) { message = (error as Error).message; }
+    finally { spy.mockRestore(); if (archive) chmodSync(archive, 0o700); }
+    expect(message).toMatch(/^fixture refusal after staging; staged copies could not be removed \((EACCES|EPERM|ENOTEMPTY)\), delete /);
+    expect(message.endsWith(`delete ${archive} after inspection`)).toBe(true);
+    expect(readdirSync(join(f.home, "rebind-backups"))).toEqual([basename(archive)]);
+    expect(f.cli("vaults", "rebind", "test")).toMatchObject({ fingerprint: preview.fingerprint, enrichmentRecords: 1 });
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("doctor reports unassigned legacy sidecars when no vault can be diagnosed", () => {
+  const f = fixture();
+  try {
+    f.store();
+    rmSync(join(f.home, "enrichment", f.old + ".owner"));
+    removeVault(f.home, "test", true);
+    expect(f.cli("doctor").storageWarnings).toEqual([expect.objectContaining({ code: "UNASSIGNED_ENRICHMENT", message: expect.stringContaining(f.old) })]);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("doctor withholds the vault-free inventory when the home is inside a registered vault", () => {
+  const f = fixture();
+  try {
+    f.store();
+    rmSync(join(f.home, "enrichment", f.old + ".owner"));
+    removeVault(f.home, "test", true);
+    mkdirSync(join(f.root, "notes"));
+    addVault(f.home, { id: "outer", path: f.root, kind: "personal", write: "mcp" });
+    const warnings = f.cli("doctor").storageWarnings as { code: string; message: string }[];
+    expect(warnings.map(item => item.code)).toEqual(["STORAGE_UNVERIFIED"]);
+    expect(warnings[0]!.message).toContain("inside a vault");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("doctor withholds unassigned sidecars while proposal ownership is unreadable", () => {
+  const f = fixture();
+  try {
+    f.submit();
+    f.store();
+    rmSync(join(f.home, "enrichment", f.old + ".owner"));
+    removeVault(f.home, "test", true);
+    writeFileSync(join(f.home, "proposals", f.old, "binding.json"), "{");
+    const warnings = f.cli("doctor").storageWarnings as { code: string; message: string }[];
+    expect(warnings.map(item => item.code)).toEqual(["STORAGE_UNVERIFIED"]);
+    expect(warnings[0]!.message).toContain(`enrichment ownership cannot be verified for bindings ${f.old}`);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("an unreadable proposal binding leaves other unassigned sidecars reported", () => {
+  const f = fixture();
+  try {
+    f.store();
+    rmSync(join(f.home, "enrichment", f.old + ".owner"));
+    removeVault(f.home, "test", true);
+    const other = join(f.home, "proposals", "b".repeat(64));
+    mkdirSync(other, { recursive: true, mode: 0o700 });
+    writeFileSync(join(other, "binding.json"), "{");
+    expect(f.cli("doctor").storageWarnings).toEqual([expect.objectContaining({ code: "UNASSIGNED_ENRICHMENT", message: expect.stringContaining(f.old) })]);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("the vault-free inventory leaves out the current binding of a registered root", () => {
+  const f = fixture();
+  try {
+    f.store();
+    rmSync(join(f.home, "enrichment", f.old + ".owner"));
+    rmSync(join(f.path, "notes"), { recursive: true });
+    const doctor = f.cli("doctor");
+    expect(doctor.vaults[0].healthy).toBe(false);
+    expect(doctor.storageWarnings).toBeUndefined();
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("an invalid owner file leaves other unassigned sidecars reported", () => {
+  const f = fixture();
+  try {
+    f.store();
+    rmSync(join(f.home, "enrichment", f.old + ".owner"));
+    removeVault(f.home, "test", true);
+    const other = join(f.home, "enrichment", "c".repeat(64));
+    writeFileSync(other + ".delta", "", { mode: 0o600 });
+    writeFileSync(other + ".owner", "{", { mode: 0o600 });
+    const warnings = f.cli("doctor").storageWarnings as { code: string; message: string }[];
+    expect(warnings.map(item => item.code)).toEqual(["STORAGE_UNVERIFIED", "UNASSIGNED_ENRICHMENT"]);
+    expect(warnings[0]!.message).toContain("c".repeat(64));
+    expect(warnings[1]!.message).toContain(f.old);
+    expect(warnings[1]!.message).not.toContain("c".repeat(64));
+    expect(warnings[1]).toMatchObject({ next: expect.stringMatching(/^Resolve the storage verification warning first/) });
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("doctor on a home that does not exist yet reports no storage warning", () => {
+  const root = mkdtempSync(join(tmpdir(), "vmem-fresh-home-"));
+  try {
+    const doctor = JSON.parse(run(["doctor", "--json"], { VMEM_HOME: join(root, "absent") }).text);
+    expect(doctor.storageWarnings).toBeUndefined();
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("a denied sidecar binding refuses the vault-free inventory without naming it", () => {
+  const f = fixture();
+  try {
+    f.store();
+    rmSync(join(f.home, "enrichment", f.old + ".owner"));
+    removeVault(f.home, "test", true);
+    const config = JSON.parse(readFileSync(join(f.home, "vmem.config.json"), "utf8"));
+    writeFileSync(join(f.home, "vmem.config.json"), JSON.stringify({ ...config, denyPaths: [join(f.home, "enrichment", f.old + ".delta")] }));
+    const doctor = f.cli("doctor"), text = JSON.stringify(doctor.storageWarnings);
+    expect(doctor.storageWarnings.map((item: { code: string }) => item.code)).toEqual(["STORAGE_UNVERIFIED"]);
+    expect(text).toContain("denied");
+    expect(text).not.toContain(f.old);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("doctor leaves owned sidecars out of the vault-free inventory", () => {
+  const f = fixture();
+  try {
+    f.store();
+    removeVault(f.home, "test", true);
+    expect(f.cli("doctor").storageWarnings).toBeUndefined();
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 

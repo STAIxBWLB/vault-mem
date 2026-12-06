@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- `vmem doctor` reports unassigned legacy enrichment sidecars even when no registered vault can be diagnosed, for example after the last vault is unregistered (#411).
+- Development: release performance evidence records the installed agent-mem version, and the rebind permission fixtures skip under root (#411).
+
 ## [0.23.0] - 2026-12-06
 
 - N-1: 0.22.1 and 0.23.0 share the note and spec index files, the proposal store format, the enrichment sidecar format and config format 7. 0.23.0 writes a `<binding>.owner` file beside each enrichment sidecar it writes and keeps rebind backups in the private `rebind-backups/` directory; 0.22.1 ignores both. After `vaults rebind` moves stores to the current root binding, 0.22.1 reads them there as usual. MCP: tool names, arguments and receipt fields are unchanged. CLI: adds `vmem vaults rebind`; `vmem doctor` adds optional per-vault and top-level `storageWarnings` fields.

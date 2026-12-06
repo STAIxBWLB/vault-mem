@@ -74,7 +74,8 @@ function parseStore(value: unknown, binding: string, onRecord?: (record: Enrichm
   }
   return value as unknown as EnrichmentStore;
 }
-function location(home: string, vault: VaultSpec, roots: VaultSpec[], denyPaths: string[], create: boolean, allowMissingRoots = false) {
+/** The canonical home, refused when denied or inside a registered vault root. */
+function homeRoot(home: string, roots: VaultSpec[], denyPaths: string[], allowMissingRoots: boolean): string {
   const configured = resolve(home);
   if (isDenied(configured, denyPaths)) fail("home is denied; choose an allowed VMEM_HOME");
   let root: string;
@@ -90,6 +91,10 @@ function location(home: string, vault: VaultSpec, roots: VaultSpec[], denyPaths:
     });
   } catch { return fail("a registered vault root is unavailable; restore it or unregister it before using enrichment"); }
   if (isDenied(root, denyPaths) || protectedRoots.some(path => within(path, root))) fail("home is denied or inside a vault; choose an allowed VMEM_HOME outside all vaults");
+  return root;
+}
+function location(home: string, vault: VaultSpec, roots: VaultSpec[], denyPaths: string[], create: boolean, allowMissingRoots = false) {
+  const root = homeRoot(home, roots, denyPaths, allowMissingRoots);
   let stat: ReturnType<typeof lstatSync>;
   try { stat = lstatSync(vault.path); } catch { return fail("vault root is unavailable; inspect the registry and restore the vault"); }
   if (!stat.isDirectory() || stat.isSymbolicLink() || realpathSync(vault.path) !== vault.path || isDenied(vault.path, denyPaths)) fail("vault root is linked, changed or denied; inspect the registry and policy");
@@ -101,11 +106,16 @@ function location(home: string, vault: VaultSpec, roots: VaultSpec[], denyPaths:
     try { mkdirSync(dir, { mode: 0o700 }); syncDirectory(root); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
   }
+  checkSidecarDir(dir, create);
+  return { root, dir, legacy, base, delta, owner, binding };
+}
+/** Returns false when the directory is absent and allowed to be. */
+function checkSidecarDir(dir: string, required: boolean): boolean {
   try {
     const d = lstatSync(dir);
     if (!d.isDirectory() || d.isSymbolicLink() || (d.mode & 0o077) !== 0 || (typeof process.getuid === "function" && d.uid !== process.getuid())) fail("sidecar directory is linked or not private; inspect VMEM_HOME/enrichment");
-  } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT" || create) throw error; }
-  return { root, dir, legacy, base, delta, owner, binding };
+    return true;
+  } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT" || required) throw error; return false; }
 }
 type Location = ReturnType<typeof location>;
 const missing = (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT";
@@ -449,9 +459,18 @@ export function enrichmentBindings(home: string, vault: VaultSpec, roots: VaultS
   const target = location(home, vault, roots, deny, false, true), bindings = new Set<string>();
   const targetOwner = ownerOf(target);
   if (targetOwner !== undefined && targetOwner !== vault.id) fail("current sidecar belongs to another vault; inspect the local enrichment store");
+  return { target, sources: sidecarSources(target, deny) };
+}
+
+function sidecarSources(at: Location, deny: string[]): { binding: string; owner: string | undefined }[] {
+  return sidecarStems(at).map(binding => ({ binding, owner: ownerOf(boundLocation(at, binding, deny)) }));
+}
+
+function sidecarStems(at: Location): string[] {
+  const bindings = new Set<string>();
   let entries;
-  try { entries = opendirSync(target.dir); } catch (error) {
-    if (missing(error)) return { target, sources: [] };
+  try { entries = opendirSync(at.dir); } catch (error) {
+    if (missing(error)) return [];
     throw error;
   }
   try {
@@ -461,10 +480,26 @@ export function enrichmentBindings(home: string, vault: VaultSpec, roots: VaultS
       if (match) bindings.add(match[1]!);
     }
   } finally { entries.closeSync(); }
-  return { target, sources: [...bindings].sort().map(binding => {
-    const loc = boundLocation(target, binding, deny);
-    return { binding, owner: ownerOf(loc) };
-  }) };
+  return [...bindings].sort();
+}
+
+/** Sidecar bindings with no owner record, read from VMEM_HOME/enrichment without a registered vault. */
+export function unownedEnrichmentBindings(home: string, roots: VaultSpec[], deny: string[]): { unowned: string[]; unverified: string[] } {
+  const none = { unowned: [], unverified: [] };
+  try { lstatSync(resolve(home)); } catch (error) { if (missing(error)) return none; throw error; }
+  const root = homeRoot(home, roots, deny, true);
+  const dir = join(root, "enrichment");
+  if (isDenied(dir, deny)) fail("sidecar directory is denied; inspect configured deny paths");
+  if (!checkSidecarDir(dir, false)) return none;
+  const at: Location = { root, dir, legacy: "", base: "", delta: "", owner: "", binding: "" };
+  const unowned: string[] = [], unverified: string[] = [];
+  for (const binding of sidecarStems(at)) {
+    // A denied binding refuses the whole inventory without naming it; unreadable owner metadata marks only its own binding.
+    const loc = boundLocation(at, binding, deny);
+    try { if (ownerOf(loc) === undefined) unowned.push(binding); }
+    catch { unverified.push(binding); }
+  }
+  return { unowned, unverified };
 }
 
 export function snapshotEnrichmentRebind(target: Location, from: string, deny: string[]) {
