@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- `vmem-status` names the project directory for the Antigravity (`agy`) asuite repair (#424).
+
 - Report the linked package version and asuite repair options in `vmem-status` on suite-managed hosts (#424).
 
 ## [0.24.0] - 2026-12-06
