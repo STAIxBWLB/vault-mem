@@ -1,5 +1,6 @@
+import { renameAtomic } from "./atomic-rename.ts";
 /** Internal bounded storage for proposal records and binding metadata. */
-import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, opendirSync, readSync, realpathSync, writeFileSync, type Stats } from "node:fs";
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, opendirSync, readSync, realpathSync, rmdirSync, writeFileSync, type Stats } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { LOCK_FILE, syncDirectory } from "./registry.ts";
@@ -10,6 +11,8 @@ import type { WriteIssue } from "./write-types.ts";
 
 const DIGEST = /^[a-f0-9]{64}$/;
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const LIST_ENTRIES = 10001, ARCHIVE_SCAN_ENTRIES = 25000, ARCHIVE_SCAN_BYTES = 512 * 1024 * 1024;
+const ATTACHMENT = /^([0-9a-f-]{36})\.([a-f0-9]{64})\.(receipt|reason)\.json$/;
 const MAX_BINDINGS = 256, MAX_BINDING_BYTES = 4096;
 function leftover(name: string): WriteIssue {
   const display = /^[A-Za-z0-9._-]{1,100}$/.test(name) && !/(?:secret|token|password|credential)/i.test(name) ? name : "name withheld";
@@ -163,16 +166,17 @@ export function readStoredProposal(home: string, binding: string, id: string, de
   } finally { closeSync(fd); }
 }
 /** Enumerate only generated record names, with bounded directory traversal and parent identity checks. */
-export function listStoredProposalIds(home: string, binding: string, denyPaths: string[] = [], issues: WriteIssue[] = []): string[] {
+export function listStoredProposalIds(home: string, binding: string, denyPaths: string[] = [], issues: WriteIssue[] = [], vault?: string): string[] {
   const root = storeRoot(home, denyPaths), dir = directory(root, binding, false, denyPaths), target = join(dir, ".scan"), captured = capturePublicationPath(root, target);
   const fd = openSync(dir, constants.O_RDONLY | constants.O_NOFOLLOW), before = fstatSync(fd);
   let entries;
   try { entries = opendirSync(dir); } catch (error) { closeSync(fd); throw error; }
   const ids: string[] = [];
+  let count = 0;
   try {
-    let item, count = 0;
+    let item;
     while ((item = entries.readSync()) !== null) {
-      if (++count > 10001) throw new Error("proposal: store exceeds the listing bound; inspect the proposal store");
+      if (++count > LIST_ENTRIES) throw new Error(`proposal: store exceeds the listing bound; run vmem proposal prune ${vault ?? "<vault>"} --older-than-days 90 to preview retention`);
       if (item.name === "binding.json") continue;
       if (/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.[a-f0-9]{64}\.receipt\.json$/.test(item.name)) continue;
       if (/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.[a-f0-9]{64}\.reason\.json$/.test(item.name)) continue;
@@ -185,6 +189,8 @@ export function listStoredProposalIds(home: string, binding: string, denyPaths: 
     if (!named.isDirectory() || named.isSymbolicLink() || before.dev !== after.dev || before.ino !== after.ino || after.dev !== named.dev || after.ino !== named.ino || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs || JSON.stringify(captured.parents) !== JSON.stringify(parents.parents))
       throw new Error("proposal: store changed during listing; retry after concurrent writes stop");
   } finally { try { entries.closeSync(); } finally { closeSync(fd); } }
+  if (vault && count >= 9000) issues.push({ code: "PROPOSAL_STORE_NEAR_LIMIT", severity: "warning",
+    message: `proposal store has ${count} entries and is near its listing limit; run vmem proposal prune ${vault} --older-than-days 90 to preview retention` });
   return ids.sort();
 }
 /** Store mutations require the caller's owned registry lock; no second, unrecoverable store lock is created. */
@@ -392,4 +398,152 @@ export function proposalRebindTarget(home: string, target: string, deny: string[
   const root = storeRoot(home, deny), base = join(root, "proposals"), path = join(base, target);
   requireAllowed(deny, base, path);
   return path;
+}
+
+type ArchiveFile = { name: string; stamp: string };
+type ArchiveGroup = { id: string; files: ArchiveFile[] };
+export interface ProposalArchivePlan {
+  entries: number;
+  groups: ArchiveGroup[];
+  fingerprint: string;
+}
+
+function archivePath(root: string, vault: string, id: string, deny: string[], create = false) {
+  if (!ID.test(id) || !/^[a-z][a-z0-9-]{0,63}$/.test(vault))
+    throw new Error("proposal archive: invalid vault or proposal id; inspect the registered vault");
+  let current = root;
+  for (const name of ["proposal-archive", vault, id]) {
+    current = join(current, name);
+    requireAllowed(deny, current);
+    if (create) {
+      try { mkdirSync(current, { mode: 0o700 }); syncDirectory(dirname(current)); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+    }
+    validateDirectory(current);
+  }
+  return current;
+}
+
+function fileStamp(path: string): string {
+  const info = lstatSync(path, { bigint: true });
+  return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}:${info.mode}:${info.nlink}`;
+}
+
+function archiveFile(dir: string, name: string, deny: string[]): ArchiveFile {
+  const path = join(dir, name);
+  requireAllowed(deny, path);
+  validRecordFile(lstatSync(path));
+  return { name, stamp: fileStamp(path) };
+}
+
+/** Use a wider, separately bounded maintenance scan so a full listing does not prevent recovery. */
+export function planProposalArchive(home: string, vault: string, binding: string, cutoff: number, deny: string[]): ProposalArchivePlan {
+  const root = storeRoot(home, deny), source = directory(root, binding, false, deny), sourceStamp = fileStamp(source);
+  const metadata = readBinding(root, binding, deny);
+  if (metadata.vault !== vault) throw new Error("proposal archive: binding belongs to another vault; inspect the proposal store");
+  const ids: string[] = [], attachments = new Map<string, string[]>();
+  const dir = opendirSync(source); let entries = 0;
+  try {
+    for (let entry = dir.readSync(); entry; entry = dir.readSync()) {
+      if (++entries > ARCHIVE_SCAN_ENTRIES) throw new Error("proposal archive: store exceeds the maintenance scan bound; back it up and inspect it before retrying");
+      const id = entry.name.slice(0, -5);
+      if (entry.name.endsWith(".json") && ID.test(id)) { ids.push(id); continue; }
+      const attachment = ATTACHMENT.exec(entry.name);
+      if (!attachment || !ID.test(attachment[1]!)) continue;
+      const files = attachments.get(attachment[1]!) ?? [];
+      files.push(entry.name);
+      attachments.set(attachment[1]!, files);
+    }
+  } finally { dir.closeSync(); }
+  const groups: ArchiveGroup[] = [];
+  let budget = ARCHIVE_SCAN_BYTES;
+  for (const id of ids.sort()) {
+    const name = `${id}.json`, path = join(source, name), file = archiveFile(source, name, deny);
+    // The bounded reader allocates one full record buffer even for small records.
+    budget -= MAX_PROPOSAL_RECORD_BYTES + 1;
+    if (budget < 0) throw new Error("proposal archive: scan exceeds the aggregate read budget; back up and inspect the store");
+    const record = readStoredProposal(root, binding, id, deny);
+    if (record.vault !== vault || fileStamp(path) !== file.stamp) throw new Error("proposal archive: record binding or identity changed; inspect the store and preview again");
+    if ((record.state !== "applied" && record.state !== "rejected") || Date.parse(record.updatedAt) >= cutoff) continue;
+    const files = (attachments.get(id) ?? []).sort().map(name => archiveFile(source, name, deny));
+    if (record.decisionReasonRef) {
+      const reason = `${id}.${record.decisionReasonRef}.reason.json`;
+      if (!files.some(entry => entry.name === reason)) {
+        // A retry may find a reason that was already moved before interruption.
+        try { archiveFile(archivePath(root, vault, id, deny), reason, deny); }
+        catch { throw new Error("proposal archive: a rejection reason is missing or unreadable; inspect the active store and archive before retrying"); }
+      }
+    }
+    files.push(file); // Publish the decided record last, after its receipt and reason.
+    groups.push({ id, files });
+  }
+  if (fileStamp(source) !== sourceStamp) throw new Error("proposal archive: store changed during preview; stop concurrent writers and preview again");
+  return { entries, groups, fingerprint: createHash("sha256").update(JSON.stringify([binding, sourceStamp, groups])).digest("hex") };
+}
+
+export function archiveDecidedProposals(home: string, vault: string, binding: string, plan: ProposalArchivePlan,
+  deny: string[], registryFd: number, check: () => void): void {
+  withStoreLock(home, false, root => {
+    const source = directory(root, binding, false, deny);
+    for (const group of plan.groups) {
+      check();
+      const target = archivePath(root, vault, group.id, deny, true);
+      const moved: string[] = [];
+      try {
+        for (const file of group.files) {
+          const from = join(source, file.name), to = join(target, file.name);
+          requireAllowed(deny, from, to);
+          if (archiveFile(source, file.name, deny).stamp !== file.stamp)
+            throw new Error("proposal archive: a file changed after preview; stop concurrent writers and preview again");
+          if (file.name === `${group.id}.json` && moved.length) {
+            syncDirectory(target);
+            syncDirectory(source);
+          }
+          renameAtomic(from, to, false, "proposal archive");
+          moved.push(file.name);
+        }
+        syncDirectory(target);
+        syncDirectory(source);
+      } catch (cause) {
+        for (const name of moved.reverse()) {
+          try { renameAtomic(join(target, name), join(source, name), false, "proposal archive"); }
+          catch { /* The original remains in the private archive. */ }
+        }
+        try { syncDirectory(source); syncDirectory(target); rmdirSync(target); syncDirectory(dirname(target)); }
+        catch { /* A nonempty archive may contain original files from an incomplete move. */ }
+        const detail = cause instanceof Error ? cause.message : "unknown storage failure";
+        throw new Error(`proposal archive: ${detail}; inspect the active store and ${target}, then request a fresh preview`, { cause });
+      }
+    }
+  }, deny, registryFd);
+}
+
+/** Proof of publication for enrichment reconciliation even after a decision was archived. */
+export function hasArchivedProposal(home: string, vault: string, id: string, deny: string[]): boolean {
+  const root = storeRoot(home, deny);
+  let fd: number, path: string;
+  try {
+    const dir = archivePath(root, vault, id, deny);
+    path = join(dir, `${id}.json`);
+    requireAllowed(deny, path);
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+  try {
+    const before = fstatSync(fd); validRecordFile(before);
+    const bytes = Buffer.alloc(MAX_PROPOSAL_RECORD_BYTES + 1);
+    let size = 0, n = 0;
+    while (size < bytes.length && (n = readSync(fd, bytes, size, bytes.length - size, null)) > 0) size += n;
+    const after = fstatSync(fd), named = lstatSync(path);
+    validRecordFile(after); validRecordFile(named);
+    if (size !== before.size || after.size !== before.size || after.mtimeMs !== before.mtimeMs ||
+        after.ctimeMs !== before.ctimeMs || after.dev !== named.dev || after.ino !== named.ino)
+      throw new Error("proposal archive: record changed during inspection; stop concurrent edits and retry");
+    const record = decodeProposalRecord(bytes.subarray(0, size));
+    if (record.id !== id || record.vault !== vault || (record.state !== "applied" && record.state !== "rejected"))
+      throw new Error("proposal archive: record identity or decision is invalid; inspect the archive before retrying");
+    return true;
+  } finally { closeSync(fd); }
 }

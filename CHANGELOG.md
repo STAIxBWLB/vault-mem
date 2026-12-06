@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Preview and archive old decided proposals with `vmem proposal prune` before the listing bound (#404).
+
 - Preview and prune obsolete enrichment records with `vmem enrichment prune`, and show live usage against both caps in status (#403).
 
 - Allow distinct fact and inferred-link intakes for the same note version and refuse identical values by digest (#401).

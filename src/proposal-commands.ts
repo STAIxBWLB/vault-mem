@@ -3,7 +3,7 @@ import { Report, terminalText } from "@staix/cli-output";
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { canonicalPath, isDenied } from "./platform.ts";
 import { loadRegistry } from "./registry.ts";
-import { applyProposal, confirmProposalReconciliation, listProposals, previewProposalApply, previewProposalReject, reconcileProposal, rejectProposal, showProposal, submitProposal, type ProposalContext } from "./proposal-provider.ts";
+import { applyProposal, confirmProposalReconciliation, listProposals, previewProposalApply, previewProposalReject, pruneProposals, reconcileProposal, rejectProposal, showProposal, submitProposal, type ProposalContext } from "./proposal-provider.ts";
 import { MAX_PROPOSAL_RECORD_BYTES } from "./proposals.ts";
 import { PLAIN, shellWord, UsageError, type TextOptions } from "./text-output.ts";
 
@@ -36,8 +36,8 @@ const number = (value: string | boolean | undefined, name: string, minimum: numb
 };
 /** CLI parsing and rendering; all lifecycle semantics stay in the shared provider. */
 export function runProposalCommand(args: string[], home: string, env: NodeJS.ProcessEnv, text: TextOptions = PLAIN): { text: string; code: number } {
-  const action = args[0], valueFlags: Record<string, string[]> = { submit: ["--agent-label"], list: ["--state", "--limit", "--after"], show: ["--offset", "--max-bytes"], apply: ["--fingerprint"], reject: ["--reason", "--fingerprint"], reconcile: ["--fingerprint"] };
-  if (!action || !Object.hasOwn(valueFlags, action)) throw new UsageError("proposal: use submit, list, show, apply, reject or reconcile");
+  const action = args[0], valueFlags: Record<string, string[]> = { submit: ["--agent-label"], list: ["--state", "--limit", "--after"], show: ["--offset", "--max-bytes"], apply: ["--fingerprint"], reject: ["--reason", "--fingerprint"], reconcile: ["--fingerprint"], prune: ["--older-than-days", "--fingerprint"] };
+  if (!action || !Object.hasOwn(valueFlags, action)) throw new UsageError("proposal: expected a supported action; run vmem help proposal");
   const flags: Record<string, string | boolean> = {}, positional: string[] = [];
   let literal = false;
   for (let i = 1; i < args.length; i++) {
@@ -45,16 +45,28 @@ export function runProposalCommand(args: string[], home: string, env: NodeJS.Pro
     if (word === "--" && !literal) { literal = true; continue; }
     if (literal || !word.startsWith("--")) { positional.push(word); continue; }
     if (Object.hasOwn(flags, word)) throw new UsageError(`proposal ${action}: repeated option ${word}`);
-    if (word === "--json" || (word === "--confirm" && ["apply", "reject", "reconcile"].includes(action))) { flags[word] = true; continue; }
+    if (word === "--json" || (word === "--confirm" && ["apply", "reject", "reconcile", "prune"].includes(action))) { flags[word] = true; continue; }
     if (!valueFlags[action]!.includes(word)) throw new UsageError(`proposal ${action}: unknown option ${word}`);
     const value = args[++i]; if (value === undefined || value.startsWith("--")) throw new UsageError(`proposal ${action}: ${word} requires a value`);
     flags[word] = value;
   }
-  const required = action === "list" ? 1 : 2;
+  const required = ["list", "prune"].includes(action) ? 1 : 2;
   if (positional.length !== required) throw new UsageError(`proposal ${action}: expected ${required === 1 ? "one vault" : "a vault and target"}`);
   const vault = positional[0]!, target = positional[1], ctx: ProposalContext = { channel: "cli", env }, json = flags["--json"] === true;
   const value = (name: string): string | undefined => typeof flags[name] === "string" ? flags[name] as string : undefined;
   if (!["submit", "list"].includes(action) && target !== undefined && !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(target)) throw new UsageError(`proposal ${action}: expected a proposal id from proposal list`);
+  if (action === "prune") {
+    const days = number(value("--older-than-days"), "--older-than-days", 1, 36500);
+    if (days === undefined) throw new UsageError("proposal prune: --older-than-days is required; choose a retention age");
+    const result = pruneProposals(home, { vault, days, confirm: flags["--confirm"] === true, fingerprint: value("--fingerprint") }, ctx);
+    if (json) return { text: JSON.stringify(result), code: 0 };
+    const out = report("prune", text);
+    problems(out, result.issues);
+    out.section("Result").kv([["Vault", vault], ["State", result.applied ? "confirmed" : "preview"],
+      ["Proposals", String(result.proposals)], ["Files", String(result.archiveEntries)]]);
+    if (!result.applied && result.proposals) out.next(command("prune", vault, "--older-than-days", String(days), "--confirm", "--fingerprint", result.fingerprint));
+    return { text: done(out, text), code: 0 };
+  }
   if (action === "submit") {
     const label = value("--agent-label");
     if (label !== undefined && (!label.trim() || Buffer.byteLength(label) > 256 || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(label))) throw new UsageError("proposal submit: --agent-label needs nonempty text without controls, at most 256 bytes");

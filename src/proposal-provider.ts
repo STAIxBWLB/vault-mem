@@ -1,4 +1,4 @@
-import { borrowExpectedRootLock } from "./expected-root.ts";
+import { borrowExpectedRootLock, withExpectedRoot } from "./expected-root.ts";
 /** Shared proposal submission, review, decision and reconciliation provider. */
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -11,7 +11,7 @@ import { logBinding, matchesBinding } from "./vault-log.ts";
 import { applyProposalWrite, applyWrite, proposalRejectionPlan, proposalTargetDigest, proposalTargetFrontmatter, reconcileProposalWrite, rejectProposalWrite, type ProposalReconcileReceipt, type ProposalRejectReceipt } from "./writer.ts";
 import { verifyNoteEvidence } from "./evidence.ts";
 import { screenMetadata } from "./write-validation.ts";
-import { checkStoredBinding, createStoredProposal, listStoredProposalIds, readStoredEvidence, readStoredProposal, readStoredReason } from "./proposal-storage.ts";
+import { archiveDecidedProposals, planProposalArchive, checkStoredBinding, createStoredProposal, listStoredProposalIds, readStoredEvidence, readStoredProposal, readStoredReason } from "./proposal-storage.ts";
 import { encodeProposalRecord, parseProposalOperation, prepareRejectedProposal, proposalDecisionFingerprint, proposalEvidenceDigest, proposalPayloadDigest, proposalReconcileFingerprint, proposalRecordDigest, type ProposalRecord } from "./proposals.ts";
 import type { ChangeReceipt, WriteIssue } from "./write-types.ts";
 import type { LogBinding } from "./log-types.ts";
@@ -182,7 +182,7 @@ export function listProposals(home: string, request: ProposalListRequest, option
     if (!matchesBinding(loadRegistry(home), context.vault.id, context.binding)) throw new Error("proposal: vault binding or policy changed during listing; retry with the current policy");
     return { items: [], nextCursor: null, issues: warningsOf(storageIssues) };
   }
-  const ids = listStoredProposalIds(home, context.bindingDigest, context.config.denyPaths ?? [], storageIssues).filter(id => request.after === undefined || id > request.after);
+  const ids = listStoredProposalIds(home, context.bindingDigest, context.config.denyPaths ?? [], storageIssues, context.vault.id).filter(id => request.after === undefined || id > request.after);
   const items: ProposalSummary[] = [], warningGroups: WriteIssue[][] = [storageIssues]; let scanned = 0, cursor: string | null = null;
   for (const id of ids) {
     if (scanned >= 512 || items.length >= limit) break;
@@ -344,4 +344,37 @@ export function confirmProposalReconciliation(home: string, request: { vault: st
   const result = reconcileProposalWrite(home, record.vault, options.channel, context.binding, { id: record.id, bindingDigest: context.bindingDigest, recordDigest: proposalRecordDigest(record), fingerprint: request.fingerprint }, options.now);
   if (!bindingStillCurrent(home, context)) return { ok: false, resolved: result.resolved, state: result.resolved ? result.state : "apply_unknown", issues: [{ code: "VAULT_DRIFT", severity: "error", message: "vault binding or policy changed during reconciliation; inspect the registered vault and proposal" }] };
   return { ...result, issues: [...result.issues, ...preview.issues] };
+}
+
+export function pruneProposals(home: string, request: { vault: string; days: number; confirm?: boolean; fingerprint?: string }, options: ProposalContext) {
+  if (!Number.isSafeInteger(request.days) || request.days < 1 || request.days > 36500)
+    throw new Error("proposal prune: --older-than-days must be 1..36500; choose a retention age and preview again");
+  if ((request.confirm === true) !== (request.fingerprint !== undefined) ||
+      (request.fingerprint !== undefined && !/^[a-f0-9]{64}$/.test(request.fingerprint)))
+    throw new Error("proposal prune: confirmation needs --confirm and --fingerprint together; use the SHA from a fresh preview");
+  const run = () => {
+    const context = currentBinding(home, request.vault, options);
+    const { binding, bindingDigest, config, vault } = context, deny = config.denyPaths ?? [], issues: WriteIssue[] = [];
+    const check = () => {
+      if (!matchesBinding(loadRegistry(home), vault.id, binding)) throw new Error("proposal prune: vault binding or policy changed; inspect the registry and preview again");
+    };
+    const exists = checkStoredBinding(home, vault.id, bindingDigest, deny, issues);
+    if (!exists && issues.some(issue => issue.code === "PROPOSAL_BINDING_UNREADABLE"))
+      throw new Error("proposal prune: store ownership is unverified; inspect binding metadata before retrying");
+    const cutoff = (options.now ?? new Date()).getTime() - request.days * 86400000;
+    const plan = exists ? planProposalArchive(home, vault.id, bindingDigest, cutoff, deny) : undefined;
+    check();
+    const fingerprint = createHash("sha256").update(JSON.stringify([binding, request.days, plan?.fingerprint])).digest("hex");
+    const result = { vault: vault.id, days: request.days, fingerprint, applied: false, proposals: plan?.groups.length ?? 0,
+      entries: plan?.entries ?? 0, archiveEntries: plan?.groups.reduce((total, group) => total + group.files.length, 0) ?? 0, issues };
+    if (!request.confirm) return result;
+    if (request.fingerprint !== fingerprint) throw new Error("proposal prune: store or retention plan changed; request a fresh preview");
+    const fd = borrowExpectedRootLock(home);
+    if (fd === undefined) throw new Error("proposal prune: registry lock is unavailable; stop concurrent writers and preview again");
+    if (plan?.groups.length) archiveDecidedProposals(home, vault.id, bindingDigest, plan, deny, fd, check);
+    return { ...result, applied: true };
+  };
+  if (!request.confirm || borrowExpectedRootLock(home) !== undefined) return run();
+  const { vault } = currentBinding(home, request.vault, options);
+  return withExpectedRoot(home, vault.id, vault.path, run);
 }
