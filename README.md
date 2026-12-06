@@ -18,7 +18,7 @@ vmem --version
 ```sh
 vmem vaults add personal /absolute/vault --kind personal --write mcp   # the directory must contain notes/
 vmem status                     # home, agent-mem version, registered vaults and health
-vmem doctor                     # agent-mem version, path, remote, registry, pending-tidy, spec-source and orphaned-store checks; exits 1 when unhealthy
+vmem doctor                     # agent-mem version, path, remote, registry, pending-tidy, spec-source and orphaned-store checks; exits 1 when unhealthy, while storageWarnings alone keep exit 0
 vmem setup claude               # dry run: the MCP entry it would add
 vmem setup claude --apply       # register `vmem mcp` in the host, then restart the host session
 vmem search personal "project discovery"
@@ -47,7 +47,7 @@ Output: every command prints text for people by default, following agent-hub's C
 
 | area | commands | reference |
 |---|---|---|
-| Registry and policy | `status`, `doctor`, `recover`, `vaults add\|list\|remove\|pii`, `specs add\|list\|remove` | [configuration](docs/reference/configuration.md) |
+| Registry and policy | `status`, `doctor`, `recover`, `vaults add\|list\|remove\|pii\|rebind`, `specs add\|list\|remove` | [configuration](docs/reference/configuration.md), [store recovery](docs/reference/writes.md#recover-local-stores-after-restoring-a-vault) |
 | Reads | `rebuild`, `search`, `show`, `links`, `brief`, `stats`, `evidence` | [reads](docs/reference/reads.md) |
 | Writes and log | `new`, `patch`, `append`, `frontmatter`, `link`, `supersede`, `merge`, `move`, `delete`, `check`, `report`, `tidy`, `log append\|tail\|grep` | [writes](docs/reference/writes.md) |
 | Assertions | `assert` (append a validated batch of temporal assertions), `assertions purge` (preview, then confirm removal of one assertion's payloads) | [writes](docs/reference/writes.md#assertions) |
