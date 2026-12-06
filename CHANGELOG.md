@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Allow distinct fact and inferred-link intakes for the same note version and refuse identical values by digest (#401).
+
 - `vmem doctor` reports unassigned legacy enrichment sidecars even when no registered vault can be diagnosed, for example after the last vault is unregistered (#411).
 - Development: release performance evidence records the installed agent-mem version, and the rebind permission fixtures skip under root (#411).
 

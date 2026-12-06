@@ -19,7 +19,7 @@ export const MAX_ENRICHMENT_RECORDS = 50000;
 export const MAX_EMBEDDING_DIMENSION = 4096;
 export type EnrichmentKind = "embedding" | "summary" | "community-label" | "inferred-link" | "fact";
 export interface EnrichmentProducer { skill: string; version: string; model: string }
-export interface EnrichmentRecord { path: string; contentHash: string; kind: EnrichmentKind; producer: EnrichmentProducer; createdAt: string; value: unknown }
+export interface EnrichmentRecord { path: string; contentHash: string; kind: EnrichmentKind; producer: EnrichmentProducer; createdAt: string; value: unknown; valueDigest?: string }
 export interface EnrichmentStore { schemaVersion: 1; binding: string; model?: string; dimension?: number; records: EnrichmentRecord[] }
 function fail(message: string): never { throw new Error(`enrichment: ${message}`); }
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -53,13 +53,19 @@ function decodeVector(value: unknown, dimension: number): number[] {
   if (!validVector(vector, dimension)) fail("sidecar vector is invalid; inspect the local enrichment store");
   return vector;
 }
+export function isIntakeKind(kind: EnrichmentKind): kind is "fact" | "inferred-link" {
+  return kind === "fact" || kind === "inferred-link";
+}
 function parseStore(value: unknown, binding: string, onRecord?: (record: EnrichmentRecord, bytes: number) => void): EnrichmentStore {
   if (!object(value) || Object.keys(value).some(k => !["schemaVersion", "binding", "model", "dimension", "records"].includes(k)) || value.schemaVersion !== 1 || value.binding !== binding || !Array.isArray(value.records) || value.records.length > MAX_ENRICHMENT_RECORDS) fail("sidecar metadata is invalid or bound to another vault; inspect the local enrichment store");
   if ((value.model === undefined) !== (value.dimension === undefined) || (value.model !== undefined && (!text(value.model, 256) || !Number.isSafeInteger(value.dimension) || (value.dimension as number) < 1 || (value.dimension as number) > MAX_EMBEDDING_DIMENSION))) fail("sidecar model metadata is invalid; inspect the local enrichment store");
   const seen = new Set<string>();
   for (const item of value.records) {
-    if (!object(item) || Object.keys(item).some(k => !["path", "contentHash", "kind", "producer", "createdAt", "value"].includes(k)) || typeof item.path !== "string" || !/^notes\/(?!\.)[^/\\\p{Cc}]+\.md$/u.test(item.path) || Buffer.byteLength(item.path) > 1024 || typeof item.contentHash !== "string" || !digest.test(item.contentHash) || typeof item.kind !== "string" || !kinds.has(item.kind) || !object(item.producer) || Object.keys(item.producer).sort().join(",") !== "model,skill,version" || !text(item.producer.skill, 128) || !text(item.producer.version, 128) || !text(item.producer.model, 256) || typeof item.createdAt !== "string" || Number.isNaN(Date.parse(item.createdAt)) || new Date(item.createdAt).toISOString() !== item.createdAt || !("value" in item)) fail("sidecar record is invalid; inspect the local enrichment store");
-    const key = JSON.stringify([item.path, item.kind, item.contentHash]);
+    if (!object(item) || Object.keys(item).some(k => !["path", "contentHash", "kind", "producer", "createdAt", "value", "valueDigest"].includes(k)) || typeof item.path !== "string" || !/^notes\/(?!\.)[^/\\\p{Cc}]+\.md$/u.test(item.path) || Buffer.byteLength(item.path) > 1024 || typeof item.contentHash !== "string" || !digest.test(item.contentHash) || typeof item.kind !== "string" || !kinds.has(item.kind) || !object(item.producer) || Object.keys(item.producer).sort().join(",") !== "model,skill,version" || !text(item.producer.skill, 128) || !text(item.producer.version, 128) || !text(item.producer.model, 256) || typeof item.createdAt !== "string" || Number.isNaN(Date.parse(item.createdAt)) || new Date(item.createdAt).toISOString() !== item.createdAt || !("value" in item)) fail("sidecar record is invalid; inspect the local enrichment store");
+    const record = item as unknown as EnrichmentRecord;
+    if (item.valueDigest !== undefined && (!isIntakeKind(record.kind) || typeof item.valueDigest !== "string" || !digest.test(item.valueDigest)))
+      fail("sidecar value digest is invalid; inspect the local enrichment store");
+    const key = recordKey(record);
     if (seen.has(key)) fail("sidecar contains duplicate records; inspect the local enrichment store");
     seen.add(key);
     if (item.kind === "embedding") {
@@ -162,7 +168,7 @@ function parseJson(raw: Buffer): unknown {
   try { return JSON.parse(content); } catch { return fail("sidecar is not valid JSON; inspect the local enrichment store"); }
 }
 
-const recordKey = (record: Pick<EnrichmentRecord, "path" | "kind" | "contentHash">) => JSON.stringify([record.path, record.kind, record.contentHash]);
+const recordKey = (record: Pick<EnrichmentRecord, "path" | "kind" | "contentHash" | "valueDigest">) => JSON.stringify([record.path, record.kind, record.contentHash, record.valueDigest]);
 interface DeltaFrame {
   binding: string;
   sequence: number;
@@ -358,8 +364,7 @@ export function writeEnrichmentRecord(home: string, vault: VaultSpec, record: En
     if (dimension !== undefined && store.model !== undefined &&
         (store.model !== record.producer.model || store.dimension !== dimension)) fail("embedding model or dimension differs from this vault's sidecar; use the recorded model and dimension");
     if (state.sequence >= Number.MAX_SAFE_INTEGER) fail("delta sequence is exhausted; inspect the local enrichment store");
-    const replaceLatest = ["embedding", "summary", "community-label"].includes(record.kind);
-    const tombstones = store.records.filter(r => r.path === record.path && r.kind === record.kind && (replaceLatest || r.contentHash === record.contentHash)).map(r => r.contentHash);
+    const tombstones = isIntakeKind(record.kind) ? [] : store.records.filter(r => r.path === record.path && r.kind === record.kind).map(r => r.contentHash);
     const frame: DeltaFrame = { binding: loc.binding, sequence: state.sequence + 1, tombstones, dimension, record: encodeRecord(record, dimension) };
     const bytes = encodeFrame(frame), next = { ...store };
     const decoded = dimension === undefined ? record : { ...record, value: decodeVector(frame.record.value, dimension) };

@@ -4,14 +4,14 @@ import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { hostname } from "node:os";
 import { cleanupOwnedFile } from "./write-files.ts";
-import { applyWrite, MUTATION_LOCK } from "./writer.ts";
+import { applyWrite, canonical, MUTATION_LOCK } from "./writer.ts";
 import { loadRegistry } from "./registry.ts";
 import { logBinding, matchesBinding } from "./vault-log.ts";
 import { isDenied } from "./platform.ts";
 import { notePath } from "./write-operations.ts";
 import { screenMetadata } from "./write-validation.ts";
 import { VaultIndex, MAX_NOTE_BYTES } from "./vault-index.ts";
-import { readEnrichmentStore, writeEnrichmentRecord, validateEnrichmentRecord, type EnrichmentKind, type EnrichmentProducer, type EnrichmentRecord } from "./enrichment-store.ts";
+import { readEnrichmentStore, writeEnrichmentRecord, validateEnrichmentRecord, isIntakeKind, type EnrichmentKind, type EnrichmentProducer, type EnrichmentRecord } from "./enrichment-store.ts";
 import type { VaultSpec } from "./config.ts";
 import { appendAssertions, readJournal } from "./assertions.ts";
 import { submitProposal, showProposal } from "./proposal-provider.ts";
@@ -70,6 +70,11 @@ function withMutationLock<T>(vault: VaultSpec, denied: string[], work: (fd: numb
   try { writeFileSync(fd, JSON.stringify({ pid: process.pid, host: hostname(), created: new Date().toISOString() }) + "\n"); fsyncSync(fd); return work(fd); }
   finally { try { cleanupOwnedFile(file, fd); } finally { closeSync(fd); } }
 }
+const reservation = (record: EnrichmentRecord) => record.value as { state?: unknown; token?: unknown } | null | undefined;
+const blocksVersion = (record: EnrichmentRecord, contentHash: string) =>
+  record.contentHash === contentHash && (!isIntakeKind(record.kind) || record.valueDigest === undefined)
+    && reservation(record)?.state !== "released";
+
 export interface EnrichmentWorkRequest { vault: string; kind: EnrichmentKind; limit?: number; after?: string }
 export function listEnrichmentWork(home: string, request: EnrichmentWorkRequest) {
   if (!request || typeof request !== "object" || Object.keys(request).some(k => !["vault", "kind", "limit", "after"].includes(k))) fail("invalid work request; supply a vault and enrichment kind");
@@ -88,8 +93,8 @@ export function listEnrichmentWork(home: string, request: EnrichmentWorkRequest)
     }
     const pending = snapshot.notes.map(n => {
       const path = `notes/${n.path.replace(/^notes\//, "")}`, contentHash = sha256(n.source), relevant = records.get(path) ?? [];
-      const uncertain = relevant.some(r => (r.value as { state?: unknown } | undefined)?.state === "pending");
-      const current = relevant.some(r => r.contentHash === contentHash && (r.value as { state?: unknown } | undefined)?.state !== "released");
+      const uncertain = relevant.some(r => reservation(r)?.state === "pending");
+      const current = relevant.some(r => blocksVersion(r, contentHash));
       return { path, contentHash, current, ...(uncertain ? { status: "needs-reconciliation" as const } : {}) };
     }).filter(n => (n.status || !n.current) && (!request.after || n.path > request.after)).sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0).map(({ current: _, ...item }) => item);
     const items = pending.slice(0, limit);
@@ -107,7 +112,7 @@ export function intakeEnrichment(home: string, request: EnrichmentIntakeRequest,
   const issues = screenMetadata({ producer: request.producer, ...(request.kind === "embedding" ? {} : { value: request.value }) }, { vault, config }, path);
   if (issues.some(issue => issue.severity === "error")) fail("intake text is refused by the secret or PII policy; remove prohibited content or correct the vault policy");
   if (sha256(noteBytes(vault, path, config.denyPaths ?? [])) !== request.contentHash) fail("source content hash is stale; reread the note and regenerate the result");
-  if (request.kind === "fact" || request.kind === "inferred-link") {
+  if (isIntakeKind(request.kind)) {
     const bound = { vault: vault.id, path, contentHash: request.contentHash, producer: request.producer, createdAt: request.createdAt };
     let operation: unknown;
     const origin = { path, sha256: request.contentHash, producer: request.producer, createdAt: request.createdAt };
@@ -124,19 +129,24 @@ export function intakeEnrichment(home: string, request: EnrichmentIntakeRequest,
       const dry = applyWrite(home, { vault: vault.id, operation: operation as import("./write-types.ts").WriteOp, channel: request.channel, dryRun: true }, { env: options.env });
       if (!dry.ok) { check(); return { ...bound, ok: false, applied: false, kind: request.kind, receipt: dry }; }
     }
+    const valueDigest = sha256(canonical(request.value));
     // Reserve a durable intent before calling a second store. A crash or lost response can never auto-replay it.
-    const token = randomUUID(), pending: EnrichmentRecord = { path, contentHash: request.contentHash, kind: request.kind, producer: request.producer, createdAt: request.createdAt, value: { state: "pending", token } };
+    const token = randomUUID(), pending: EnrichmentRecord = { path, contentHash: request.contentHash, kind: request.kind, producer: request.producer, createdAt: request.createdAt, valueDigest, value: { state: "pending", token } };
+    const findReservation = (store: { records: EnrichmentRecord[] }) => store.records.find(r => r.path === path && r.kind === request.kind && r.contentHash === request.contentHash && r.valueDigest === valueDigest && reservation(r)?.token === token);
     const reserved = writeEnrichmentRecord(home, vault, pending, checkSource, store => {
       const previous = store.records.filter(r => r.path === path && r.kind === request.kind);
-      if (previous.some(r => (r.value as { state?: unknown } | undefined)?.state === "pending")) fail("a prior intake has an unresolved outcome; inspect the journal or proposals and reconcile it before retrying");
-      if (previous.some(r => r.contentHash === request.contentHash && (r.value as { state?: unknown } | undefined)?.state === "complete")) fail("this note version already has an intake record; inspect the existing result before retrying");
+      if (previous.some(r => reservation(r)?.state === "pending")) fail("a prior intake has an unresolved outcome; inspect the journal or proposals and reconcile it before retrying");
+      if (previous.some(r => r.contentHash === request.contentHash && reservation(r)?.state === "complete" && r.valueDigest === undefined))
+        fail("this note version has a legacy intake without a value digest; inspect the published result before submitting on a new note version");
+      if (previous.some(r => r.contentHash === request.contentHash && reservation(r)?.state === "complete" && r.valueDigest === valueDigest))
+        fail("this note version already has an intake record for this value; inspect the existing result before retrying");
     });
     if (reserved.issues.length) return { ...bound, ok: false, applied: false, kind: request.kind, issues: reserved.issues, issue: "intake reservation needs inspection; inspect the sidecar before retrying" };
     const releaseReservation = () => {
       const released: EnrichmentRecord = { ...pending, value: { state: "released", token } };
       return writeEnrichmentRecord(home, vault, released, () => {}, store => {
-        const prior = store.records.find(r => r.path === path && r.kind === request.kind && r.contentHash === request.contentHash)?.value as { state?: unknown; token?: unknown } | undefined;
-        if (prior?.state !== "pending" || prior.token !== token) fail("intake reservation changed; inspect it before retrying");
+        const prior = findReservation(store);
+        if (!prior || reservation(prior)?.state !== "pending") fail("intake reservation changed; inspect it before retrying");
       });
     };
     let started = false, sourceRefusal: unknown;
@@ -146,8 +156,8 @@ export function intakeEnrichment(home: string, request: EnrichmentIntakeRequest,
         const currentConfig = loadRegistry(home), currentVault = currentConfig.vaults.find(v => v.id === vault.id);
         if (!currentVault || JSON.stringify(currentVault) !== JSON.stringify(vault)) fail("vault binding changed; reload settings and retry");
         const activeStore = readEnrichmentStore(home, currentVault, currentConfig.vaults, currentConfig.denyPaths ?? []);
-        const active = activeStore.records.find(r => r.path === path && r.kind === request.kind && r.contentHash === request.contentHash)?.value as { state?: unknown; token?: unknown } | undefined;
-        if (active?.state !== "pending" || active.token !== token) fail("intake reservation changed; inspect its outcome and request new work");
+        const active = findReservation(activeStore);
+        if (!active || reservation(active)?.state !== "pending") fail("intake reservation changed; inspect its outcome and request new work");
         started = true;
         const receipt = request.kind === "fact"
           ? appendAssertions(home, { vault: vault.id, ops: request.value, channel: request.channel }, { env: options.env, origin: { ...origin, intakeId: token } })
@@ -157,8 +167,8 @@ export function intakeEnrichment(home: string, request: EnrichmentIntakeRequest,
         const complete: EnrichmentRecord = { ...pending, value: { state: "complete", token, receipt } };
         try {
           const stored = writeEnrichmentRecord(home, vault, complete, checkSource, store => {
-            const prior = store.records.find(r => r.path === path && r.kind === request.kind && r.contentHash === request.contentHash)?.value as { state?: unknown; token?: unknown } | undefined;
-            if (prior?.state !== "pending" || prior.token !== token) fail("intake reservation changed; inspect the journal or proposals and sidecar before retrying");
+            const prior = findReservation(store);
+            if (!prior || reservation(prior)?.state !== "pending") fail("intake reservation changed; inspect the journal or proposals and sidecar before retrying");
           }, mutationFd);
           return { receipt, applied: true, trackingIssues: stored.issues };
         } catch { return { receipt, applied: true, trackingIssues: ["result was published but local intake tracking failed; inspect the journal or proposals and reconcile before retrying"] }; }
@@ -194,9 +204,10 @@ export function readEnrichment(home: string, request: { vault: string; path: str
   const current = sha256(noteBytes(vault, path, config.denyPaths ?? []));
   const store = readEnrichmentStore(home, vault, config.vaults, config.denyPaths ?? []);
   const candidates = store.records.filter(r => r.path === path && r.kind === request.kind);
-  const uncertain = candidates.find(r => (r.value as { state?: unknown } | undefined)?.state === "pending");
+  const uncertain = candidates.find(r => reservation(r)?.state === "pending");
   if (uncertain) { check(); return { vault: vault.id, path, kind: request.kind, status: "needs-reconciliation" as const }; }
-  const record = candidates.find(r => r.contentHash === current) ?? candidates.at(-1);
+  const visible = candidates.filter(record => !isIntakeKind(record.kind) || reservation(record)?.state !== "released");
+  const record = visible.findLast(r => r.contentHash === current) ?? visible.at(-1);
   if (!record) { check(); return { vault: vault.id, path, kind: request.kind, status: "missing" as const }; }
   if (record.contentHash !== current) { check(); return { vault: vault.id, path, kind: request.kind, status: "stale" as const }; }
   const issues = screenMetadata({ producer: record.producer, ...(record.kind === "embedding" ? {} : { value: record.value }) }, { vault, config }, path);
@@ -211,7 +222,7 @@ export function reconcileEnrichment(home: string, request: { vault: string; path
   const { config, vault, check } = context(home, request.vault, request.channel), path = sourcePath(request.path);
   if (options.expectedVault && JSON.stringify(options.expectedVault) !== JSON.stringify(vault)) fail("vault binding changed since MCP startup; reconnect the MCP session (or restart vmem mcp)");
   if (isDenied(path, config.denyPaths ?? []) || isDenied(join(vault.path, path), config.denyPaths ?? [])) fail("source path is denied; inspect the vault policy before reconciling");
-  const store = readEnrichmentStore(home, vault, config.vaults, config.denyPaths ?? []), prior = store.records.find(r => r.path === path && r.kind === request.kind && (r.value as { state?: unknown } | undefined)?.state === "pending");
+  const store = readEnrichmentStore(home, vault, config.vaults, config.denyPaths ?? []), prior = store.records.find(r => r.path === path && r.kind === request.kind && reservation(r)?.state === "pending");
   const value = prior?.value as { state?: unknown; token?: unknown } | undefined;
   if (!prior || value?.state !== "pending" || typeof value.token !== "string") fail("no unresolved intake reservation exists; inspect the work list before retrying");
   const fingerprint = sha256(JSON.stringify([config, prior, request.resolution]));
@@ -223,7 +234,7 @@ export function reconcileEnrichment(home: string, request: { vault: string; path
   if (request.fingerprint !== fingerprint) fail("reconciliation fingerprint is missing or stale; inspect the outcome and request a fresh preview");
   const released: EnrichmentRecord = { ...prior, value: { state: request.resolution === "published" ? "complete" : "released", token: value.token, reconciled: request.resolution } };
   const stored = writeEnrichmentRecord(home, vault, released, () => {}, current => {
-    const now = current.records.find(r => r.path === path && r.kind === request.kind && r.contentHash === prior.contentHash);
+    const now = current.records.find(r => r.path === path && r.kind === request.kind && r.contentHash === prior.contentHash && r.valueDigest === prior.valueDigest && reservation(r)?.token === value.token);
     if (!now || sha256(JSON.stringify([loadRegistry(home), now, request.resolution])) !== fingerprint) fail("intake reservation changed; inspect the outcome and request a fresh preview");
     if (request.resolution === "not_published") {
       if (request.kind === "fact") {

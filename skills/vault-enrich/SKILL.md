@@ -20,6 +20,8 @@ Enrichment requires the selected vault's explicit opt-in and an allowed write ch
    - `fact`: an array of assertion operations including `assert` or `revise`, with the existing assertion journal's evidence or source requirements. Resolve subjects and heads from the journal; do not fabricate evidence or treat producer metadata as verification.
 4. Inspect the complete receipt, including `ok`, `applied`, nested `receipt`, `issues` and `issue` when present. A stale-hash refusal requires rereading the note, requesting fresh work and recomputing. Do not retry a partial or uncertain fact/link intake until its publication state is resolved.
 
+Fact and inferred-link intake accepts several distinct values per note version. It deduplicates on the note path, kind, content hash and canonical value digest. An unresolved reservation blocks further intake for that path and kind until reconciled. Work continues to list the note for additional fact or link values after a successful intake. Embeddings, summaries and community labels keep only the latest result. A completed legacy intake without a value digest still blocks that note version because its original input cannot be verified.
+
 Use `vmem_enrichment_get` with `vault`, `path` and `kind` to inspect status (`current`, `stale`, `missing` or `needs-reconciliation`). Sidecar data is local to the vmem home and is not synced across machines.
 
 ## Uncertain fact or link intake
