@@ -98,7 +98,7 @@ test("unowned legacy enrichment requires explicit selection", () => {
     }
     renameSync(missing, join(f.root, "offline-vault"));
     const doctor = f.cli("doctor");
-    expect(doctor.storageWarnings).toEqual([expect.objectContaining({ code: "UNASSIGNED_ENRICHMENT", next: expect.stringContaining("--enrichment-from") })]);
+    expect(doctor.storageWarnings).toEqual([expect.objectContaining({ code: "UNASSIGNED_ENRICHMENT", message: expect.stringContaining(f.old), next: expect.stringContaining("--enrichment-from") })]);
     expect(doctor.vaults.filter((vault: { healthy: boolean }) => vault.healthy).every((vault: { storageWarnings?: unknown[] }) => !vault.storageWarnings)).toBe(true);
     expect(f.cli("vaults", "rebind", "unrelated")).toMatchObject({ applied: false, proposals: 0, enrichmentRecords: 0 });
     expect(f.cli("vaults", "rebind", "test")).toMatchObject({ applied: false, proposals: 0, enrichmentRecords: 0 });
@@ -216,6 +216,21 @@ test("a pre-move refusal reaches the CLI unchanged and removes the empty archive
     const preview = f.cli("vaults", "rebind", "test");
     const reason = "rebind inputs changed during preparation; request a new preview";
     const spy = spyOn(enrichmentStore, "stageEnrichmentRebind").mockImplementation(() => { throw new Error(reason); });
+    try { expect(() => f.confirm(preview.fingerprint)).toThrow(new Error(reason)); }
+    finally { spy.mockRestore(); }
+    expect(readdirSync(join(f.home, "rebind-backups"))).toEqual([]);
+    expect(f.cli("vaults", "rebind", "test")).toMatchObject({ fingerprint: preview.fingerprint, enrichmentRecords: 1 });
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("a refusal after staging removes the staged copies", () => {
+  const f = fixture();
+  try {
+    f.store();
+    f.recreate();
+    const preview = f.cli("vaults", "rebind", "test");
+    const real = enrichmentStore.stageEnrichmentRebind, reason = "fixture refusal after staging";
+    const spy = spyOn(enrichmentStore, "stageEnrichmentRebind").mockImplementation((...args) => { real(...args); throw new Error(reason); });
     try { expect(() => f.confirm(preview.fingerprint)).toThrow(new Error(reason)); }
     finally { spy.mockRestore(); }
     expect(readdirSync(join(f.home, "rebind-backups"))).toEqual([]);

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmdirSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { renameAtomic } from "./atomic-rename.ts";
 import type { VaultSpec, VmemConfig } from "./config.ts";
@@ -186,8 +186,12 @@ export function rebindVault(home: string, id: string, options: { confirm?: boole
       return { ...result, applied: true, backup: archive };
     } catch (cause) {
       if (!renamedAny) {
-        try { rmdirSync(archive); syncDirectory(dirname(archive)); }
-        catch { /* Keep any staging files for inspection, and retain the original refusal. */ }
+        // Nothing moved, so the archive holds only staged copies; the originals are untouched.
+        try { rmSync(archive, { recursive: true, force: true }); syncDirectory(dirname(archive)); }
+        catch {
+          const detail = cause instanceof Error ? cause.message : "unknown filesystem failure";
+          throw new Error(`${detail}; staged copies could not be removed, delete ${archive} after inspection`, { cause });
+        }
         throw cause;
       }
       const detail = cause instanceof Error ? cause.message : "unknown filesystem failure";
