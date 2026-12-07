@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.24.1] - 2026-12-07
+
 - `vault-extract` resolves a missing `description`, `domain` or `topics` from cited evidence and writes it back to the source, or recommends up to 3 ranked candidates and waits while other sources proceed; unattended `vault-sync` fills only evidence-resolved fields and refuses the rest as `fields-unresolved` (#427).
 
 - `vmem-status` names the project directory for the Antigravity (`agy`) asuite repair (#424).
