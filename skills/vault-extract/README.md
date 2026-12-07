@@ -18,3 +18,9 @@ The merge-or-split rule for sibling meetings was added after two complementary m
   mistaken for MOC topics, and workspace links could be treated as vault links.
   The updated contract separates those namespaces and exposes unresolved
   metadata during review before an extraction proposal is offered.
+- 2026-12-07: Issue #427 replaced abort-and-user-fixes for missing
+  `description`, `domain` or `topics`. The extractor usually holds the
+  registry match, source path, document type and `vmem_mocs`, so a round trip
+  to the user cost time for values it could derive and cite. Values are now
+  resolved only when one candidate is supported; otherwise ranked candidates
+  are recommended. The MOC, blank-value and `vmem_check` guards are unchanged.

@@ -16,23 +16,26 @@ Extract insights, decisions, observations from a source document and create vaul
 
 ## Preconditions (MANDATORY — enforce before any vault write)
 
-Before writing ANY vault note, verify the source frontmatter (summary or canonical meeting note) has **all three required fields with non-empty values**:
+Before writing ANY vault note, the source frontmatter (summary or canonical meeting note) must have **all three required fields with valid values**:
 
-1. **`description`** — string, ≥10 chars, not equal to title
-2. **`domain`** — ∈ `{research | projects | teaching | operations | people | ai-practice}`
-3. **`topics`** — array containing ≥1 `[[wiki-link]]` **AND every `[[target]]` must be an existing MOC in the bound vault** (MOC enforcement — topics carry hub navigation only, not keyword tags)
-   - vmem checks this at write time; `vmem_mocs` lists the existing MOCs when you need to choose one. expect: vmem refuses (V02) a `topics` entry that is not an existing MOC
-   - If any `[[target]]` is missing: **ABORT** (do NOT auto-create the MOC) — the caller (or user) must either fix the summary's topics or create the MOC note first
+1. **`description`**: string, 10-200 chars, not equal to title
+2. **`domain`**: one of `{research | projects | teaching | operations | people | ai-practice}`
+3. **`topics`**: array with at least 1 `[[wiki-link]]`, **and every `[[target]]` must be an existing MOC in the bound vault** (topics carry hub navigation only, not keyword tags)
+   - vmem checks this at write time; `vmem_mocs` lists the existing MOCs. expect: vmem refuses (V02) a `topics` entry that is not an existing MOC
    - Concept/keyword tags (e.g., `credit-recognition`, `partnership-mapping`) belong in body text, NOT in `topics`. Schema is "topics = MOC only" per `vault/AGENTS.md §Schema`.
 
 **Read the supplied summary's frontmatter with a YAML parse BEFORE building the vault note body, regardless of its location.** expect: vmem refuses (V01) a missing `description`, `type` or `domain` and an enum value outside the vocabulary.
 
-If any check fails:
-- **ABORT** the extract for this summary
-- Emit failed event with `vmem_log_append(type: "EXTRACT", project: <proj>, source: <summary>, note: "failed: <reason>")` (reasons include: `missing required fields: <field list>`, `dead topic: [[<target>]] not in vault/notes/`)
-- Return error to caller (`inbox-process`, /vault-sync) — caller decides whether to continue with other items
-- **Do NOT synthesize empty values. Do NOT guess. Do NOT proceed to write.**
-- User must fix summary.md and re-run. `inbox-process` must re-emit summary with correct fields when the summary came from an inbox item.
+When a field is missing or invalid, resolve it from evidence before asking anyone (`references/vault-adapter.md` §Summary To Vault Fields):
+
+- **Resolve when evidence fixes the value.** A value counts as resolved only when exactly one candidate is supported and no other is.
+  - `domain`: the registry match (`vault_note` domain or registry category), then the source path, then the document type, then the content.
+  - `topics`: MOCs confirmed by `vmem_mocs` only: the registry `vault_note` if it is a MOC, else its validated MOC topics, else the matching domain hub. Never a keyword tag, never a new MOC.
+  - `description`: one sentence from the source's stated purpose or outcome, 10-200 chars, not equal to the title.
+  - Write each resolved value back into the source frontmatter (the work file, with filesystem tools), so source and note agree, and report each filled value with its basis (for example `domain: projects (registry match <id>)`).
+- **Recommend when evidence is ambiguous.** If two or more candidates remain, or none is supported, write nothing for this source. Present up to 3 ranked candidates per field, each with its basis, and ask the user to choose one (or type another). Continue the other sources in the batch meanwhile; extract this one once the user chooses.
+- **Guards stay.** Never auto-create a MOC: a `topics` target that is not an existing MOC is never written and becomes a recommendation (pick an existing MOC, or create one with `vmem_create type: moc` on the user's instruction). Never write a blank or unsupported value. `vmem_check` still runs before `vmem_create`.
+- **Logging.** A source whose fields were resolved logs its EXTRACT events as usual. A source left unresolved logs `vmem_log_append(type: "EXTRACT", project: <proj>, source: <summary>, note: "failed: fields-unresolved: <field list>")` and is returned to the caller (`inbox-process`, /vault-sync) as awaiting a choice; the caller continues with other items.
 
 ## Extraction Fidelity and Concurrent Writers
 
@@ -53,11 +56,11 @@ These rules govern every extraction:
    - operations: policies, process-improvements, resource-decisions, institutional-strategy
    - people: collaboration-patterns, preferences, expertise, relationship-dynamics
    - ai-practice: gap-patterns, effective-prompts, tool-comparisons, workflow-optimizations
-4. **Run Preconditions** (see §Preconditions above). ABORT on failure before any write.
+4. **Run Preconditions** (see §Preconditions above): resolve missing fields with evidence, or recommend candidates and hold this source until the user chooses. Nothing is written for an unresolved source.
 5. For each item, create a note in vault/notes/:
    - Filename: prose-as-title (lowercase, hyphens, .md)
    - YAML frontmatter with required fields (`description`, `type`, `domain`, `topics`)
-   - **Copy source-derived fields verbatim**: `description`, `domain`, `topics` are copied directly from summary.md frontmatter (verified in preconditions above). See `references/vault-adapter.md` §Summary To Vault Fields.
+   - **Copy source-derived fields verbatim**: `description`, `domain`, `topics` are copied from the source frontmatter when present and valid; a field filled in step 4 uses its resolved value (already written back to the source). See `references/vault-adapter.md` §Summary To Vault Fields.
    - **type remapping**: summary `type` (regulation|report|plan|...) maps to vault `type` (insight|decision|observation|person|project|method|moc|reference) based on semantic intent. Common mappings: report→observation, plan→decision, memo→insight, proposal→decision, regulation→observation, meeting→decision for actual decisions or observation for other meeting insights; `meeting_kind` is descriptive metadata, not a vault type.
    - If registry matched in step 2, follow `references/vault-adapter.md` §Project Registry Pattern for MOC validation; an ordinary `vault_note` never becomes a topic.
    - Set `source` to a real workspace-relative path, URL, or `mem:` id accepted by vmem. For a standalone local file outside a configured workspace, do not invent a workspace path or use an absolute path: use a real stable URL or `mem:` id when supplied; otherwise omit source metadata, use `-` for the log source, and report that provenance is unavailable. Follow the adapter log-field rules. If the source carries backref
