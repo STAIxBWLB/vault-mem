@@ -177,7 +177,7 @@ Accept: [a]ll, [1-4] select, [s]kip, [q]uit
 - The named targets are the user's choice of sources: Step 2 shows the proposal list once and one accept covers the batch (per-item select still works)
 - Step 3 runs the `/vault-extract` method per accepted create proposal and hands accepted update proposals to `/vault-update` as in other scopes, then `/vault-connect` on the notes it created. Check quality once after the batch with one `vmem_lint` call (or the CLI `vmem lint <vault> --note <path>` per note when the CLI is available)
 - Stop on a refusal or a persisted partial write (see `references/vault-adapter.md` §Write results); continue past warnings
-- Output adds: sources skipped by vault-extract preconditions, per-note lint error/warning counts
+- Output adds: counts of sources whose missing fields vault-extract filled with evidence and of sources awaiting a field choice (`fields-unresolved`), per-note lint error/warning counts
 - Step 4 writes the session record but does not move `ops/sessions/last-sync-timestamp`: a targets run covers only the named sources, not every change since the last sync
 
 ### /vault-sync full
