@@ -8,10 +8,27 @@ Status: released versions are published to npm ([CHANGELOG](CHANGELOG.md), [rele
 
 ## Install
 
+Choose one route. Keep Bun 1.4.4 or later on PATH for either installation.
+
+### Standalone install
+
 ```sh
-npm i -g @staix/vault-mem      # the vmem bin runs under Bun
+npm i -g @staix/vault-mem
 vmem --version
 ```
+
+### Install with asuite
+
+With [Agent Suite](https://github.com/STAIxBWLB/agent-suite#install) on macOS or Linux, preview the selection, then install and check which executable your shell finds.
+
+```sh
+asuite install vmem --dry-run
+asuite install vmem
+command -v vmem
+vmem --version
+```
+
+Keep `$HOME/.local/bin` on `PATH`. If another copy takes precedence, check its location before updating. Use `asuite update vmem` for the Suite-managed copy. Preview MCP registration with `asuite sync --tools vmem --hosts claude` and add `--apply` only after review. Register your vault separately.
 
 ## Quickstart
 
@@ -19,6 +36,7 @@ vmem --version
 vmem vaults add personal /absolute/vault --kind personal --write mcp   # the directory must contain notes/
 vmem status                     # home, agent-mem version, registered vaults and health
 vmem doctor                     # agent-mem version, path, remote, registry, pending-tidy, spec-source and orphaned-store checks; exits 1 when unhealthy, while storageWarnings alone keep exit 0
+# Only for host entries managed directly by vmem
 vmem setup claude               # dry run: the MCP entry it would add
 vmem setup claude --apply       # register `vmem mcp` in the host, then restart the host session
 vmem search personal "project discovery"
