@@ -1,7 +1,30 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { runtimeDigest } from "./release-performance.ts";
+import { mcpPeakGate, runtimeDigest } from "./release-performance.ts";
+
+function invalidMemory(reason: string): never {
+  throw new Error(`release evidence: ${reason}. Regenerate the report with bun run bench:release --output <report.json> with REMOTE_DEV_CGROUP set to a writable delegated memory cgroup (docs/release-readiness.md)`);
+}
+
+function verifyCgroupSamples(samples: unknown, charged: number, sampled: unknown, idle: number): void {
+  if (!Number.isSafeInteger(charged) || charged <= 0) invalidMemory("mcpPeakRss requires a positive cgroup peak in bytes");
+  if (!Array.isArray(samples) || !samples.length) invalidMemory("missing RSS samples");
+  let observedPeak = 0, observedIdle = 0;
+  for (const sample of samples) {
+    if (typeof sample?.phase !== "string" || !sample.phase ||
+        !Number.isSafeInteger(sample.rssBytes) || sample.rssBytes < 0 ||
+        !Number.isSafeInteger(sample.highWaterBytes) || sample.highWaterBytes < 0)
+      invalidMemory("invalid RSS or VmHWM sample");
+    observedPeak = Math.max(observedPeak, sample.rssBytes, sample.highWaterBytes);
+    if (sample.phase === "idle") observedIdle = Math.max(observedIdle, sample.rssBytes);
+  }
+  if (!observedIdle) invalidMemory("missing positive idle RSS sample");
+  if (observedIdle !== idle) invalidMemory("mcpIdleRss differs from the maximum idle RSS sample");
+  if (observedPeak !== sampled) invalidMemory("sampledPeakRss differs from the maximum RSS or VmHWM sample");
+  if (!mcpPeakGate(charged, observedPeak).pass) invalidMemory("sampledPeakRss (the highest sampled RSS or VmHWM) reached the 200 MB limit");
+}
+
 /** Historical evidence is refreshed only at the explicit release gate, not on every source edit. */
 export function verifyReleaseEvidence(root=resolve(import.meta.dir,"..")):void {
   const read=(file:string)=>JSON.parse(readFileSync(join(root,file),"utf8"));
@@ -10,9 +33,16 @@ export function verifyReleaseEvidence(root=resolve(import.meta.dir,"..")):void {
   const limits:Record<string,number>={mcpIdleRss:100000000,mcpPeakRss:200000000,searchP95:50};
   for(const [name,limit] of Object.entries(limits)){
     const gate=performance.gates?.[name];
-    if(!gate || !Number.isFinite(gate.value) || gate.value<0 || gate.value>=limit || gate.limit!==limit || gate.pass!==true)throw new Error("release evidence: failed or missing synthetic gate "+name);
+    if(!gate || !Number.isFinite(gate.value) || gate.value<0 || gate.value>=limit || gate.limit!==limit || gate.pass!==true)throw new Error(`release evidence: failed or missing synthetic gate ${name}. Check the samples and regenerate the report with bun run bench:release --output <report.json> with REMOTE_DEV_CGROUP set to a writable delegated memory cgroup (docs/release-readiness.md)`);
   }
-  if(performance.peakSource!=="cgroup-memory.peak"){
+  if (performance.peakSource === "cgroup-memory.peak") {
+    if (performance.peakCgroup !== "delegated/mcp") invalidMemory("unexpected cgroup source for mcpPeakRss");
+    verifyCgroupSamples(performance.rssSamples, performance.gates.mcpPeakRss.value, performance.sampledPeakRss, performance.gates.mcpIdleRss.value);
+  } else {
+    if (performance.peakSource !== undefined && performance.peakSource !== "proc-VmHWM")
+      invalidMemory("unknown memory peak source");
+    if (performance.peakCgroup !== undefined || performance.sampledPeakRss !== undefined)
+      invalidMemory("cgroup measurements require the cgroup-memory.peak source");
     const hwm=Array.isArray(performance.rssSamples)?performance.rssSamples.map((s:{highWaterBytes?:unknown})=>s?.highWaterBytes):[];
     if(hwm.length===0||!hwm.every((v:unknown)=>typeof v==="number"&&Number.isFinite(v)))throw new Error("release evidence: mcpPeakRss unverified: no VmHWM samples");
     const drops=hwm.flatMap((v:number,i:number)=>i>0&&v<hwm[i-1]!?[i]:[]);

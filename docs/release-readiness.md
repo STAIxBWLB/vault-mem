@@ -30,6 +30,8 @@
 
 ## Performance record
 
+For cgroup reports, `bun run release:verify` recomputes the maximum idle RSS and the highest sampled RSS or VmHWM across all phases. Both must match the stored summaries. Idle RSS must stay below 100,000,000 bytes. The peak charged to `delegated/mcp` and the sampled process peak must each stay below 200,000,000 bytes. A decrease in VmHWM is allowed with cgroup evidence. Legacy process-only evidence still requires nondecreasing VmHWM. Regenerate missing or inconsistent evidence using the measurement procedure in [Gate commands](#gate-commands).
+
 The retained 0.10.0 external parity record was measured with agent-mem 0.29.0. Lint and graph inputs changed after that record. The 0.12.0 run repeated both rounds with the same reference hashes and Python 3.13.5, PyYAML 6.0.2 and networkx 3.4.2; all comparisons were zero-diff. The 0.11.0 performance measurement uses agent-mem 0.33.0; other versions in the declared range are covered by the host API gate and CI, not by these measurements. No MCP status fields changed, so no vault skill follow-up is required.
 
 The [raw synthetic report](evidence/synthetic-performance.json) contains every search/write/RSS sample, runtime/method digests, Bun/kernel/CPU details, container quotas and, in reports measured after 0.23.0, the installed agent-mem version (`environment.agentMem`). RSS uses decimal byte thresholds; search p95 is the nearest-rank statistic over 30 measured MCP queries after five warmups, including metadata refresh and transport. The derived index is prebuilt before the MCP process starts.
