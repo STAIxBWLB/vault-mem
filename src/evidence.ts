@@ -86,6 +86,23 @@ export interface EvidenceReadBudget { remainingBytes: number; remainingFiles: nu
 export type EvidenceReads = Map<string, ReturnType<typeof boundedRead>>;
 type PageMemo = { reads: EvidenceReads; ids: readonly string[] };
 
+// A write and a same-size overwrite can share a kernel timestamp tick. Never admit
+// bytes read in that window, even if the *next* lookup happens much later.
+const waitedForTick = new WeakSet<EvidenceReads>();
+function stableForReuse(ctimeNs: bigint, reads: EvidenceReads): boolean {
+  const changed = Number(ctimeNs / 1000000n);
+  const age = Date.now() - changed;
+  if (ctimeNs % 1000000000n === 0n) return age >= 2000;
+  const guardMs = 20;
+  if (age >= guardMs) return true;
+  // Allow the first freshly created source one bounded wait before reading it.
+  // Later fresh sources and clocks ahead of ours use normal budgeted reads.
+  if (age < 0 || waitedForTick.has(reads)) return false;
+  waitedForTick.add(reads);
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, guardMs - age);
+  return Date.now() - changed >= guardMs;
+}
+
 /** Reopen on every URI reference so even a hit must pass the current file and path checks. */
 function boundedRead(file: string, budget?: EvidenceReadBudget, bound?: (fd: FileId) => boolean, memo?: PageMemo): Buffer | "not_a_file" | "oversized" | "read_budget" | "drift" {
   if (!memo && budget && budget.remainingBytes <= 0) return "read_budget";
@@ -95,7 +112,8 @@ function boundedRead(file: string, budget?: EvidenceReadBudget, bound?: (fd: Fil
     if (!stat.isFile()) return "not_a_file";
     if (stat.size > MAX_NOTE_BYTES) return "oversized";
     const size = Number(stat.size);
-    const key = memo && JSON.stringify([file, memo.ids, size, String(stat.mtimeNs), String(stat.ctimeNs)]);
+    const key = memo && stableForReuse(stat.ctimeNs, memo.reads)
+      ? JSON.stringify([file, memo.ids, size, String(stat.mtimeNs), String(stat.ctimeNs)]) : undefined;
     const cached = key && memo?.reads.get(key);
     let data: Buffer;
     if (Buffer.isBuffer(cached)) data = cached;
@@ -109,9 +127,9 @@ function boundedRead(file: string, budget?: EvidenceReadBudget, bound?: (fd: Fil
     if (bound && !bound(stat)) return "drift";
     const after = fstatSync(fd, { bigint: true });
     if (after.size !== stat.size) return "oversized";
-    if (memo && key) {
+    if (memo) {
       if (data.length !== size || after.mtimeNs !== stat.mtimeNs || after.ctimeNs !== stat.ctimeNs) return "drift";
-      if (!cached) memo.reads.set(key, data);
+      if (key && !cached) memo.reads.set(key, data);
     }
     return data;
   } finally { closeSync(fd); }

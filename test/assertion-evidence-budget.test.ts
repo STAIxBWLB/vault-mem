@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { siblingNote, verifyEvidenceEntry, type EvidenceReads } from "../src/evidence.ts";
@@ -57,7 +57,6 @@ test("same-vault cache rechecks the bound source after edits, replacement, denia
   expect(check().status).toBe("verified");
   expect(check([file]).reason).toBe("denied");
   writeFileSync(file, "other");
-  utimesSync(file, 1, 1);
   expect(check().reason).toBe("sha_mismatch");
   const next = join(notes, "next.md");
   writeFileSync(next, "first");
@@ -73,6 +72,19 @@ test("same-vault cache rechecks the bound source after edits, replacement, denia
   renameSync(notes, notes + "-old");
   symlinkSync(notes + "-old", notes);
   expect(check().reason).toBe("outside_vault");
+});
+
+test("a fresh rewrite on an already populated page cannot become a stale verified hit", () => {
+  const { vault, entry, file } = localFixture("first");
+  const reads: EvidenceReads = new Map(), budget = { remainingBytes: 100, remainingFiles: 10 };
+  const verify = () => verifyEvidenceEntry(vault, entry, 0, [], reads, budget);
+  expect(verify().status).toBe("verified");
+  for (let i = 0; i < 3; i++) {
+    writeFileSync(file, "first");
+    expect(verify().status).toBe("verified");
+    writeFileSync(file, "other");
+    expect(verify().status).toBe("stale");
+  }
 });
 
 test("a cached URI cannot reuse workspace bytes or pass a directory swap during lookup", () => {
