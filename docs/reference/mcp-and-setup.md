@@ -59,7 +59,7 @@ Plain `vmem mcp` reads vault and spec registrations at startup and advertises th
 | `vmem_list_files` | `dir`, `vault`; one level, <=500 entries `{name, path, type, bytes?}` (read-only) |
 | `vmem_report` | `path` under `reports/` or `ops/`, `body`<=65536, `dryRun`, `log`; the receipt of `vmem report` |
 | `vmem_proposal_submit` | `vault`, `operation` (one create or exact-patch JSON object), optional unverified `agentLabel`<=256 bytes; screened durable pending record |
-| `vmem_proposal_list` | `vault`, `state`, `limit` 1..100, `after` cursor; screened summaries only, pending by default |
+| `vmem_proposal_list` | `vault`, `state`, `limit` 1..100, `after` cursor, optional `recovery` boolean for [full queues](writes.md#proposal-retention). Screened summaries only, pending by default |
 | `vmem_proposal_show` | `vault`, `id`, `offset`, `maxBytes` 1..16384; screened operation page and `nextOffset`, complete encoded response <=48 KiB |
 | `vmem_proposal_apply` | `vault`, `id`, optional `confirm` and `fingerprint`; preview first, then confirm the returned fingerprint |
 | `vmem_proposal_reject` | `vault`, `id`, `reason`, optional `confirm` and `fingerprint`; preview first, then confirm the same reason and fingerprint |

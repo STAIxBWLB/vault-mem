@@ -45,7 +45,7 @@ export function runProposalCommand(args: string[], home: string, env: NodeJS.Pro
     if (word === "--" && !literal) { literal = true; continue; }
     if (literal || !word.startsWith("--")) { positional.push(word); continue; }
     if (Object.hasOwn(flags, word)) throw new UsageError(`proposal ${action}: repeated option ${word}`);
-    if (word === "--json" || (word === "--confirm" && ["apply", "reject", "reconcile", "prune"].includes(action))) { flags[word] = true; continue; }
+    if (word === "--json" || (word === "--recovery" && action === "list") || (word === "--confirm" && ["apply", "reject", "reconcile", "prune"].includes(action))) { flags[word] = true; continue; }
     if (!valueFlags[action]!.includes(word)) throw new UsageError(`proposal ${action}: unknown option ${word}`);
     const value = args[++i]; if (value === undefined || value.startsWith("--")) throw new UsageError(`proposal ${action}: ${word} requires a value`);
     flags[word] = value;
@@ -81,12 +81,13 @@ export function runProposalCommand(args: string[], home: string, env: NodeJS.Pro
     if (state !== undefined && !["pending", "applied", "rejected", "apply_unknown"].includes(state)) throw new UsageError("proposal list: invalid --state");
     const after = value("--after");
     if (after !== undefined && !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(after)) throw new UsageError("proposal list: --after needs a returned cursor");
-    const result = listProposals(home, { vault, ...(state ? { state: state as "pending" | "applied" | "rejected" | "apply_unknown" } : {}), limit: number(flags["--limit"], "--limit", 1, 100), after }, ctx);
+    const recovery = flags["--recovery"] === true;
+    const result = listProposals(home, { vault, ...(state ? { state: state as "pending" | "applied" | "rejected" | "apply_unknown" } : {}), limit: number(flags["--limit"], "--limit", 1, 100), after, recovery }, ctx);
     if (json) return { text: JSON.stringify(result), code: 0 };
     const out = report("list", text); problems(out, result.issues); out.section("Proposals");
-    if (!result.items.length) out.note("no proposals found");
+    if (!result.items.length) out.note(result.nextCursor ? "no matching proposals on this page" : "no proposals found");
     for (const item of result.items) out.bullet(item.state === "applied" ? "ok" : item.state === "rejected" ? "absent" : item.state === "pending" ? "pending" : "unknown", `${item.state} ${item.id}: ${item.path ?? "-"}, ${item.createdAt}`);
-    if (result.nextCursor) out.next(command("list", vault, ...(state ? ["--state", state] : []), ...(flags["--limit"] ? ["--limit", String(flags["--limit"])] : []), "--after", result.nextCursor));
+    if (result.nextCursor) out.next(command("list", vault, ...(recovery ? ["--recovery"] : []), ...(state ? ["--state", state] : []), ...(flags["--limit"] ? ["--limit", String(flags["--limit"])] : []), "--after", result.nextCursor));
     return { text: done(out, text), code: 0 };
   }
   if (action === "show") {

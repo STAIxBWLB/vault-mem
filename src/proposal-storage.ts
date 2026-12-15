@@ -11,7 +11,7 @@ import type { WriteIssue } from "./write-types.ts";
 
 const DIGEST = /^[a-f0-9]{64}$/;
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-const LIST_ENTRIES = 10001, ARCHIVE_SCAN_ENTRIES = 25000, ARCHIVE_SCAN_BYTES = 512 * 1024 * 1024;
+const LIST_ENTRIES = 10001, MAINTENANCE_ENTRIES = 25000, ARCHIVE_SCAN_BYTES = 512 * 1024 * 1024;
 const ATTACHMENT = /^([0-9a-f-]{36})\.([a-f0-9]{64})\.(receipt|reason)\.json$/;
 const MAX_BINDINGS = 256, MAX_BINDING_BYTES = 4096;
 function leftover(name: string): WriteIssue {
@@ -165,8 +165,12 @@ export function readStoredProposal(home: string, binding: string, id: string, de
     return record;
   } finally { closeSync(fd); }
 }
+/** Cover the record reads after enumeration as well when recovering a page. */
+export function proposalDirectoryStamp(home: string, binding: string, deny: string[]): string {
+  return fileStamp(directory(home, binding, false, deny));
+}
 /** Enumerate only generated record names, with bounded directory traversal and parent identity checks. */
-export function listStoredProposalIds(home: string, binding: string, denyPaths: string[] = [], issues: WriteIssue[] = [], vault?: string): string[] {
+export function listStoredProposalIds(home: string, binding: string, denyPaths: string[] = [], issues: WriteIssue[] = [], vault?: string, recovery = false): string[] {
   const root = storeRoot(home, denyPaths), dir = directory(root, binding, false, denyPaths), target = join(dir, ".scan"), captured = capturePublicationPath(root, target);
   const fd = openSync(dir, constants.O_RDONLY | constants.O_NOFOLLOW), before = fstatSync(fd);
   let entries;
@@ -176,7 +180,11 @@ export function listStoredProposalIds(home: string, binding: string, denyPaths: 
   try {
     let item;
     while ((item = entries.readSync()) !== null) {
-      if (++count > LIST_ENTRIES) throw new Error(`proposal: store exceeds the listing bound; run vmem proposal prune ${vault ?? "<vault>"} --older-than-days 90 to preview retention`);
+      if (++count > (recovery ? MAINTENANCE_ENTRIES : LIST_ENTRIES)) {
+        if (recovery) throw new Error("proposal: store exceeds the 25,000-entry recovery bound; stop proposal producers, back up the store and inspect the backup");
+        if (!vault) throw new Error("proposal: orphan exceeds the listing bound; inspect and back up the proposal store before rebinding");
+        throw new Error(`proposal: store exceeds the listing bound; run vmem proposal list ${vault} --recovery or pass recovery: true to vmem_proposal_list`);
+      }
       if (item.name === "binding.json") continue;
       if (/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.[a-f0-9]{64}\.receipt\.json$/.test(item.name)) continue;
       if (/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.[a-f0-9]{64}\.reason\.json$/.test(item.name)) continue;
@@ -189,7 +197,7 @@ export function listStoredProposalIds(home: string, binding: string, denyPaths: 
     if (!named.isDirectory() || named.isSymbolicLink() || before.dev !== after.dev || before.ino !== after.ino || after.dev !== named.dev || after.ino !== named.ino || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs || JSON.stringify(captured.parents) !== JSON.stringify(parents.parents))
       throw new Error("proposal: store changed during listing; retry after concurrent writes stop");
   } finally { try { entries.closeSync(); } finally { closeSync(fd); } }
-  if (vault && count >= 9000) issues.push({ code: "PROPOSAL_STORE_NEAR_LIMIT", severity: "warning",
+  if (vault && !recovery && count >= 9000) issues.push({ code: "PROPOSAL_STORE_NEAR_LIMIT", severity: "warning",
     message: `proposal store has ${count} entries and is near its listing limit; run vmem proposal prune ${vault} --older-than-days 90 to preview retention` });
   return ids.sort();
 }
@@ -372,7 +380,7 @@ export function snapshotProposalRebind(home: string, vault: string, from: string
   const dir = opendirSync(source), extras: string[] = [];
   try {
     for (let item = dir.readSync(), count = 0; item; item = dir.readSync()) {
-      if (++count > 10001) throw new Error("proposal: orphan exceeds its file bound; inspect the proposal store");
+      if (++count > LIST_ENTRIES) throw new Error("proposal: orphan exceeds its file bound; inspect the proposal store");
       if (!seen.delete(item.name)) extras.push(item.name);
     }
   } finally { dir.closeSync(); }
@@ -445,7 +453,7 @@ export function planProposalArchive(home: string, vault: string, binding: string
   const dir = opendirSync(source); let entries = 0;
   try {
     for (let entry = dir.readSync(); entry; entry = dir.readSync()) {
-      if (++entries > ARCHIVE_SCAN_ENTRIES) throw new Error("proposal archive: store exceeds the maintenance scan bound; back it up and inspect it before retrying");
+      if (++entries > MAINTENANCE_ENTRIES) throw new Error("proposal archive: store exceeds the maintenance scan bound; back it up and inspect it before retrying");
       const id = entry.name.slice(0, -5);
       if (entry.name.endsWith(".json") && ID.test(id)) { ids.push(id); continue; }
       const attachment = ATTACHMENT.exec(entry.name);
