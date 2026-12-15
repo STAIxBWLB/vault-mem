@@ -583,18 +583,30 @@ export function enrichmentUsage(home: string, vault: VaultSpec, config: VmemConf
 }
 
 export type PruneReason = "missing" | "superseded" | "released";
+interface PrunePage { reasons: (PruneReason | undefined)[]; deferredPaths: number }
 
 export function pruneEnrichmentStore(home: string, vault: VaultSpec, config: VmemConfig,
-  classify: (records: readonly EnrichmentRecord[]) => readonly (PruneReason | undefined)[], check: () => void, expected?: string) {
+  classify: (records: readonly EnrichmentRecord[], start: number) => PrunePage, check: () => void, expected?: string, cursor?: string) {
   const deny = config.denyPaths ?? [], loc = location(home, vault, config.vaults, deny, false);
   const state = readFile(loc), { store, sizes, sequence } = state;
-  const reasons = classify(store.records);
-  const fingerprintFor = (decisions: readonly (PruneReason | undefined)[]) =>
-    hash(JSON.stringify([config, loc.binding, state.baseStamp, state.legacyStamp, state.deltaStamp, decisions]));
-  const fingerprint = fingerprintFor(reasons), removed = { missing: 0, superseded: 0, released: 0 };
+  const generation = ({ baseStamp, legacyStamp, deltaStamp }: ReturnType<typeof segmentStamps>) =>
+    hash(JSON.stringify([config, loc.binding, baseStamp, legacyStamp, deltaStamp]));
+  const current = generation(state);
+  // Only a path ordinal and a generation-bound digest leave the process.
+  const cursorFor = (stamp: string, offset: number) => `p1.${offset}.${hash(JSON.stringify(["prune", stamp, offset]))}`;
+  let start = 0;
+  if (cursor !== undefined) {
+    const match = /^p1\.([0-9]{1,5})\.[a-f0-9]{64}$/.exec(cursor);
+    if (!match || cursor !== cursorFor(current, Number(match[1])))
+      fail("prune cursor is invalid or stale; restart the preview without --cursor");
+    start = Number(match[1]);
+  }
+  const page = classify(store.records, start);
+  const fingerprintFor = (plan: PrunePage) => hash(JSON.stringify([current, start, plan.deferredPaths, plan.reasons]));
+  const fingerprint = fingerprintFor(page), removed = { missing: 0, superseded: 0, released: 0 };
   const keptSizes = new Map(sizes);
   const kept = store.records.filter((record, i) => {
-    const reason = reasons[i];
+    const reason = page.reasons[i];
     if (!reason) return true;
     removed[reason]++;
     keptSizes.delete(recordKey(record));
@@ -602,17 +614,23 @@ export function pruneEnrichmentStore(home: string, vault: VaultSpec, config: Vme
   });
   const before = { records: store.records.length, liveBytes: liveBytes(store, sizes, sequence) };
   const after = { records: kept.length, liveBytes: liveBytes(store, keptSizes, sequence) };
-  const result = { vault: vault.id, fingerprint, applied: false, before, after, removed };
+  const coverage = { budgetExhausted: page.deferredPaths > 0, deferredPaths: page.deferredPaths };
+  const result = (applied: boolean, stamp: string) => {
+    // Untouched paths form the same suffix after a checkpoint, even when the entire page disappears.
+    const nextCursor = coverage.budgetExhausted && (applied || kept.length === store.records.length)
+      ? cursorFor(stamp, new Set(kept.map(record => record.path)).size - page.deferredPaths) : null;
+    return { vault: vault.id, fingerprint, applied, before, after, removed, coverage, nextCursor };
+  };
   check();
-  if (expected === undefined) return result;
+  if (expected === undefined) return result(false, current);
   if (borrowExpectedRootLock(home) === undefined) fail("prune needs the registry lock; retry through vmem enrichment prune");
   if (expected !== fingerprint) fail("prune fingerprint is stale; request a new prune preview");
-  if (before.records === after.records) return { ...result, applied: true };
+  if (before.records === after.records) return result(true, current);
   let baseStamp = state.baseStamp, legacyStamp = state.legacyStamp;
   const verify = () => {
     check();
     if (stamp(loc.base) !== baseStamp || stamp(loc.legacy) !== legacyStamp || stamp(loc.delta) !== state.deltaStamp ||
-        fingerprintFor(classify(store.records)) !== fingerprint)
+        fingerprintFor(classify(store.records, start)) !== fingerprint)
       fail("sidecar or note retention changed before prune publication; request a new preview");
   };
   if (state.legacy) {
@@ -625,5 +643,5 @@ export function pruneEnrichmentStore(home: string, vault: VaultSpec, config: Vme
   // Keep the old delta as a replayable prefix until this checkpoint is durable.
   // The next normal intake discards that prefix before appending new work.
   compact(loc, { ...store, records: kept }, sequence, deny, "rename", verify);
-  return { ...result, applied: true };
+  return result(true, coverage.budgetExhausted ? generation(segmentStamps(loc)) : current);
 }

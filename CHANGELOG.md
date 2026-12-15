@@ -3,6 +3,8 @@
 ## [Unreleased]
 - When ordinary proposal listing reaches its directory limit, use `vmem proposal list --recovery` or pass `recovery: true` to `vmem_proposal_list` on each page. Recovery can inspect stores with up to 25,000 directory entries without changing pending proposals or their decisions (#436).
 
+- `vault-extract` and unattended `vault-sync` now accept nonblank descriptions of 1-200 Unicode code points, including valid descriptions under 10 characters. Extraction rechecks user choices and edits with `vmem_check` before writing them to the source or vault (#431).
+
 ## [0.24.1] - 2026-12-07
 
 - `vault-extract` resolves a missing `description`, `domain` or `topics` from cited evidence and writes it back to the source, or recommends up to 3 ranked candidates and waits while other sources proceed; unattended `vault-sync` fills only evidence-resolved fields and refuses the rest as `fields-unresolved` (#427).
