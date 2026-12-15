@@ -69,7 +69,7 @@ test("explicit release gate rejects stale runtime, method, parity and non-monoto
     };
     for (const peak of [200000000, 200000001]) {
       for (const field of ["rssBytes", "highWaterBytes"]) {
-        reject({ rssSamples: [idle, { ...search, [field]: peak }], sampledPeakRss: peak }, /mcpPeakRss/);
+        reject({ rssSamples: [idle, { ...search, [field]: peak }], sampledPeakRss: peak }, /sampledPeakRss \(the highest sampled RSS or VmHWM\) reached/);
       }
       reject({ gates: { ...cgroupEvidence.gates, mcpPeakRss: { ...mcpPeakGate(peak, 1), pass: true } } }, /mcpPeakRss/);
       reject({ rssSamples: [{ ...idle, rssBytes: peak - 100000000 }, search] }, /mcpIdleRss/);

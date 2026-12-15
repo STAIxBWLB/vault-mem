@@ -22,7 +22,7 @@ function verifyCgroupSamples(samples: unknown, charged: number, sampled: unknown
   if (!observedIdle) invalidMemory("missing positive idle RSS sample");
   if (observedIdle !== idle) invalidMemory("mcpIdleRss differs from the maximum idle RSS sample");
   if (observedPeak !== sampled) invalidMemory("sampledPeakRss differs from the maximum RSS or VmHWM sample");
-  if (!mcpPeakGate(charged, observedPeak).pass) invalidMemory("mcpPeakRss reached the 200 MB limit");
+  if (!mcpPeakGate(charged, observedPeak).pass) invalidMemory("sampledPeakRss (the highest sampled RSS or VmHWM) reached the 200 MB limit");
 }
 
 /** Historical evidence is refreshed only at the explicit release gate, not on every source edit. */
