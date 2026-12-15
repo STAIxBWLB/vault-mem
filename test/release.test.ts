@@ -30,6 +30,9 @@ test("recorded synthetic performance evidence has internally consistent samples 
   if(evidence.peakSource==="cgroup-memory.peak"){
     expect(evidence.peakCgroup).toBe("delegated/mcp");
     expect(evidence.gates.mcpPeakRss.value).toBeGreaterThan(0);
+    const samples: {phase:string;rssBytes:number;highWaterBytes:number}[] = evidence.rssSamples;
+    expect(evidence.sampledPeakRss).toBe(Math.max(...samples.flatMap(s => [s.rssBytes, s.highWaterBytes])));
+    expect(evidence.gates.mcpIdleRss.value).toBe(Math.max(...samples.filter(s => s.phase === "idle").map(s => s.rssBytes)));
   }else expect(evidence.gates.mcpPeakRss.value).toBe(Math.max(...evidence.rssSamples.flatMap((s:{rssBytes:number;highWaterBytes:number})=>[s.rssBytes,s.highWaterBytes])));
   expect(typeof evidence.representativePrivateWrite.status).toBe("string");expect(typeof evidence.releaseReady).toBe("boolean");
 });
@@ -52,10 +55,39 @@ test("explicit release gate rejects stale runtime, method, parity and non-monoto
     const cgroupEvidence=JSON.parse(good);
     cgroupEvidence.peakSource="cgroup-memory.peak";
     cgroupEvidence.peakCgroup="delegated/mcp";
-    cgroupEvidence.rssSamples=[{highWaterBytes:5},{highWaterBytes:3}];
+    const idle = { phase: "idle", rssBytes: 99999999, highWaterBytes: 199999999 };
+    const search = { phase: "search", rssBytes: 4, highWaterBytes: 5 };
+    cgroupEvidence.rssSamples = [idle, search];
+    cgroupEvidence.sampledPeakRss = idle.highWaterBytes;
+    cgroupEvidence.gates.mcpIdleRss.value = idle.rssBytes;
+    cgroupEvidence.gates.mcpPeakRss.value = 199999999;
     fs.writeFileSync(evidencePath,JSON.stringify(cgroupEvidence));
     verifyReleaseEvidence(root);
+    const reject = (changes: Record<string, unknown>, cause: RegExp) => {
+      fs.writeFileSync(evidencePath, JSON.stringify({ ...cgroupEvidence, ...changes }));
+      expect(() => verifyReleaseEvidence(root)).toThrow(cause);
+    };
+    for (const peak of [200000000, 200000001]) {
+      for (const field of ["rssBytes", "highWaterBytes"]) {
+        reject({ rssSamples: [idle, { ...search, [field]: peak }], sampledPeakRss: peak }, /mcpPeakRss/);
+      }
+      reject({ gates: { ...cgroupEvidence.gates, mcpPeakRss: { ...mcpPeakGate(peak, 1), pass: true } } }, /mcpPeakRss/);
+      reject({ rssSamples: [{ ...idle, rssBytes: peak - 100000000 }, search] }, /mcpIdleRss/);
+    }
+    for (const invalid of [null, -1, 2.5, "4"]) {
+      reject({ rssSamples: [idle, { ...search, rssBytes: invalid }] }, /sample/);
+      reject({ rssSamples: [idle, { ...search, highWaterBytes: invalid }] }, /sample/);
+    }
+    for (const rssSamples of [undefined, [], [null], [search]]) reject({ rssSamples }, /sample|idle/);
+    reject({ peakCgroup: "other" }, /cgroup/);
+    reject({ peakSource: "other", rssSamples: [idle] }, /source/);
+    reject({ peakSource: undefined, rssSamples: [idle] }, /source/);
+    reject({ sampledPeakRss: 1 }, /sampledPeakRss/);
+    reject({ rssSamples: [{ ...idle, rssBytes: 2 }, search] }, /mcpIdleRss/);
+    reject({ gates: { ...cgroupEvidence.gates, mcpPeakRss: mcpPeakGate(0, 1) } }, /mcpPeakRss/);
     cgroupEvidence.peakSource="proc-VmHWM";
+    delete cgroupEvidence.peakCgroup;
+    delete cgroupEvidence.sampledPeakRss;
     fs.writeFileSync(evidencePath,JSON.stringify(cgroupEvidence));
     expect(()=>verifyReleaseEvidence(root)).toThrow("VmHWM decreased");
     cgroupEvidence.peakSource="cgroup-memory.peak";
