@@ -51,7 +51,7 @@ export function rebindDiagnostics(home: string, vault: VaultSpec, config: VmemCo
     next: `vmem proposal list ${vault.id}`,
   });
   if (storage.proposals.some(item => item.bindingDigest === storage.current && item.vault === vault.id)) {
-    const ids = listStoredProposalIds(home, storage.current, storage.deny);
+    const ids = listStoredProposalIds(home, storage.current, storage.deny, [], vault.id);
     for (const id of ids) {
       if (readStoredProposal(home, storage.current, id, storage.deny).state !== "apply_unknown") continue;
       warnings.push({ code: "PROPOSAL_APPLY_UNKNOWN", message: "a proposal apply outcome is uncertain", next: `vmem proposal reconcile ${vault.id} ${id}` });

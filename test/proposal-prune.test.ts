@@ -46,6 +46,9 @@ test("listing warns at the bound and prune archives decisions with evidence whil
     expect(() => snapshotProposalRebind(home, "mine", bindingDigest, "f".repeat(64), [])).toThrow("listing bound");
     expect(pruneProposals(home, request, options)).toMatchObject({ applied: false, entries: 10002, proposals: 0 });
     const env = { VMEM_HOME: home }, args = ["proposal", "list", "mine", "--limit", "1", "--after", record(9998).id];
+    expect(JSON.parse(run(["doctor", "--json"], env).text).vaults[0].storageWarnings).toContainEqual(expect.objectContaining({
+      code: "STORAGE_UNVERIFIED", message: expect.stringContaining("vmem proposal list mine --recovery"),
+    }));
     expect(() => run(args, env)).toThrow("listing bound");
     const page = JSON.parse(run([...args, "--recovery", "--json"], env).text);
     expect(page).toMatchObject({ items: [{ id: record(9999).id }], nextCursor: record(9999).id });
