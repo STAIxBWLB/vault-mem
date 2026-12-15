@@ -81,22 +81,39 @@ export function parseEvidence(value: unknown, source: unknown): { entries: (Evid
   return { entries: value.map(item => { const found = entryProblem(item, sources); return typeof found === "string" ? { problem: found } : found; }) };
 }
 
-/** Read a plain file without following a final symlink, refusing over the note bound. */
 export interface EvidenceReadBudget { remainingBytes: number; remainingFiles: number }
-function boundedRead(file: string, budget?: EvidenceReadBudget, bound?: (fd: FileId) => boolean): Buffer | "not_a_file" | "oversized" | "read_budget" | "drift" {
-  if (budget && budget.remainingBytes <= 0) return "read_budget";
+/** Workspace reads use absolute paths. Same-vault assertion reads use separate, versioned keys. */
+export type EvidenceReads = Map<string, ReturnType<typeof boundedRead>>;
+type PageMemo = { reads: EvidenceReads; ids: readonly string[] };
+
+/** Reopen on every URI reference so even a hit must pass the current file and path checks. */
+function boundedRead(file: string, budget?: EvidenceReadBudget, bound?: (fd: FileId) => boolean, memo?: PageMemo): Buffer | "not_a_file" | "oversized" | "read_budget" | "drift" {
+  if (!memo && budget && budget.remainingBytes <= 0) return "read_budget";
   const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
-    const stat = fstatSync(fd);
+    const stat = fstatSync(fd, { bigint: true });
     if (!stat.isFile()) return "not_a_file";
     if (stat.size > MAX_NOTE_BYTES) return "oversized";
-    if (budget && stat.size > budget.remainingBytes) return "read_budget";
-    if (budget) budget.remainingBytes -= stat.size;
-    const buffer = Buffer.alloc(stat.size); let read = 0;
-    while (read < stat.size) { const n = readSync(fd, buffer, read, stat.size - read, null); if (!n) break; read += n; }
-    if (fstatSync(fd).size !== stat.size) return "oversized";
-    if (bound && !bound({ dev: Number(stat.dev), ino: Number(stat.ino) })) return "drift";
-    return buffer.subarray(0, read);
+    const size = Number(stat.size);
+    const key = memo && JSON.stringify([file, memo.ids, size, String(stat.mtimeNs), String(stat.ctimeNs)]);
+    const cached = key && memo?.reads.get(key);
+    let data: Buffer;
+    if (Buffer.isBuffer(cached)) data = cached;
+    else {
+      if (budget && (budget.remainingBytes <= 0 || size > budget.remainingBytes)) return "read_budget";
+      if (budget) budget.remainingBytes -= size;
+      const buffer = Buffer.alloc(size); let read = 0;
+      while (read < size) { const n = readSync(fd, buffer, read, size - read, null); if (!n) break; read += n; }
+      data = buffer.subarray(0, read);
+    }
+    if (bound && !bound(stat)) return "drift";
+    const after = fstatSync(fd, { bigint: true });
+    if (after.size !== stat.size) return "oversized";
+    if (memo && key) {
+      if (data.length !== size || after.mtimeNs !== stat.mtimeNs || after.ctimeNs !== stat.ctimeNs) return "drift";
+      if (!cached) memo.reads.set(key, data);
+    }
+    return data;
   } finally { closeSync(fd); }
 }
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -122,9 +139,7 @@ function occurrences(haystack: string, needle: string): { count: number; first: 
   return { count: haystack.indexOf(needle, first + 1) < 0 ? 1 : 2, first };
 }
 
-/** Verify one parsed entry. Every call reads the source afresh; nothing is cached. */
-/** Per-run read memo keyed by resolved real path. Callers create one per run; it is never kept across calls. */
-export type EvidenceReads = Map<string, ReturnType<typeof boundedRead>>;
+/** Verify one parsed entry. Only a budgeted assertion page shares same-vault URI reads. */
 export function verifyEvidenceEntry(vault: VaultSpec, entry: EvidenceEntry, index: number, denyPaths: readonly string[] = [], reads?: EvidenceReads, budget?: EvidenceReadBudget): EvidenceResult {
   const ref = sourceReferences(entry.source)[0]!;
   const base: EvidenceResult = { index, source: ref.value, kind: ref.kind, ...(entry.section !== undefined ? { section: entry.section } : {}), expectedSha256: entry.sha256, status: "unsupported" };
@@ -132,7 +147,7 @@ export function verifyEvidenceEntry(vault: VaultSpec, entry: EvidenceEntry, inde
   if (target?.vault === vault.id) {
     const local = { ...base, kind: "path" as const };
     if (sameVaultSourceDenied(vault, ref.value, [...denyPaths])) return { ...local, reason: "denied" };
-    const data = siblingNote(vault, target.stem, denyPaths, budget ?? { remainingFiles: 1, remainingBytes: MAX_NOTE_BYTES });
+    const data = siblingNote(vault, target.stem, denyPaths, budget ?? { remainingFiles: 1, remainingBytes: MAX_NOTE_BYTES }, undefined, budget && reads);
     if (typeof data === "string") return data === "source_not_found"
       ? { ...local, status: "missing", reason: data } : { ...local, reason: data };
     let text: string;
@@ -189,24 +204,24 @@ export function verifyNoteEvidence(vault: VaultSpec, data: Record<string, unknow
 }
 
 /** Locate a flat note of `vault` by stem or `notes/<stem>.md` without the index, refusing links and denied paths. */
-type FileId = { dev: number; ino: number };
-const sameId = (a: FileId | undefined, b: FileId) => a !== undefined && a.dev === b.dev && a.ino === b.ino;
+type FileId = { dev: bigint; ino: bigint };
+const fileId = (st: FileId) => `${st.dev}:${st.ino}`;
 /**
  * Node has no openat: bind a read to the identities of `parts` (root, notes directory, leaf) recorded by lstat before the
  * open. The returned check, passed to boundedRead, re-reads them after the read, requires the leaf to be the opened
  * descriptor and the leaf's realpath to be unchanged. `missing` or `symlink` names the first part that fails the lstat check.
  */
-function bindParts(parts: readonly string[], afterRead?: () => void): { bound: (opened: FileId) => boolean } | { missing: string } | { symlink: string } {
-  const ids: FileId[] = [];
+function bindParts(parts: readonly string[], afterRead?: () => void): { ids: string[]; bound: (opened: FileId) => boolean } | { missing: string } | { symlink: string } {
+  const ids: string[] = [];
   for (const part of parts) {
     let st;
-    try { st = lstatSync(part); } catch { return { missing: part }; }
+    try { st = lstatSync(part, { bigint: true }); } catch { return { missing: part }; }
     if (st.isSymbolicLink()) return { symlink: part };
-    ids.push({ dev: Number(st.dev), ino: Number(st.ino) });
+    ids.push(fileId(st));
   }
   const leaf = parts[parts.length - 1]!;
-  return { bound: opened => (afterRead?.(), true) && sameId(ids[ids.length - 1], opened) && parts.every((part, i) => {
-    try { const st = lstatSync(part); return !st.isSymbolicLink() && sameId(ids[i], { dev: Number(st.dev), ino: Number(st.ino) }); } catch { return false; }
+  return { ids, bound: opened => (afterRead?.(), true) && ids[ids.length - 1] === fileId(opened) && parts.every((part, i) => {
+    try { const st = lstatSync(part, { bigint: true }); return !st.isSymbolicLink() && ids[i] === fileId(st); } catch { return false; }
   }) && (() => { try { return realpathSync(leaf) === leaf; } catch { return false; } })() };
 }
 function noteFile(vault: VaultSpec, target: string, denyPaths: readonly string[], afterRead?: () => void): { file: string; bound: (opened: FileId) => boolean } {
@@ -280,7 +295,7 @@ function screened(text: string, source: VaultSpec | "amem", target: VaultSpec, c
 }
 /** One sibling-vault note's bytes, under the same flat-stem, deny-path, no-symlink and size rules as the report's own note. */
 /** @internal `afterRead` runs between the read and the identity re-check; tests use it to replace an ancestor mid-read. */
-export function siblingNote(vault: VaultSpec, stem: string, denyPaths: readonly string[], budget: EvidenceReadBudget, afterRead?: () => void): Buffer | EvidenceReason {
+export function siblingNote(vault: VaultSpec, stem: string, denyPaths: readonly string[], budget: EvidenceReadBudget, afterRead?: () => void, reads?: EvidenceReads): Buffer | EvidenceReason {
   let root: string;
   try { root = realpathSync(vault.path); } catch { return "source_not_found"; }
   // The same guard as the report's own note: a registered root replaced by a symlink is refused, not followed.
@@ -293,7 +308,7 @@ export function siblingNote(vault: VaultSpec, stem: string, denyPaths: readonly 
   if (budget.remainingFiles <= 0) return "read_budget";
   budget.remainingFiles--;
   let read: ReturnType<typeof boundedRead>;
-  try { read = boundedRead(file, budget, binding.bound); } catch { return "source_not_found"; }
+  try { read = boundedRead(file, budget, binding.bound, reads && { reads, ids: binding.ids }); } catch { return "source_not_found"; }
   return read === "drift" ? "outside_vault" : read;
 }
 /** The seam's read-only curated lookup (`readAmemCuratedTexts`), injected so this module never loads the agent-mem root. */

@@ -1,9 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { verifyEvidenceEntry, type EvidenceReads } from "../src/evidence.ts";
+import { siblingNote, verifyEvidenceEntry, type EvidenceReads } from "../src/evidence.ts";
+import { screenAssertion } from "../src/assertion-policy.ts";
+import type { AssertionItem } from "../src/assertions.ts";
 import type { VaultSpec } from "../src/config.ts";
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -22,4 +24,77 @@ test("evidence verification checks the aggregate budget before reading and count
   const otherReads: EvidenceReads = new Map();
   expect(verifyEvidenceEntry(vault, entry, 0, [], otherReads, budget)).toMatchObject({ reason: "read_budget" });
   expect(budget.remainingFiles).toBe(0);
+});
+
+function localFixture(content: string) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "vmem-local-budget-"))); roots.push(root);
+  const notes = join(root, "notes"), file = join(notes, "source.md");
+  mkdirSync(notes);
+  writeFileSync(file, content);
+  const vault: VaultSpec = { id: "test", path: root, kind: "personal", write: "none" };
+  const entry = { source: "vault:test/source", sha256: createHash("sha256").update(content).digest("hex"), quote: "first" };
+  return { vault, entry, file, notes };
+}
+
+test("same-vault references reuse bytes but still check attempts, sections, quotes and hashes", () => {
+  const size = 2 * 1024 * 1024;
+  const { vault, entry } = localFixture("## One\nfirst\n## Two\nsecond\n".padEnd(size, " "));
+  const budget = { remainingFiles: 5, remainingBytes: size }, reads: EvidenceReads = new Map();
+  const check = (fields: Partial<typeof entry> & { section?: string }) => verifyEvidenceEntry(vault, { ...entry, ...fields }, 0, [], reads, budget);
+  expect(check({})).toMatchObject({ status: "verified" });
+  expect(check({ quote: "second", section: "Two" })).toMatchObject({ status: "verified" });
+  expect(budget).toEqual({ remainingFiles: 3, remainingBytes: 0 });
+  expect(check({ section: "Two" })).toMatchObject({ reason: "quote_not_found" });
+  expect(check({ sha256: "0".repeat(64) })).toMatchObject({ reason: "sha_mismatch" });
+  expect(check({ quote: "absent" })).toMatchObject({ reason: "quote_not_found" });
+  expect(check({})).toMatchObject({ reason: "read_budget" });
+});
+
+test("same-vault cache rechecks the bound source after edits, replacement, denial, removal and linking", () => {
+  const { vault, entry, file, notes } = localFixture("first");
+  const budget = { remainingFiles: 10, remainingBytes: 50 }, reads: EvidenceReads = new Map();
+  const check = (deny: string[] = []) => verifyEvidenceEntry(vault, entry, 0, deny, reads, budget);
+  expect(check().status).toBe("verified");
+  expect(check([file]).reason).toBe("denied");
+  writeFileSync(file, "other");
+  utimesSync(file, 1, 1);
+  expect(check().reason).toBe("sha_mismatch");
+  const next = join(notes, "next.md");
+  writeFileSync(next, "first");
+  renameSync(next, file);
+  expect(check().status).toBe("verified");
+  expect(budget.remainingBytes).toBe(35);
+  renameSync(file, next);
+  expect(check().reason).toBe("source_not_found");
+  symlinkSync(next, file);
+  expect(check().reason).toBe("outside_vault");
+  rmSync(file);
+  renameSync(next, file);
+  renameSync(notes, notes + "-old");
+  symlinkSync(notes + "-old", notes);
+  expect(check().reason).toBe("outside_vault");
+});
+
+test("a cached URI cannot reuse workspace bytes or pass a directory swap during lookup", () => {
+  const { vault, entry, notes, file } = localFixture("first");
+  const reads: EvidenceReads = new Map([[file, Buffer.from("other")]]);
+  const budget = { remainingFiles: 3, remainingBytes: 5 };
+  expect(verifyEvidenceEntry(vault, entry, 0, [], reads, budget).status).toBe("verified");
+  expect(budget.remainingBytes).toBe(0);
+  const swap = () => {
+    renameSync(notes, notes + "-old");
+    mkdirSync(notes);
+    writeFileSync(file, "other");
+  };
+  expect(siblingNote(vault, "source", [], budget, swap, reads)).toBe("outside_vault");
+  expect(verifyEvidenceEntry(vault, entry, 0, [], reads, budget).reason).toBe("read_budget");
+});
+
+test("distinct same-vault sources still exhaust the assertion page byte budget", () => {
+  const { vault, entry, notes } = localFixture("first");
+  writeFileSync(join(notes, "other.md"), "first");
+  const item: AssertionItem = { id: "a:1234567890abcdef:1", rev: 1, op: "assert", subject: "s:test", relation: "role",
+    hash: "a".repeat(64), recordedAt: "2026-01-01T00:00:00Z", evidence: [entry, { ...entry, source: "vault:test/other" }] };
+  expect(() => screenAssertion(item, vault, { vaults: [vault] }, new Map(), { remainingBytes: 9, remainingFiles: 10 }))
+    .toThrow(expect.objectContaining({ code: "V09" }));
 });
