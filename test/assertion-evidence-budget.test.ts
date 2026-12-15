@@ -1,6 +1,7 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import fs, { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { assertionMount } from "./fixtures/assertion-mount.ts";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { siblingNote, verifyEvidenceEntry, type EvidenceReads } from "../src/evidence.ts";
@@ -37,6 +38,7 @@ function localFixture(content: string) {
 }
 
 test("same-vault references reuse bytes but still check attempts, sections, quotes and hashes", () => {
+  using mount = assertionMount("local");
   const size = 2 * 1024 * 1024;
   const { vault, entry } = localFixture("## One\nfirst\n## Two\nsecond\n".padEnd(size, " "));
   const budget = { remainingFiles: 5, remainingBytes: size }, reads: EvidenceReads = new Map();
@@ -91,21 +93,18 @@ test("a remote filesystem or unavailable mount metadata precludes memo hits", ()
   const { vault, entry, file } = localFixture("first");
   const reads: EvidenceReads = new Map(), budget = { remainingBytes: 15, remainingFiles: 4 };
   const verify = () => verifyEvidenceEntry(vault, entry, 0, [], reads, budget);
-  expect(verify().status).toBe("verified");
-  const original = fs.statfsSync;
-  const mock = spyOn(fs, "statfsSync").mockImplementation(((target: fs.PathLike) => {
-    const stat = original(target);
-    if (target !== "/") stat.type = 0x6969; // NFS
-    return stat;
-  }) as typeof fs.statfsSync);
-  try {
+  {
+    using mount = assertionMount("local");
     expect(verify().status).toBe("verified");
-    expect(budget.remainingBytes).toBe(5);
-    mock.mockImplementation(() => { throw new Error("mount metadata unavailable"); });
-    writeFileSync(file, "other");
-    expect(verify().status).toBe("stale");
-    expect(verify().reason).toBe("read_budget");
-  } finally { mock.mockRestore(); }
+    expect(reads.size).toBe(1);
+  }
+  using mount = assertionMount("network");
+  expect(verify().status).toBe("verified");
+  expect(budget.remainingBytes).toBe(5);
+  mount.mockImplementation(() => { throw new Error("mount metadata unavailable"); });
+  writeFileSync(file, "other");
+  expect(verify().status).toBe("stale");
+  expect(verify().reason).toBe("read_budget");
 });
 
 test("a concurrent in-place edit is distinct from path escape and never cached", () => {
@@ -119,6 +118,7 @@ test("a concurrent in-place edit is distinct from path escape and never cached",
 });
 
 test("a cached URI cannot reuse workspace bytes or pass a directory swap during lookup", () => {
+  using mount = assertionMount("local");
   const { vault, entry, notes, file } = localFixture("first");
   const reads: EvidenceReads = new Map([[file, Buffer.from("other")]]);
   const budget = { remainingFiles: 3, remainingBytes: 5 };

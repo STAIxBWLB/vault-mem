@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { appendAssertions } from "../src/assertions.ts";
 import { readAssertions } from "../src/assertion-read.ts";
 import { addVault } from "../src/registry.ts";
+import { assertionMount } from "./fixtures/assertion-mount.ts";
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 function fixture(standalone = false) {
@@ -55,6 +56,16 @@ test("same-vault assertion pages verify 33 quotes from one 2 MiB source on CLI a
       evidence: quotes.slice(i * 11, (i + 1) * 11).map(quote => ({ source: "vault:test/origin", sha256, quote })),
     }));
     expect(f.append([{ op: "declare", subject: "s:test" }, ...ops], "2026-01-01T00:00:00Z").ok).toBe(true);
+    {
+      using mount = assertionMount("network");
+      expect(() => readAssertions(f.home, { vault: "test", limit: 3 }, { env: f.env })).toThrow(expect.objectContaining({ code: "V09" }));
+      const smaller = readAssertions(f.home, { vault: "test", limit: 2 }, { env: f.env });
+      expect(smaller.items.flatMap(item => item.evidence?.map(e => e.status))).toEqual(Array(22).fill("verified"));
+      expect(smaller.continuation).toBeTruthy();
+      const rest = readAssertions(f.home, { vault: "test", limit: 2, cursor: smaller.continuation }, { env: f.env });
+      expect(rest.items.flatMap(item => item.evidence?.map(e => e.status))).toEqual(Array(11).fill("verified"));
+    }
+    using mount = assertionMount("local");
     const page = readAssertions(f.home, { vault: "test", limit: 3 }, { env: f.env });
     expect(page.truncated).toBe(false);
     expect(page.items.flatMap(item => item.evidence?.map(e => e.status))).toEqual(Array(33).fill("verified"));
