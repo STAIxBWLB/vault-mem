@@ -83,6 +83,7 @@ test("explicit release gate rejects stale runtime, method, parity and non-monoto
     reject({ peakSource: "other", rssSamples: [idle] }, /source/);
     reject({ peakSource: undefined, rssSamples: [idle] }, /source/);
     reject({ sampledPeakRss: 1 }, /sampledPeakRss/);
+    reject({ sampledPeakRss: 1 }, /bench:release --output <report\.json> with REMOTE_DEV_CGROUP/);
     reject({ rssSamples: [{ ...idle, rssBytes: 2 }, search] }, /mcpIdleRss/);
     reject({ gates: { ...cgroupEvidence.gates, mcpPeakRss: mcpPeakGate(0, 1) } }, /mcpPeakRss/);
     cgroupEvidence.peakSource="proc-VmHWM";

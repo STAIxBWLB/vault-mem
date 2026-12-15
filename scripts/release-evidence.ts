@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { mcpPeakGate, runtimeDigest } from "./release-performance.ts";
 
 function invalidMemory(reason: string): never {
-  throw new Error(`release evidence: ${reason}. Regenerate the report with bun run bench:release in the delegated cgroup`);
+  throw new Error(`release evidence: ${reason}. Regenerate the report with bun run bench:release --output <report.json> with REMOTE_DEV_CGROUP set to a writable delegated memory cgroup (docs/release-readiness.md)`);
 }
 
 function verifyCgroupSamples(samples: unknown, charged: number, sampled: unknown, idle: number): void {
@@ -33,7 +33,7 @@ export function verifyReleaseEvidence(root=resolve(import.meta.dir,"..")):void {
   const limits:Record<string,number>={mcpIdleRss:100000000,mcpPeakRss:200000000,searchP95:50};
   for(const [name,limit] of Object.entries(limits)){
     const gate=performance.gates?.[name];
-    if(!gate || !Number.isFinite(gate.value) || gate.value<0 || gate.value>=limit || gate.limit!==limit || gate.pass!==true)throw new Error(`release evidence: failed or missing synthetic gate ${name}. Check the samples and rerun bun run bench:release`);
+    if(!gate || !Number.isFinite(gate.value) || gate.value<0 || gate.value>=limit || gate.limit!==limit || gate.pass!==true)throw new Error(`release evidence: failed or missing synthetic gate ${name}. Check the samples and regenerate the report with bun run bench:release --output <report.json> with REMOTE_DEV_CGROUP set to a writable delegated memory cgroup (docs/release-readiness.md)`);
   }
   if (performance.peakSource === "cgroup-memory.peak") {
     if (performance.peakCgroup !== "delegated/mcp") invalidMemory("unexpected cgroup source for mcpPeakRss");
