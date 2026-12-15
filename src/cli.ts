@@ -180,7 +180,7 @@ function runWith(args: string[], env: NodeJS.ProcessEnv, text: TextOptions = PLA
   const group = args[0] === "vaults" || args[0] === "specs" || args[0] === "enrichment";
   const command = group ? `${args[0]} ${args[1] ?? ""}` : args[0];
   const tail = args.slice(group ? 2 : 1);
-  const options = command === "enrichment prune" ? ["--fingerprint"] : command === "vaults add" ? ["--kind", "--write", "--pii", "--remote", "--registry"] : command === "vaults rebind" ? ["--fingerprint", "--enrichment-from"] : command === "vaults pii" ? ["--set"] : command === "specs add" ? ["--write", "--pii"] : command === "stats" ? ["--days"] : [];
+  const options = command === "enrichment prune" ? ["--fingerprint", "--cursor"] : command === "vaults add" ? ["--kind", "--write", "--pii", "--remote", "--registry"] : command === "vaults rebind" ? ["--fingerprint", "--enrichment-from"] : command === "vaults pii" ? ["--set"] : command === "specs add" ? ["--write", "--pii"] : command === "stats" ? ["--days"] : [];
   const { flags, positional } = parse(tail, ["--json", ...options, ...(command === "enrichment prune" || command === "vaults rebind" || command === "vaults remove" || command === "specs remove" || command === "vaults pii" || command === "recover" ? ["--confirm"] : [])], options);
   const home = homeSelection();
   let result: unknown, code = 0, render: () => string;
@@ -265,12 +265,14 @@ function runWith(args: string[], env: NodeJS.ProcessEnv, text: TextOptions = PLA
     }
     case "enrichment prune": {
       if (positional.length !== 1) throw new UsageError("enrichment prune: choose one registered vault id; see vmem vaults list");
+      const cursor = typeof flags["--cursor"] === "string" ? flags["--cursor"] : undefined;
       const pruned = pruneEnrichment(home.home, positional[0]!, {
+        cursor,
         confirm: flags["--confirm"] === true,
         fingerprint: typeof flags["--fingerprint"] === "string" ? flags["--fingerprint"] : undefined,
       });
       result = pruned;
-      render = () => renderEnrichmentPrune(pruned, text, expectedRootFlags());
+      render = () => renderEnrichmentPrune(pruned, text, expectedRootFlags(), cursor);
       break;
     }
     case "stats": {
