@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Assertion pages reuse unchanged same-vault evidence on recognized local filesystems, so repeated quotes no longer consume the source's byte budget each time. The first recent source may wait up to 20 ms. Retry the page after in-place edits if it reports `changed_during_read` (#434).
+
 ## [0.24.1] - 2026-12-07
 
 - `vault-extract` resolves a missing `description`, `domain` or `topics` from cited evidence and writes it back to the source, or recommends up to 3 ranked candidates and waits while other sources proceed; unattended `vault-sync` fills only evidence-resolved fields and refuses the rest as `fields-unresolved` (#427).
