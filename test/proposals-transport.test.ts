@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -60,6 +61,76 @@ test("CLI submits, pages, applies and rejects through one provider", () => {
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
+test("recovery pages the same screened summaries over CLI and MCP at the directory ceiling", async () => {
+  const f = fixture();
+  try {
+    const file = join(f.root, "operation.json");
+    const ids = ["one", "two"].map(path => {
+      writeFileSync(file, JSON.stringify(operation(path, "not in a listing")));
+      return JSON.parse(run(["proposal", "submit", "test", file, "--json"], f.env).text).id as string;
+    }).sort();
+    const base = join(f.home, "proposals"), active = join(base, fs.readdirSync(base)[0]!);
+    const snapshot = () => fs.readdirSync(active).sort().map(name => [name, fs.readFileSync(join(active, name), "utf8")]);
+    const before = snapshot(), args = ["proposal", "list", "test", "--recovery", "--state", "pending", "--limit", "1"];
+    expect(() => run([...args, "--recovery"], f.env)).toThrow("repeated option");
+    expect(() => run(["proposal", "show", "test", ids[0]!, "--recovery"], f.env)).toThrow("unknown option");
+    expect(run(args, { ...f.env, COLUMNS: "180" }).text).toContain("vmem " + [...args, "--after", ids[0]].join(" "));
+    // Supply only the receipt names virtually. All provider reads and transport calls use the real store.
+    let extra = 25000 - before.length;
+    const open = fs.opendirSync;
+    const hook = spyOn(fs, "opendirSync").mockImplementation(((...params: Parameters<typeof fs.opendirSync>) => {
+      const dir = open(...params);
+      if (String(params[0]) === active) {
+        const read = dir.readSync.bind(dir);
+        let n = extra;
+        dir.readSync = () => n > 0 ? { name: `${ids[0]}.${(--n).toString(16).padStart(64, "0")}.receipt.json` } as fs.Dirent : read();
+      }
+      return dir;
+    }) as typeof fs.opendirSync);
+    try {
+      const request = { vault: "test", state: "pending", limit: 1, recovery: true };
+      const [normal, first, second, invalid] = await session(f.home, [
+        call(1, "vmem_proposal_list", { ...request, recovery: false }),
+        call(2, "vmem_proposal_list", request),
+        call(3, "vmem_proposal_list", { ...request, after: ids[0] }),
+        call(4, "vmem_proposal_list", { ...request, recovery: "true" }),
+      ]);
+      expect(payload(normal)).toMatchObject({ refused: true, issues: [{ message: expect.stringContaining("--recovery") }] });
+      expect(invalid.error.code).toBe(-32602);
+      const page = JSON.parse(run([...args, "--json"], f.env).text);
+      expect(payload(first)).toEqual(page);
+      expect(page.nextCursor).toBe(ids[0]);
+      expect(payload(second).nextCursor).toBeNull();
+      expect([...page.items, ...payload(second).items].map(item => item.id)).toEqual(ids);
+      expect(JSON.stringify([first, second])).not.toContain("not in a listing");
+      extra++;
+      expect(() => run(args, f.env)).toThrow("25,000-entry recovery bound");
+      const [overflow] = await session(f.home, [call(5, "vmem_proposal_list", request)]);
+      expect(payload(overflow)).toMatchObject({ refused: true, issues: [{ message: expect.stringContaining("inspect the backup") }] });
+    } finally { hook.mockRestore(); }
+    expect(snapshot()).toEqual(before);
+    expect(fs.readdirSync(f.notes)).toEqual(["research.md"]);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("recovery refuses a directory change while reading a page", () => {
+  const f = fixture();
+  try {
+    const file = join(f.root, "operation.json");
+    writeFileSync(file, JSON.stringify(operation("candidate")));
+    const { id } = JSON.parse(run(["proposal", "submit", "test", file, "--json"], f.env).text);
+    const base = join(f.home, "proposals"), active = join(base, fs.readdirSync(base)[0]!);
+    fs.utimesSync(active, 1, 1); // Detect the change even on filesystems with coarse timestamp resolution.
+    const open = fs.openSync;
+    const hook = spyOn(fs, "openSync").mockImplementation(((...params: Parameters<typeof fs.openSync>) => {
+      if (String(params[0]) === join(active, id + ".json")) writeFileSync(join(active, "late-entry"), "");
+      return open(...params);
+    }) as typeof fs.openSync);
+    try { expect(() => run(["proposal", "list", "test", "--recovery"], f.env)).toThrow("store changed during recovery"); }
+    finally { hook.mockRestore(); }
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
 test("MCP shares the provider and refuses a changed startup binding", async () => {
   const f = fixture();
   try {
@@ -71,6 +142,7 @@ test("MCP shares the provider and refuses a changed startup binding", async () =
     expect(applied).toMatchObject({ applied: true, state: "applied" });
     setVaultPii(f.home, "test", "deny", true);
     expect(await server.handlers.vmem_proposal_list!({ vault: "test" })).toMatchObject({ refused: true });
+    expect(await server.handlers.vmem_proposal_list!({ vault: "test", recovery: true })).toMatchObject({ refused: true });
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 

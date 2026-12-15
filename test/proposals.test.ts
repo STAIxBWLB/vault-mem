@@ -232,6 +232,8 @@ test("submission screens and validates before storing without changing the vault
     const screenedList = listProposals(home, { vault: "test" }, { channel: "mcp" });
     expect(screenedList.items.map(item => item.id)).toEqual([result.id]);
     expect(screenedList.issues).toEqual(expect.arrayContaining([expect.objectContaining({ code: "PROPOSAL_SKIPPED", message: expect.stringContaining(second.id) })]));
+    expect(listProposals(home, { vault: "test", recovery: true }, { channel: "mcp" })).toEqual(screenedList);
+    expect(() => listProposals(home, { vault: "test", recovery: "true" as unknown as boolean }, { channel: "cli" })).toThrow("invalid recovery option");
     expect(() => showProposal(home, { vault: "test", id: second.id }, { channel: "mcp" })).toThrow("disclosure policy");
     const rejectHidden = previewProposalReject(home, { vault: "test", id: second.id, reason: "not needed" }, { channel: "mcp" });
     expect(rejectProposal(home, { vault: "test", id: second.id, reason: "not needed", fingerprint: rejectHidden.fingerprint }, { channel: "mcp" }).rejected).toBe(true);

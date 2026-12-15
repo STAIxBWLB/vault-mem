@@ -32,7 +32,7 @@ interface CommandEntry { name: string; usage: string; mutates: boolean | string;
 const COMMAND_ENTRIES = [
   ...SPEC_COMMANDS.map(item => ({ name: `spec ${item.command}`, usage: item.usage, mutates: ["create", "update", "delete"].includes(item.command), section: "Design specs" as const, description: SPEC_HELP[item.command], summary: SPEC_SUMMARY[item.command][0], examples: SPEC_SUMMARY[item.command][1] })),
   { name: "proposal submit", usage: "proposal submit <vault> <file|-> [--agent-label TEXT] [--json]", mutates: true, section: "Write", description: "screen and save one create or exact-patch proposal from JSON", summary: "screen and save one note proposal from JSON", examples: ["vmem proposal submit personal proposal.json"] },
-  { name: "proposal list", usage: "proposal list <vault> [--state STATE] [--limit 1..100] [--after ID] [--json]", mutates: false, section: "Read", description: "list screened proposal summaries, pending by default", summary: "list screened proposals, pending by default", examples: ["vmem proposal list personal --state pending"] },
+  { name: "proposal list", usage: "proposal list <vault> [--state STATE] [--limit 1..100] [--after ID] [--recovery] [--json]", mutates: false, section: "Read", description: "list screened proposal summaries, pending by default", summary: "list screened proposals, pending by default", examples: ["vmem proposal list personal --state pending", "vmem proposal list personal --recovery"] },
   { name: "proposal show", usage: "proposal show <vault> <id> [--offset N] [--max-bytes 1..16384] [--json]", mutates: false, section: "Read", description: "read a screened proposal operation in bounded pages", summary: "read one screened proposal in bounded pages", examples: ["vmem proposal show personal \"$ID\""] },
   { name: "proposal apply", usage: "proposal apply <vault> <id> [--confirm --fingerprint SHA] [--json]", mutates: "confirm", section: "Write", description: "preview or confirm a proposal using the current writer plan", summary: "preview, then confirm, applying a proposal", examples: ["vmem proposal apply personal \"$ID\""] },
   { name: "proposal reject", usage: "proposal reject <vault> <id> --reason TEXT [--confirm --fingerprint SHA] [--json]", mutates: "confirm", section: "Write", description: "preview or confirm a rejection without changing the vault", summary: "preview, then confirm, rejecting a proposal", examples: ["vmem proposal reject personal \"$ID\" --reason duplicate"] },
@@ -257,6 +257,7 @@ export const FLAG_DESCRIPTIONS: Record<string, string> = {
   "--pii": "PII policy",
   "--project": "agent-mem project key",
   "--reason": "why, recorded with the decision",
+  "--recovery": "scan up to 25,000 active directory entries",
   "--references": "JSON list of spec ids it references",
   "--registry": "project registry file",
   "--relation": "link relation",

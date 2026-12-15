@@ -11,7 +11,7 @@ import { logBinding, matchesBinding } from "./vault-log.ts";
 import { applyProposalWrite, applyWrite, proposalRejectionPlan, proposalTargetDigest, proposalTargetFrontmatter, reconcileProposalWrite, rejectProposalWrite, type ProposalReconcileReceipt, type ProposalRejectReceipt } from "./writer.ts";
 import { verifyNoteEvidence } from "./evidence.ts";
 import { screenMetadata } from "./write-validation.ts";
-import { archiveDecidedProposals, planProposalArchive, checkStoredBinding, createStoredProposal, listStoredProposalIds, readStoredEvidence, readStoredProposal, readStoredReason } from "./proposal-storage.ts";
+import { archiveDecidedProposals, planProposalArchive, checkStoredBinding, createStoredProposal, listStoredProposalIds, proposalDirectoryStamp, readStoredEvidence, readStoredProposal, readStoredReason } from "./proposal-storage.ts";
 import { encodeProposalRecord, parseProposalOperation, prepareRejectedProposal, proposalDecisionFingerprint, proposalEvidenceDigest, proposalPayloadDigest, proposalReconcileFingerprint, proposalRecordDigest, type ProposalRecord } from "./proposals.ts";
 import type { ChangeReceipt, WriteIssue } from "./write-types.ts";
 import type { LogBinding } from "./log-types.ts";
@@ -23,7 +23,7 @@ export interface ProposalSubmitRequest { vault: string; operation: unknown; agen
 export interface ProposalContext { channel: "cli" | "mcp"; env?: NodeJS.ProcessEnv; now?: Date; expectedVault?: VaultSpec; expectedBinding?: LogBinding | null; validateBeforeStore?: () => void; proposalId?: string }
 export interface ProposalSubmitted { ok: boolean; stored: boolean | null; id: string; vault: string; path: string | null; state: "pending" | null; createdAt: string; payloadDigest: string | null; issues: WriteIssue[] }
 export interface ProposalSummary { id: string; vault: string; path: string; state: ProposalRecord["state"]; createdAt: string }
-export interface ProposalListRequest { vault: string; state?: ProposalRecord["state"]; limit?: number; after?: string }
+export interface ProposalListRequest { vault: string; state?: ProposalRecord["state"]; limit?: number; after?: string; recovery?: boolean }
 export interface ProposalPage { items: ProposalSummary[]; nextCursor: string | null; issues: WriteIssue[] }
 export interface ProposalShowRequest { vault: string; id: string; offset?: number; maxBytes?: number }
 export interface ProposalView { id: string; vault: string; state: ProposalRecord["state"]; path: string; createdAt: string; payloadDigest: string; agentLabelUnverified?: string; decisionReason?: string; content: string; offset: number; nextOffset: number | null; truncated: boolean; issues: WriteIssue[] }
@@ -172,7 +172,8 @@ export function submitProposal(home: string, request: ProposalSubmitRequest, opt
 
 /** Returns screened summaries, examining at most 512 records per call. The cursor is a record id, never a path. */
 export function listProposals(home: string, request: ProposalListRequest, options: ProposalContext): ProposalPage {
-  if (!request || typeof request !== "object" || Object.keys(request).some(key => !["vault", "state", "limit", "after"].includes(key)) || typeof request.vault !== "string") throw new Error("proposal: invalid list request; provide a registered vault");
+  if (!request || typeof request !== "object" || Object.keys(request).some(key => !["vault", "state", "limit", "after", "recovery"].includes(key)) || typeof request.vault !== "string") throw new Error("proposal: invalid list request; provide a registered vault");
+  if (request.recovery !== undefined && typeof request.recovery !== "boolean") throw new Error("proposal: invalid recovery option; use true or false");
   const limit = request.limit ?? 50, state = request.state ?? "pending";
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || !["pending", "applied", "rejected", "apply_unknown"].includes(state) || (request.after !== undefined && !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(request.after)))
     throw new Error("proposal: invalid list state, cursor or limit; use a returned cursor and limit 1..100");
@@ -182,7 +183,9 @@ export function listProposals(home: string, request: ProposalListRequest, option
     if (!matchesBinding(loadRegistry(home), context.vault.id, context.binding)) throw new Error("proposal: vault binding or policy changed during listing; retry with the current policy");
     return { items: [], nextCursor: null, issues: warningsOf(storageIssues) };
   }
-  const ids = listStoredProposalIds(home, context.bindingDigest, context.config.denyPaths ?? [], storageIssues, context.vault.id).filter(id => request.after === undefined || id > request.after);
+  const deny = context.config.denyPaths ?? [];
+  const before = request.recovery ? proposalDirectoryStamp(home, context.bindingDigest, deny) : undefined;
+  const ids = listStoredProposalIds(home, context.bindingDigest, deny, storageIssues, context.vault.id, request.recovery).filter(id => request.after === undefined || id > request.after);
   const items: ProposalSummary[] = [], warningGroups: WriteIssue[][] = [storageIssues]; let scanned = 0, cursor: string | null = null;
   for (const id of ids) {
     if (scanned >= 512 || items.length >= limit) break;
@@ -198,6 +201,8 @@ export function listProposals(home: string, request: ProposalListRequest, option
       warningGroups.push([{ code: "PROPOSAL_SKIPPED", severity: "warning", message: `proposal ${id}: ${cause}` }]);
     }
   }
+  if (before !== undefined && proposalDirectoryStamp(home, context.bindingDigest, deny) !== before)
+    throw new Error("proposal: store changed during recovery; stop concurrent writers and restart listing");
   if (!matchesBinding(loadRegistry(home), context.vault.id, context.binding)) throw new Error("proposal: vault binding or policy changed during listing; retry with the current policy");
   return { items, nextCursor: scanned < ids.length ? cursor : null, issues: warningsOf(...warningGroups) };
 }
