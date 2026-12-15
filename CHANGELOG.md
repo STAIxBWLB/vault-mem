@@ -1,10 +1,15 @@
 # Changelog
 
-## [Unreleased]
+## [0.25.0] - 2026-12-16
+
+- N-1: 0.24.1 and 0.25.0 share the note and spec index files, the proposal store and archive format, the enrichment sidecar format and config format 7, so both can run against the same vmem home in either order. 0.25.0 adds the CLI `vmem proposal list --recovery` and `vmem enrichment prune --cursor` options, the optional MCP `vmem_proposal_list` `recovery` argument, and `coverage` and `nextCursor` in prune JSON; 0.24.1 refuses those options and does not accept a 0.25.0 prune cursor. The enrichment prune fingerprint changed, so a prune preview made by one version is refused as stale by the other: preview again with the version that confirms. Other MCP tool names and arguments are unchanged.
 
 - When ordinary proposal listing reaches its directory limit, use `vmem proposal list --recovery` or pass `recovery: true` to `vmem_proposal_list` on each page. Recovery can inspect stores with up to 25,000 directory entries without changing pending proposals or their decisions (#436).
 - Assertion pages reuse unchanged same-vault evidence on recognized local filesystems, so repeated quotes no longer consume the source's byte budget each time. The first recent source may wait up to 20 ms. Retry the page after in-place edits if it reports `changed_during_read` (#434).
 - `vault-extract` and unattended `vault-sync` now accept nonblank descriptions of 1-200 Unicode code points, including valid descriptions under 10 characters. Extraction rechecks user choices and edits with `vmem_check` before writing them to the source or vault (#431).
+- `vmem enrichment prune` processes records by sorted path within its 128 MiB hash budget, reports deferred paths, and returns a `nextCursor` to resume with `--cursor` after a no-op or confirmed page (#437).
+- Development: `bun run release:verify` recomputes idle RSS and the sampled RSS or VmHWM peak from cgroup report samples and names the failing measurement (#435).
+- Development: tag validation passes the staged npm tarball to the check step, so package smoke installs the artifact that is published (#448).
 
 ## [0.24.1] - 2026-12-07
 
