@@ -9,6 +9,7 @@
 - `vault-extract` and unattended `vault-sync` now accept nonblank descriptions of 1-200 Unicode code points, including valid descriptions under 10 characters. Extraction rechecks user choices and edits with `vmem_check` before writing them to the source or vault (#431).
 - `vmem enrichment prune` processes records by sorted path within its 128 MiB hash budget, reports deferred paths, and returns a `nextCursor` to resume with `--cursor` after a no-op or confirmed page (#437).
 - Development: `bun run release:verify` recomputes idle RSS and the sampled RSS or VmHWM peak from cgroup report samples and names the failing measurement (#435).
+- Development: tag validation passes the staged npm tarball to the check step, so package smoke installs the artifact that is published (#448).
 
 ## [0.24.1] - 2026-12-07
 
