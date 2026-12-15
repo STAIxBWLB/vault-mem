@@ -1,6 +1,7 @@
 # Changelog
 
 ## [Unreleased]
+- When ordinary proposal listing reaches its directory limit, use `vmem proposal list --recovery` or pass `recovery: true` to `vmem_proposal_list` on each page. Recovery can inspect stores with up to 25,000 directory entries without changing pending proposals or their decisions (#436).
 
 ## [0.24.1] - 2026-12-07
 
