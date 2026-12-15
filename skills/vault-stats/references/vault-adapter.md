@@ -105,7 +105,7 @@ When promoting a source summary into a vault note, copy source-derived fields in
 
 | Vault note field | Source summary field | Rule |
 |---|---|---|
-| `description` | `description` | Required, 10-200 chars, not equal to the title |
+| `description` | `description` | Required nonblank string of 1-200 Unicode code points, distinct from the note title, H1 and filename stem after normalization |
 | `domain` | `domain` | Required, workspace-defined domain enum |
 | `topics` | `topics` | Required, at least one wiki link, **and every `[[target]]` must already exist as a MOC note in vault** (MOC = note where `type: moc` or a domain hub like `projects.md`, `research.md`, `operations.md`, `teaching.md`, `people.md`, `ai-practice.md`). |
 | `source` | `source` | Preserve source identity |
@@ -115,9 +115,9 @@ If a required field is missing or invalid, resolve it from cited evidence before
 
 - `domain`: registry match (`vault_note` domain or registry category), source path, document type, then content.
 - `topics`: MOCs confirmed by `vmem_mocs` only: the registry `vault_note` if it is a MOC, else its validated MOC topics, else the matching domain hub.
-- `description`: one sentence from the source's stated purpose or outcome, 10-200 chars, not equal to the title.
+- `description`: one sentence from the source's stated purpose or outcome that satisfies the description rule in the table.
 
-A value is resolved only when exactly one candidate is supported and no other is. Write resolved values back into the source frontmatter (the work file) and report each value with its basis. When two or more candidates remain, or none is supported, write nothing for that source: present up to 3 ranked candidates per field with their basis, let the user choose (or type another), and continue other sources meanwhile. Log the unresolved source as `failed: fields-unresolved: <field list>`. Never write blank or unsupported values. expect: vmem refuses a missing `description`, `type` or `domain`, an enum value outside the vocabulary, and a `topics` entry that is not an existing MOC.
+A value is resolved only when exactly one candidate is supported and no other is. Write resolved values back into the source frontmatter (the work file) and report each value with its basis. When two or more candidates remain, or none is supported, write nothing for that source: present up to 3 ranked candidates per field with their basis, let the user choose (or type another), and continue other sources meanwhile. Log the unresolved source as `failed: fields-unresolved: <field list>`. When the user chooses a value or types another, run `vmem_check` again on the full prospective note and require it to pass before writing the value to the source or vault. Never write blank or unsupported values. expect: vmem refuses a missing `description`, `type` or `domain`, an enum value outside the vocabulary, and a `topics` entry that is not an existing MOC.
 
 **MOC enforcement on `topics`**: `topics` carries hub navigation only. Concept/keyword tags (e.g., `credit-recognition`, `partnership-mapping`, `duty-model`) belong in body text, not in `topics`. vmem refuses a `topics` entry that does not resolve to an existing MOC. If a needed MOC does not exist, do not write that topic: recommend an existing MOC, or a new MOC that is created separately with a `vmem_create type: moc` call on the user's instruction, never implicitly by an extract. Never silently copy unknown wiki-links from summary.md into vault notes.
 

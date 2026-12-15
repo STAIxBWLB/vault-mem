@@ -24,3 +24,6 @@ The merge-or-split rule for sibling meetings was added after two complementary m
   to the user cost time for values it could derive and cite. Values are now
   resolved only when one candidate is supported; otherwise ranked candidates
   are recommended. The MOC, blank-value and `vmem_check` guards are unchanged.
+- 2026-12-15. Issue #431 aligned extraction and unattended sync with V01 so
+  valid short descriptions survive both paths. User choices and edits are
+  checked on the prospective note before the source is updated.

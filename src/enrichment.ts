@@ -264,7 +264,10 @@ export function reconcileEnrichment(home: string, request: { vault: string; path
   return { ok: stored.issues.length === 0, applied: true, path, kind: request.kind, issues: stored.issues };
 }
 
-export function pruneEnrichment(home: string, id: string, options: { confirm?: boolean; fingerprint?: string } = {}) {
+const PRUNE_HASH_BYTES = 128 * 1024 * 1024;
+export function pruneEnrichment(home: string, id: string, options: { confirm?: boolean; fingerprint?: string; cursor?: string } = {}, hashBytes = PRUNE_HASH_BYTES) {
+  if (!Number.isSafeInteger(hashBytes) || hashBytes <= 0 || hashBytes > PRUNE_HASH_BYTES)
+    fail("invalid prune read budget; use the default hash budget");
   if (options.fingerprint !== undefined && !options.confirm)
     fail("prune --fingerprint requires --confirm; use both flags after reviewing the preview");
   if (options.confirm && options.fingerprint === undefined)
@@ -272,37 +275,53 @@ export function pruneEnrichment(home: string, id: string, options: { confirm?: b
   if (options.fingerprint !== undefined && !/^[a-f0-9]{64}$/.test(options.fingerprint))
     fail("prune fingerprint is invalid; use the SHA from a fresh preview");
   const { config, vault, check } = context(home, id, "cli"), deny = config.denyPaths ?? [];
-  const classify = (records: readonly EnrichmentRecord[]) => {
+  const classify = (records: readonly EnrichmentRecord[], start: number) => {
     const root = realpathSync(vault.path), notes = join(root, "notes");
     if (root !== vault.path || realpathSync(notes) !== notes || !lstatSync(notes).isDirectory() || isDenied(notes, deny))
       fail("notes directory is linked, unavailable or denied; inspect the registered vault before pruning");
-    let budget = 128 * 1024 * 1024;
-    const charge = (bytes: number) => { if (bytes > budget) return false; budget -= bytes; return true; };
-    const paths = new Map<string, { missing: boolean; hash?: string; checked?: boolean }>();
-    return records.map((record): PruneReason | undefined => {
-      const state = isIntakeKind(record.kind) ? reservation(record)?.state : undefined;
-      if (state === "pending") return undefined;
-      if (state === "released") return "released";
-      const file = join(root, record.path);
-      if (isDenied(file, deny)) return undefined;
-      let info = paths.get(record.path);
-      if (!info) {
-        let missing = false;
+    const groups = Map.groupBy(records.keys(), i => records[i]!.path);
+    const paths = [...groups.keys()].sort();
+    if (start && start >= paths.length) fail("prune cursor is past the store; restart without --cursor");
+    const reasons = new Array<PruneReason | undefined>(records.length);
+    let budget = hashBytes;
+    for (let p = start; p < paths.length; p++) {
+      const path = paths[p]!, indices = groups.get(path)!;
+      const stateOf = (i: number) => isIntakeKind(records[i]!.kind) ? reservation(records[i]!)?.state : undefined;
+      const needsSource = indices.filter(i => stateOf(i) !== "pending" && stateOf(i) !== "released");
+      const file = join(root, path);
+      let missing = false, contentHash: string | undefined;
+      if (needsSource.length && !isDenied(file, deny)) {
         try { lstatSync(file); } catch (error) { missing = (error as NodeJS.ErrnoException).code === "ENOENT"; }
-        info = { missing };
-        paths.set(record.path, info);
+        if (!missing && needsSource.some(i => isIntakeKind(records[i]!.kind))) {
+          let exhausted = false;
+          try {
+            contentHash = sha256(noteBytes(vault, path, deny, bytes => {
+              if (bytes > budget) { exhausted = true; return false; }
+              budget -= bytes;
+              return true;
+            }));
+          } catch {
+            if (exhausted) {
+              if (p === start) fail("prune budget cannot cover one note; use the default hash budget");
+              return { reasons, deferredPaths: paths.length - p };
+            }
+            // Linked or unreadable sources stay protected and do not block later paths.
+          }
+        }
       }
-      if (info.missing) return "missing";
-      if (!isIntakeKind(record.kind)) return undefined;
-      if (!info.checked) {
-        info.checked = true;
-        try { info.hash = sha256(noteBytes(vault, record.path, deny, charge)); }
-        catch { /* Linked, unreadable and over-budget sources remain protected. */ }
+      // Decide the entire group only once its hash fits, including any released reservations.
+      for (const i of indices) {
+        const state = stateOf(i);
+        if (state === "pending") continue;
+        if (state === "released") reasons[i] = "released";
+        else if (missing) reasons[i] = "missing";
+        else if (contentHash !== undefined && isIntakeKind(records[i]!.kind) && contentHash !== records[i]!.contentHash)
+          reasons[i] = "superseded";
       }
-      return info.hash !== undefined && info.hash !== record.contentHash ? "superseded" : undefined;
-    });
+    }
+    return { reasons, deferredPaths: 0 };
   };
-  const work = () => pruneEnrichmentStore(home, vault, config, classify, check, options.fingerprint);
+  const work = () => pruneEnrichmentStore(home, vault, config, classify, check, options.fingerprint, options.cursor);
   if (!options.confirm) return work();
   return withMutationLock(vault, deny, () =>
     borrowExpectedRootLock(home) === undefined ? withExpectedRoot(home, id, vault.path, work) : work());

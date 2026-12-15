@@ -84,4 +84,4 @@ test("listing warns at the bound and prune archives decisions with evidence whil
       .toThrow("the intake proposal was archived after publication; reconcile it as published");
 
   } finally { rmSync(root, { recursive: true, force: true }); }
-}, 20000);
+}, 60000); // about 10,000 stored proposals: 8-11 s locally, up to 28 s on macOS runners.
