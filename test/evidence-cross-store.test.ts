@@ -245,7 +245,7 @@ test("a freshness scan over agent-mem's read budget is incomplete through the CL
   // Control: a short partial line is not indexable, so the index stays fresh. Without a budget the long one would give the same answer.
   appendFileSync(segment, "x");
   expect(await statuses()).toEqual([["verified_amem", undefined], ["missing", "amem_entry_absent"]]);
-  // agent-mem verifies up to 16 MiB per source before 0.62.2 and 32 MiB from it; exceed both.
+  // One source: the byte above plus 32 MiB exceeds agent-mem's lookup limit in both tested releases (16 MiB in 0.44.0, 32 MiB from 0.62.2).
   appendFileSync(segment, Buffer.alloc(32 * 1024 * 1024, "x"));
   expect(await statuses()).toEqual(Array(2).fill(["unverified_external", "amem_index_incomplete"]));
 });
