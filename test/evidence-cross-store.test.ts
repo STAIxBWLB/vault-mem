@@ -230,7 +230,7 @@ test("an incomplete index or an agent-mem without the lookup keeps unverified_ex
   expect(existsSync(join(f.memoryDir, "index-v6.db"))).toBe(false);
 });
 
-test("a freshness scan over agent-mem's 16 MiB read budget is incomplete through the CLI and MCP, never missing", async () => {
+test("a freshness scan over agent-mem's read budget is incomplete through the CLI and MCP, never missing", async () => {
   const f = withAmem();
   f.cite(f.mine, "c", [{ source: `amem:${f.id}`, sha256: sha(LESSON), quote: "immutable identity" }, { source: `amem:${"c".repeat(32)}`, sha256: sha(LESSON), quote: "x" }]);
   const segments = ["log", "local"].flatMap(dir => { const path = join(f.memoryDir, dir); return existsSync(path) ? readdirSync(path).filter(name => name.endsWith(".jsonl")).map(name => join(path, name)) : []; });
@@ -245,7 +245,8 @@ test("a freshness scan over agent-mem's 16 MiB read budget is incomplete through
   // Control: a short partial line is not indexable, so the index stays fresh. Without a budget the long one would give the same answer.
   appendFileSync(segment, "x");
   expect(await statuses()).toEqual([["verified_amem", undefined], ["missing", "amem_entry_absent"]]);
-  appendFileSync(segment, Buffer.alloc(16 * 1024 * 1024, "x"));
+  // agent-mem verifies up to 16 MiB per source before 0.62.2 and 32 MiB from it; exceed both.
+  appendFileSync(segment, Buffer.alloc(32 * 1024 * 1024, "x"));
   expect(await statuses()).toEqual(Array(2).fill(["unverified_external", "amem_index_incomplete"]));
 });
 
