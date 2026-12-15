@@ -145,14 +145,18 @@ export function renderRemove(group: "vaults" | "specs", r: { applied: boolean; v
 }
 
 export interface PiiResult { vault: string; pii: string; piiPolicy: PiiMatrix; applied?: boolean; changed?: boolean; loosened?: string[]; preview?: true }
-export function renderEnrichmentPrune(r: ReturnType<typeof pruneEnrichment>, o: TextOptions, flags: readonly string[]): string {
+export function renderEnrichmentPrune(r: ReturnType<typeof pruneEnrichment>, o: TextOptions, flags: readonly string[], cursor?: string): string {
   const out = report("enrichment prune", o).section("Result").kv([
     ["Vault", r.vault], ["State", r.applied ? "pruned" : "preview"],
     ["Records", `${r.before.records} to ${r.after.records}`], ["Live bytes", `${r.before.liveBytes} to ${r.after.liveBytes}`],
     ["Missing", String(r.removed.missing)], ["Superseded", String(r.removed.superseded)], ["Released", String(r.removed.released)],
+    ["Hash budget", r.coverage.budgetExhausted ? "exhausted" : "complete"], ["Deferred paths", String(r.coverage.deferredPaths)],
   ]);
+  const command = ["vmem", "enrichment", "prune", r.vault];
   if (!r.applied && r.before.records !== r.after.records)
-    out.next(["vmem", "enrichment", "prune", r.vault, "--confirm", "--fingerprint", r.fingerprint, ...flags].map(shellWord).join(" "));
+    out.next([...command, ...(cursor ? ["--cursor", cursor] : []), "--confirm", "--fingerprint", r.fingerprint, ...flags].map(shellWord).join(" "));
+  else if (r.nextCursor)
+    out.next([...command, "--cursor", r.nextCursor, ...flags].map(shellWord).join(" "));
   return render(out, o);
 }
 
