@@ -1,8 +1,8 @@
 # Changelog
 
 ## [Unreleased]
-- When ordinary proposal listing reaches its directory limit, use `vmem proposal list --recovery` or pass `recovery: true` to `vmem_proposal_list` on each page. Recovery can inspect stores with up to 25,000 directory entries without changing pending proposals or their decisions (#436).
 
+- When ordinary proposal listing reaches its directory limit, use `vmem proposal list --recovery` or pass `recovery: true` to `vmem_proposal_list` on each page. Recovery can inspect stores with up to 25,000 directory entries without changing pending proposals or their decisions (#436).
 - Assertion pages reuse unchanged same-vault evidence on recognized local filesystems, so repeated quotes no longer consume the source's byte budget each time. The first recent source may wait up to 20 ms. Retry the page after in-place edits if it reports `changed_during_read` (#434).
 - `vault-extract` and unattended `vault-sync` now accept nonblank descriptions of 1-200 Unicode code points, including valid descriptions under 10 characters. Extraction rechecks user choices and edits with `vmem_check` before writing them to the source or vault (#431).
 
