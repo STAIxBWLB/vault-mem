@@ -1,18 +1,20 @@
 import { afterEach, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appendAssertions } from "../src/assertions.ts";
 import { readAssertions } from "../src/assertion-read.ts";
 import { addVault } from "../src/registry.ts";
+import { assertionMount } from "./fixtures/assertion-mount.ts";
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
-function fixture() {
+function fixture(standalone = false) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "vmem-assertion-read-"))); roots.push(root);
   const home = join(root, "home"), vault = join(root, "vault"), notes = join(vault, "notes"); mkdirSync(notes, { recursive: true });
   writeFileSync(join(root, "workspace.config.yaml"), "name: fixture\n");
   writeFileSync(join(notes, "subject.md"), "---\nstatus: active\n---\nSubject\n");
-  addVault(home, { id: "test", path: vault, kind: "personal", write: "cli", registry: join(root, "projects.yaml") });
+  addVault(home, { id: "test", path: vault, kind: "personal", write: "cli", ...(!standalone && { registry: join(root, "projects.yaml") }) });
   const env = { HOME: root, VMEM_HOME: home, PATH: process.env.PATH };
   const append = (ops: unknown[], date: string) => appendAssertions(home, { vault: "test", ops, channel: "cli" }, { env, now: new Date(date) });
   return { root, home, vault, notes, env, append };
@@ -40,6 +42,40 @@ test("read evaluates the verified journal, paginates, and rechecks subject notes
   expect(readAssertions(f.home, { vault: "test", limit: 1 }, { env: f.env }).items[0]?.subjectNote?.status).toBe("missing");
   expect(existsSync(join(f.vault, "assertions.lock"))).toBe(false);
   expect(readFileSync(join(f.vault, "assertions", `${receipt.segment}.jsonl`)).length).toBeGreaterThan(0);
+});
+
+test("same-vault assertion pages verify 33 quotes from one 2 MiB source on CLI and MCP", async () => {
+  const { run } = await import("../src/cli.ts"), { createVaultMcp } = await import("../src/mcp-vault.ts");
+  const quotes = Array.from({ length: 33 }, (_, i) => `quote-${i}-end`);
+  const content = quotes.join(" ").padEnd(2 * 1024 * 1024, " "), sha256 = createHash("sha256").update(content).digest("hex");
+  for (const standalone of [false, true]) {
+    const f = fixture(standalone), file = join(f.notes, "origin.md");
+    writeFileSync(file, content);
+    const ops = ["alpha", "beta", "gamma"].map((relation, i) => ({
+      op: "assert", subject: "s:test", relation, value: "member", kind: "state", from: "2025", to: "open",
+      evidence: quotes.slice(i * 11, (i + 1) * 11).map(quote => ({ source: "vault:test/origin", sha256, quote })),
+    }));
+    expect(f.append([{ op: "declare", subject: "s:test" }, ...ops], "2026-01-01T00:00:00Z").ok).toBe(true);
+    {
+      using mount = assertionMount("network");
+      expect(() => readAssertions(f.home, { vault: "test", limit: 3 }, { env: f.env })).toThrow(expect.objectContaining({ code: "V09" }));
+      const smaller = readAssertions(f.home, { vault: "test", limit: 2 }, { env: f.env });
+      expect(smaller.items.flatMap(item => item.evidence?.map(e => e.status))).toEqual(Array(22).fill("verified"));
+      expect(smaller.continuation).toBeTruthy();
+      const rest = readAssertions(f.home, { vault: "test", limit: 2, cursor: smaller.continuation }, { env: f.env });
+      expect(rest.items.flatMap(item => item.evidence?.map(e => e.status))).toEqual(Array(11).fill("verified"));
+    }
+    using mount = assertionMount("local");
+    const page = readAssertions(f.home, { vault: "test", limit: 3 }, { env: f.env });
+    expect(page.truncated).toBe(false);
+    expect(page.items.flatMap(item => item.evidence?.map(e => e.status))).toEqual(Array(33).fill("verified"));
+    const cli = JSON.parse(run(["assertions", "test", "--limit", "3", "--json"], f.env).text);
+    const server = createVaultMcp(f.home, f.env);
+    expect(cli).toEqual(page);
+    expect(await server.handlers.vmem_assertions!({ vault: "test", limit: 3 })).toEqual(cli);
+    writeFileSync(file, "updated");
+    expect(readAssertions(f.home, { vault: "test", limit: 1 }, { env: f.env }).items[0]?.evidence?.[0]?.status).toBe("stale");
+  }
 });
 
 test("a cursor cannot silently move to a different journal or query", () => {
