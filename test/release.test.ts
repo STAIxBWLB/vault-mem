@@ -133,3 +133,7 @@ test("release cgroup delegation preconditions name the cause and remote runner r
     expect(validateCgroup(delegated)).toBe(fs.realpathSync(delegated));
   }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
+test("tag validation smokes the staged npm tarball in the check step",async()=>{
+  const steps=(Bun.YAML.parse(await Bun.file(new URL("../.github/workflows/release.yml",import.meta.url)).text()) as {jobs:{validate:{steps:{run?:string;env?:Record<string,string>}[]}}}).jobs.validate.steps;
+  expect(steps.find(step=>step.run==="bun run check")?.env?.VMEM_SMOKE_TARBALL).toBe("${{ runner.temp }}/release-package/package.tgz");
+});
