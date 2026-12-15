@@ -18,7 +18,7 @@ Extract insights, decisions, observations from a source document and create vaul
 
 Before writing ANY vault note, the source frontmatter (summary or canonical meeting note) must have **all three required fields with valid values**:
 
-1. **`description`**: string, 10-200 chars, not equal to title
+1. **`description`**: nonblank string of 1-200 Unicode code points, distinct from the note title, H1 and filename stem after normalization
 2. **`domain`**: one of `{research | projects | teaching | operations | people | ai-practice}`
 3. **`topics`**: array with at least 1 `[[wiki-link]]`, **and every `[[target]]` must be an existing MOC in the bound vault** (topics carry hub navigation only, not keyword tags)
    - vmem checks this at write time; `vmem_mocs` lists the existing MOCs. expect: vmem refuses (V02) a `topics` entry that is not an existing MOC
@@ -31,9 +31,9 @@ When a field is missing or invalid, resolve it from evidence before asking anyon
 - **Resolve when evidence fixes the value.** A value counts as resolved only when exactly one candidate is supported and no other is.
   - `domain`: the registry match (`vault_note` domain or registry category), then the source path, then the document type, then the content.
   - `topics`: MOCs confirmed by `vmem_mocs` only: the registry `vault_note` if it is a MOC, else its validated MOC topics, else the matching domain hub. Never a keyword tag, never a new MOC.
-  - `description`: one sentence from the source's stated purpose or outcome, 10-200 chars, not equal to the title.
+  - `description`: one sentence from the source's stated purpose or outcome that meets the description precondition above.
   - Write each resolved value back into the source frontmatter (the work file, with filesystem tools), so source and note agree, and report each filled value with its basis (for example `domain: projects (registry match <id>)`).
-- **Recommend when evidence is ambiguous.** If two or more candidates remain, or none is supported, write nothing for this source. Present up to 3 ranked candidates per field, each with its basis, and ask the user to choose one (or type another). Continue the other sources in the batch meanwhile; extract this one once the user chooses.
+- **Recommend when evidence is ambiguous.** If two or more candidates remain, or none is supported, write nothing for this source. Present up to 3 ranked candidates per field, each with its basis, and ask the user to choose one (or type another). Continue the other sources in the batch meanwhile. Keep user choices and edits in memory until the check in step 6a passes.
 - **Guards stay.** Never auto-create a MOC: a `topics` target that is not an existing MOC is never written and becomes a recommendation (pick an existing MOC, or create one with `vmem_create type: moc` on the user's instruction). Never write a blank or unsupported value. `vmem_check` still runs before `vmem_create`.
 - **Logging.** A source whose fields were resolved logs its EXTRACT events as usual. A source left unresolved logs `vmem_log_append(type: "EXTRACT", project: <proj>, source: <summary>, note: "failed: fields-unresolved: <field list>")` and is returned to the caller (`inbox-process`, /vault-sync) as awaiting a choice; the caller continues with other items.
 
@@ -60,7 +60,7 @@ These rules govern every extraction:
 5. For each item, create a note in vault/notes/:
    - Filename: prose-as-title (lowercase, hyphens, .md)
    - YAML frontmatter with required fields (`description`, `type`, `domain`, `topics`)
-   - **Copy source-derived fields verbatim**: `description`, `domain`, `topics` are copied from the source frontmatter when present and valid; a field filled in step 4 uses its resolved value (already written back to the source). See `references/vault-adapter.md` §Summary To Vault Fields.
+   - **Copy source-derived fields verbatim**: `description`, `domain`, `topics` are copied from the source frontmatter when present and valid; use the resolved or user-supplied value from step 4 for a missing or invalid field. See `references/vault-adapter.md` §Summary To Vault Fields.
    - **type remapping**: summary `type` (regulation|report|plan|...) maps to vault `type` (insight|decision|observation|person|project|method|moc|reference) based on semantic intent. Common mappings: report→observation, plan→decision, memo→insight, proposal→decision, regulation→observation, meeting→decision for actual decisions or observation for other meeting insights; `meeting_kind` is descriptive metadata, not a vault type.
    - If registry matched in step 2, follow `references/vault-adapter.md` §Project Registry Pattern for MOC validation; an ordinary `vault_note` never becomes a topic.
    - Set `source` to a real workspace-relative path, URL, or `mem:` id accepted by vmem. For a standalone local file outside a configured workspace, do not invent a workspace path or use an absolute path: use a real stable URL or `mem:` id when supplied; otherwise omit source metadata, use `-` for the log source, and report that provenance is unavailable. Follow the adapter log-field rules. If the source carries backref
@@ -73,7 +73,7 @@ These rules govern every extraction:
    - Relevant Notes section with wiki links
    - Topics section with MOC wiki links
 6. **Pre-validate, write, and read the receipt** (MANDATORY):
-   a. `vmem_check(path: "notes/<stem>.md", text: <the full note text>)` validates the prospective note without writing, so an invalid frontmatter (V01), a `topics` entry that is not an existing MOC (V02), a new unresolved wiki link (V03) and secret-looking text (V06) cost no write. It does not see a stem collision; only the create does.
+   a. `vmem_check(path: "notes/<stem>.md", text: <the full note text>)` validates the prospective note without writing, so an invalid frontmatter (V01), a `topics` entry that is not an existing MOC (V02), a new unresolved wiki link (V03) and secret-looking text (V06) cost no write. Only the create detects a stem collision. After the check passes, copy any user-selected or edited fields to the source frontmatter.
    b. Duplicate check: `vmem_brief(intent: "<title> <description>", paths: ["<source work file>"], bytes: 1024)`. `paths` only adds the file's basename words to the ranked terms (a hint, not a citation filter), so also confirm a pointer with `vmem_search`. A pointer that is already this insight is a merge, not a second note: run `vmem_merge(keep, absorb)` as a preview, then confirm it with the fingerprint.
    c. Create with `vmem_create(stem, type, domain, topics, description, source, body, log: {type: "EXTRACT", project, source, dest: "notes/<stem>.md", note: "<type>"})`. Omit the note `source` argument when no valid reference exists; set `log.source` to `-` in that case. vmem validates the full frontmatter before it saves, so a stripped or invalid note is never written.
    d. Read the whole receipt. `possibleDuplicates` is a warning, not a refusal: the note was written, and vmem lists the notes whose indexed title terms match it (V08 at warning severity). Surface that list with the merge option (keep the existing note, absorb the new one) or keep both and link them — never write a second copy of the same insight. The hard V08 (`same stem or normalized H1 already exists`) is the refusing form and stops before anything is written. `ok: false` with `applied: false` wrote nothing: record `failed: <issue codes>` with `vmem_log_append` and return the issues. `ok` false with `applied: true` persisted: reconcile per `references/vault-adapter.md` §Write results.
@@ -131,7 +131,7 @@ YYYY-MM-DD HH:MM  EXTRACT  <project>  <source> → <vault/notes/x.md>  — <type
 
 ## Quality Gates
 
-- description must add information beyond the title (max 200 chars)
+- Apply the `description` rule in §Preconditions.
 - Composability test: "This note argues that [title]" must make sense
 - Each note must link to at least 1 domain MOC
 - source field must be set when a valid reference is available; otherwise report the missing provenance

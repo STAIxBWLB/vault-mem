@@ -23,16 +23,21 @@ describe("writer validation schema and topics", () => {
     expect(errors([create("---\ntype: moc\ndescription: A synthetic directory for testing\n---\n# New MOC", "notes/new-moc.md")])).toEqual([]);
     expect(errors([create(note({ confidence: "proven", status: "active", aliases: ["Claim Alias"], tags: ["synthetic"], cssclasses: ["card"], title: "Extra title", created: "2026-01-01", updated: "2026-01-02", received: "2026-01-01", entities: ["Fixture"], methodology: "Synthetic", promoted_from: "mem:synthetic", promoted_at: "2026-01-01", promoted_to: "org:notes/claim.md" }))])).toEqual([]);
   });
-  test("rejects required fields, enums, unknown keys and uninformative descriptions", () => {
+  test("V01 requires a nonblank description of 1-200 Unicode code points distinct from title, H1 and stem", () => {
+    for (const description of ["가", "x".repeat(9), "x".repeat(10), "가".repeat(200), "🌱".repeat(200)]) {
+      expect(errors([create(note({ description }))])).toEqual([]);
+    }
+    for (const description of ["", "   ", "x".repeat(201), "🌱".repeat(201), "Other title", "Synthetic claim", "claim", "ＣＬＡＩＭ"]) {
+      expect(errors([create(note({ title: "Other title", description }))]).map(issue => issue.code)).toContain("V01");
+    }
+  });
+  test("rejects missing required fields, invalid enums and unknown keys", () => {
     for (const fields of [
-      { description: "" }, { description: "x".repeat(201) }, { description: "Synthetic claim" },
-      { description: "ＣＬＡＩＭ", title: "claim" }, { description: "claim" }, { type: "unknown" },
+      { type: "unknown" },
       { domain: "unknown" }, { confidence: "high" }, { status: "done" }, { category: "unknown" }, { privateUnknown: "private-value" },
     ]) expect(errors([create(note(fields))]).some(value => value.code === "V01")).toBe(true);
     const missing = "---\ndescription: A distinct description\n---\n# Claim\n";
     expect(errors([create(missing)]).some(value => value.code === "V01")).toBe(true);
-    const unicode = note({ description: "가".repeat(200) });
-    expect(errors([create(unicode)]).filter(value => value.code === "V01")).toEqual([]);
   });
   test("topics require nonempty exact wiki links to existing MOC paths, not aliases", () => {
     for (const topics of [undefined, [], "[[research]]", ["research"], ["[[missing]]"], ["[[research#Heading]]"], ["[[research|Alias]]"], [1]]) {

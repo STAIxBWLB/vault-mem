@@ -30,6 +30,18 @@ function commandReferences(text: string): string[] {
 }
 
 describe("bundled skill drift", () => {
+  test("extraction and unattended sync share V01 description bounds and the adapter requires rechecking edits", () => {
+    const adapter = readFileSync(join(skillRoot, "_shared/vault-adapter.md"), "utf8");
+    const fields = adapter.split("## Summary To Vault Fields\n")[1]?.split("\n## ")[0] ?? "";
+    const extract = readFileSync(join(skillRoot, "vault-extract/SKILL.md"), "utf8");
+    const sync = readFileSync(join(skillRoot, "vault-sync/references/unattended.md"), "utf8");
+    for (const text of [fields, extract, sync]) {
+      expect(text).toMatch(/`description`[^\n]*\b1-200 Unicode code points/);
+      expect(text).not.toMatch(/`description`[^\n]*\b10-200\b/);
+    }
+    expect(fields).toMatch(/user chooses[^.]*types[^.]*`vmem_check`[^.]*before writing/i);
+  });
+
   test("command extraction keeps unknown commands and subcommands", () => {
     expect(commandReferences("`vmem imaginary` and `vmem graph imaginary` and `vmem lint <vault>`\nvmem bogus <vault>\nrun vmem graph missing"))
       .toEqual(["imaginary", "graph imaginary", "lint", "bogus", "graph missing"]);
