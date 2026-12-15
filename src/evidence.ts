@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
+import fs, { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { unenforceablePii, type VaultSpec, type VmemConfig } from "./config.ts";
 import { loosenedCells, piiPolicy } from "./pii.ts";
@@ -16,7 +16,7 @@ export const MAX_EVIDENCE_ENTRIES = 16, MAX_EVIDENCE_BYTES = 16 * 1024, MAX_QUOT
 export type EvidenceStatus = "verified" | "stale" | "missing" | "ambiguous" | "unverified_external" | "unsupported" | "verified_amem" | "mismatch_amem" | "verified_sibling_vault";
 export type EvidenceReason = "sha_mismatch" | "source_not_found" | "quote_not_found" | "section_not_found" | "section_ambiguous" | "quote_ambiguous"
   | "outside_vault" | "denied" | "oversized" | "invalid_utf8" | "not_a_file" | "unresolved_source_root" | "invalid_metadata" | "external_reference" | "read_budget" | "pii_screen"
-  | "amem_entry_absent" | "amem_index_incomplete" | "amem_lookup_unsupported";
+  | "amem_entry_absent" | "amem_index_incomplete" | "amem_lookup_unsupported" | "changed_during_read";
 export interface EvidenceResult {
   index: number;
   source: string | null;
@@ -86,6 +86,18 @@ export interface EvidenceReadBudget { remainingBytes: number; remainingFiles: nu
 export type EvidenceReads = Map<string, ReturnType<typeof boundedRead>>;
 type PageMemo = { reads: EvidenceReads; ids: readonly string[] };
 
+// A server's ctime can lag the reader's clock. Only use local timestamps for
+// cache admission. Unknown mounts still get normal, budgeted verification.
+// Linux magic.h: ext, XFS, Btrfs, tmpfs and overlayfs.
+const localLinuxTypes = new Set([0xef53, 0x58465342, 0x9123683e, 0x01021994, 0x794c7630]);
+function localClock(file: string, fd: number): boolean {
+  try {
+    if (process.platform === "linux") return localLinuxTypes.has(fs.statfsSync(`/proc/self/fd/${fd}`).type);
+    // Darwin assigns type numbers at boot. Compare with the system volume.
+    return process.platform === "darwin" && fs.statfsSync(file).type === fs.statfsSync("/").type;
+  } catch { return false; }
+}
+
 // A write and a same-size overwrite can share a kernel timestamp tick. Never admit
 // bytes read in that window, even if the *next* lookup happens much later.
 const waitedForTick = new WeakSet<EvidenceReads>();
@@ -104,7 +116,7 @@ function stableForReuse(ctimeNs: bigint, reads: EvidenceReads): boolean {
 }
 
 /** Reopen on every URI reference so even a hit must pass the current file and path checks. */
-function boundedRead(file: string, budget?: EvidenceReadBudget, bound?: (fd: FileId) => boolean, memo?: PageMemo): Buffer | "not_a_file" | "oversized" | "read_budget" | "drift" {
+function boundedRead(file: string, budget?: EvidenceReadBudget, bound?: (fd: FileId) => boolean, memo?: PageMemo): Buffer | "not_a_file" | "oversized" | "read_budget" | "drift" | "changed_during_read" {
   if (!memo && budget && budget.remainingBytes <= 0) return "read_budget";
   const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
@@ -112,7 +124,7 @@ function boundedRead(file: string, budget?: EvidenceReadBudget, bound?: (fd: Fil
     if (!stat.isFile()) return "not_a_file";
     if (stat.size > MAX_NOTE_BYTES) return "oversized";
     const size = Number(stat.size);
-    const key = memo && stableForReuse(stat.ctimeNs, memo.reads)
+    const key = memo && localClock(file, fd) && stableForReuse(stat.ctimeNs, memo.reads)
       ? JSON.stringify([file, memo.ids, size, String(stat.mtimeNs), String(stat.ctimeNs)]) : undefined;
     const cached = key && memo?.reads.get(key);
     let data: Buffer;
@@ -126,11 +138,10 @@ function boundedRead(file: string, budget?: EvidenceReadBudget, bound?: (fd: Fil
     }
     if (bound && !bound(stat)) return "drift";
     const after = fstatSync(fd, { bigint: true });
-    if (after.size !== stat.size) return "oversized";
     if (memo) {
-      if (data.length !== size || after.mtimeNs !== stat.mtimeNs || after.ctimeNs !== stat.ctimeNs) return "drift";
+      if (data.length !== size || after.size !== stat.size || after.mtimeNs !== stat.mtimeNs || after.ctimeNs !== stat.ctimeNs) return "changed_during_read";
       if (key && !cached) memo.reads.set(key, data);
-    }
+    } else if (after.size !== stat.size) return "oversized";
     return data;
   } finally { closeSync(fd); }
 }
@@ -188,7 +199,7 @@ export function verifyEvidenceEntry(vault: VaultSpec, entry: EvidenceEntry, inde
     if (!cached) reads?.set(located.path, data);
   } catch { return { ...base, status: "missing", reason: "source_not_found" }; }
   if (data === "drift") return { ...base, reason: "outside_vault" };
-  if (data === "not_a_file" || data === "oversized" || data === "read_budget") return { ...base, reason: data };
+  if (typeof data === "string") return { ...base, reason: data };
   let text: string;
   try { text = utf8.decode(data); } catch { return { ...base, reason: "invalid_utf8" }; }
   return matchSource(base, data, text, entry);
