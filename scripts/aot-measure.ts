@@ -628,6 +628,21 @@ function differences(jit: Observation, aot: Observation): string[] {
     .filter(item => !(jit.written.includes(item) && aot.written.includes(item))).slice(0, 3).join(", ")}`);
   return parts;
 }
+/** The first line that differs, clipped, so a drift entry names what changed and not only that something did. */
+function firstDifferingLine(jit: string, aot: string): string {
+  const left = jit.split("\n"), right = aot.split("\n");
+  for (let index = 0; index < Math.max(left.length, right.length); index++) {
+    const a = left[index], b = right[index];
+    if (a !== b) return `first differing line: jit ${JSON.stringify((a ?? "<absent>").slice(0, 200))} vs aot ${JSON.stringify((b ?? "<absent>").slice(0, 200))}`;
+  }
+  return "";
+}
+function describeDifference(jit: Observation, aot: Observation): string {
+  const parts = differences(jit, aot);
+  const pair = jit.stdout !== aot.stdout ? [jit.stdout, aot.stdout] : jit.stderr !== aot.stderr ? [jit.stderr, aot.stderr] : undefined;
+  const line = pair ? firstDifferingLine(pair[0]!, pair[1]!) : "";
+  return [...parts, ...(line ? [line] : [])].join("; ");
+}
 const equivalence: { call: string; same: boolean; detail?: string }[] = [];
 for (const args of equivalenceCalls) {
   const jit = measure("jit", fixtures.jit, args).obs, aot = measure("aot", fixtures.aot, args).obs;
@@ -650,7 +665,7 @@ for (const op of OPS) {
   samples[op.name] = { jit: [], aot: [] };
   const reference: Partial<Record<Variant, string>> = {};
   for (let index = 0; index < WARMUP + RUNS; index++) {
-    const ids = new Map<Variant, string>();
+    const ids = new Map<Variant, string>(), seen = new Map<Variant, Observation>();
     for (const variant of index % 2 === 0 ? VARIANTS : [...VARIANTS].reverse()) {
       const { sample, obs } = measure(variant, fixtures[variant], op.args(index));
       if (obs.status !== 0) throw new Error(`timed op ${op.name} (${variant}) exited ${obs.status}: ${obs.stderr.slice(0, 300)}`);
@@ -667,9 +682,10 @@ for (const op of OPS) {
         if (reference[variant] !== key) drift.push(`${op.name} ${variant} run ${index} drifted`);
       }
       ids.set(variant, key);
+      seen.set(variant, obs);
       if (index >= WARMUP) samples[op.name]![variant].push(sample);
     }
-    if (ids.get("jit") !== ids.get("aot")) drift.push(`${op.name} run ${index}: jit and aot differ`);
+    if (ids.get("jit") !== ids.get("aot")) drift.push(`${op.name} run ${index}: jit and aot differ (${describeDifference(seen.get("jit")!, seen.get("aot")!)})`);
   }
 }
 
