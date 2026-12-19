@@ -72,6 +72,18 @@ const GATE_OPS = [...TIMED_OPS, "mcp start to tools/list"];
 // The gate is 25% lower p50 wall on the CLI read path and on MCP start to tools/list; nothing else is gated.
 const GATE_THRESHOLD_PCT = -25;
 const GATED_OPS = ["search --json", "show"];
+// The verdict is read from these three only: --version, stats and patch carry `met: null`, so counting them would
+// report the gate unmet however well the gated operations do.
+const GATE_VERDICT_OPS = [...GATED_OPS, "mcp start to tools/list"];
+// AC4 compares both arms on every call #453 names. The loop and --merge share this one list, so a record cannot drop
+// a row and still merge.
+const EQUIVALENCE_CALLS = [
+  ["--version"], ["--help"], ["manifest", "--json"], ["status", "--json"], ["vaults", "list", "--json"],
+  ["search", "bench", "marker0007", "--limit", "10", "--json"], ["show", "bench", "finding-0001"],
+  ["stats", "bench", "--json"], ["specs", "list", "--json"],
+  ["patch", "bench", "finding-4998", "--old", "Revision 0.", "--new", "Revision 1.", "--json"],
+];
+const EQUIVALENCE_NAMES = EQUIVALENCE_CALLS.map(args => args.join(" "));
 // #453 asks for these two platforms; a record of any other pair answers a different question.
 const EXPECTED_PLATFORMS = ["darwin arm64", "linux x64"];
 const MAX_RECORD_BYTES = 8 * 1024 * 1024;
@@ -118,6 +130,10 @@ function evidenceOf(name: string, record: Record<string, unknown>): boolean {
     const entry = row as Record<string, unknown>;
     return object(row) && typeof entry.call === "string" && typeof entry.same === "boolean";
   })) throw new Error(`${name} carries no equivalence rows with a call and a verdict`);
+  const calls = (equivalence as { call: string }[]).map(row => row.call);
+  if (calls.join("\n") !== EQUIVALENCE_NAMES.join("\n")) {
+    throw new Error(`${name} compares ${calls.join(", ")} instead of the calls #453 names: ${EQUIVALENCE_NAMES.join(", ")}`);
+  }
   if (!strings(record.drift) || !strings(record.mcpDrift)) throw new Error(`${name} carries no drift and mcpDrift lists`);
   return (equivalence as { same: boolean }[]).every(row => row.same) &&
     (record.drift as string[]).length === 0 && (record.mcpDrift as string[]).length === 0;
@@ -172,9 +188,20 @@ function readPlatformRecord(name: string): PlatformRecord {
     for (const row of sessions[arm]!) {
       const session = row as Record<string, unknown> | null;
       if (!session || typeof session !== "object" || !finite(session.startMs) || !finite(session.idleRssMb) ||
-        !finite(session.peakRssMb) || typeof session.toolsHash !== "string" ||
+        !finite(session.peakRssMb) || !finite(session.status) || typeof session.toolsHash !== "string" ||
+        typeof session.transcriptHash !== "string" || typeof session.stderr !== "string" || !strings(session.written) ||
         !Array.isArray(session.searchMs) || session.searchMs.length === 0 || !session.searchMs.every(finite)) {
-        throw new Error(`${name} has an MCP ${arm} session without startMs, idleRssMb, peakRssMb, its vmem_search timings and toolsHash`);
+        throw new Error(`${name} has an MCP ${arm} session without startMs, idleRssMb, peakRssMb, its vmem_search timings and hashes`);
+      }
+    }
+  }
+  // AC4 compares the arms, so a record must agree with itself: the jit and aot session of one run carry the same
+  // return code, transcript, tool list, stderr and written files, or its equivalence rows mean nothing.
+  for (const index of sessions.jit.keys()) {
+    for (const field of ["status", "transcriptHash", "toolsHash", "stderr", "written"] as const) {
+      const jit = (sessions.jit[index] as Record<string, unknown>)[field], aot = (sessions.aot[index] as Record<string, unknown>)[field];
+      if (JSON.stringify(jit) !== JSON.stringify(aot)) {
+        throw new Error(`${name} MCP run ${index} has ${field} ${JSON.stringify(jit)} on jit and ${JSON.stringify(aot)} on aot`);
       }
     }
   }
@@ -246,7 +273,7 @@ if (values.has("--merge")) {
     bun: first.bun, runs: first.runs, warmup: first.warmup, fixture: first.fixture,
     gateBasis: "p50 wall on the gated operations and MCP start to tools/list, plus equivalence on both platforms",
     gate: Object.fromEntries(GATE_OPS.map(op => [op, parts.map(part => ({ platform: id(part), met: part.gate[op]!.met }))])),
-    gateMetEverywhere: Object.fromEntries(GATE_OPS.map(op => [op, holds && parts.every(part => part.gate[op]!.met === true)])),
+    gateMetEverywhere: Object.fromEntries(GATE_VERDICT_OPS.map(op => [op, holds && parts.every(part => part.gate[op]!.met === true)])),
     equivalenceHolds: holds, summary: Object.fromEntries(parts.map(part => [id(part), part.summary])), platforms: parts });
   console.log(`merged ${inputs.join(" + ")} into ${OUT}`);
   process.exit(0);
@@ -791,12 +818,6 @@ if (PROBES) {
 }
 
 // AC4: exit status, masked stdout and stderr and the vault files written, on both variants of the same fixture.
-const equivalenceCalls: string[][] = [
-  ["--version"], ["--help"], ["manifest", "--json"], ["status", "--json"], ["vaults", "list", "--json"],
-  ["search", "bench", "marker0007", "--limit", "10", "--json"], ["show", "bench", "finding-0001"],
-  ["stats", "bench", "--json"], ["specs", "list", "--json"],
-  ["patch", "bench", "finding-4998", "--old", "Revision 0.", "--new", "Revision 1.", "--json"],
-];
 function differences(jit: Observation, aot: Observation): string[] {
   const parts: string[] = [];
   if (jit.status !== aot.status) parts.push(`exit ${jit.status} vs ${aot.status}`);
@@ -822,7 +843,7 @@ function describeDifference(jit: Observation, aot: Observation): string {
   return [...parts, ...(line ? [line] : [])].join("; ");
 }
 const equivalence: { call: string; same: boolean; detail?: string }[] = [];
-for (const args of equivalenceCalls) {
+for (const args of EQUIVALENCE_CALLS) {
   const jit = measure("jit", fixtures.jit, args).obs, aot = measure("aot", fixtures.aot, args).obs;
   const parts = differences(jit, aot);
   equivalence.push({ call: args.join(" "), same: parts.length === 0, ...(parts.length ? { detail: parts.join("; ") } : {}) });
@@ -898,7 +919,7 @@ const startChange = gate["mcp start to tools/list"]!.changePct;
 // #453's Decisions define the gate as performance plus equivalence: a timing win beside a call that no longer behaves
 // the same is not the gate met, so the equivalence verdict is stated with it and carried by the receipt.
 const equivalenceHolds = equivalence.every(row => row.same) && drift.length === 0 && mcpDrift.length === 0;
-const gateVerdict = GATE_OPS.every(op => gate[op]!.met === true) && equivalenceHolds;
+const gateVerdict = GATE_VERDICT_OPS.every(op => gate[op]!.met === true) && equivalenceHolds;
 
 const report: string[] = [`### ${platform()} ${arch()}`, "",
   `- commit \`${commit}\` (vault-mem ${pkg.version}), Bun ${bunVersion} for both variants, ${cpus().length} CPUs, kernel ${release()}`,

@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "issue": 453,
-  "measuredAt": "2026-12-19T08:46:12.971Z",
+  "measuredAt": "2026-12-19T09:03:00.210Z",
   "commit": "cf23c3ec9a0514e3c855ae865cfa100fad0006fc",
   "bun": "1.5.0",
   "runs": 15,
@@ -76,11 +76,8 @@
     ]
   },
   "gateMetEverywhere": {
-    "--version": false,
     "search --json": true,
     "show": true,
-    "stats --json": false,
-    "patch --json": false,
     "mcp start to tools/list": true
   },
   "equivalenceHolds": true,
