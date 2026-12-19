@@ -98,6 +98,10 @@ interface PlatformRecord {
 }
 const finite = (value: unknown) => typeof value === "number" && Number.isFinite(value);
 const OUTCOMES = ["works unchanged", "works with a named flag", "needs a code change"];
+// AC2 asks for an outcome on every source assumption, so --merge holds a record to exactly the rows a run produces.
+const ASSUMPTION_IDS = ["amem-version", "own-root-entry", "own-root-console", "package-root-skills", "inbox-worker", "spec-gitlink-worker"];
+// AC1's classes, plus the informational AOT line; "unclassified" is not a class a record may carry.
+const FINDING_CLASSES = ["fixable in source", "needs a build flag", "informational"];
 const ARMS = ["jit", "plain", "asset"] as const;
 const object = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
@@ -109,6 +113,11 @@ function evidenceOf(name: string, record: Record<string, unknown>): boolean {
   const checkAot = record.checkAot as Record<string, unknown> | undefined;
   if (!checkAot || !object(checkAot) || !Array.isArray(checkAot.findings) || !finite(checkAot.status)) {
     throw new Error(`${name} carries no bun check --aot result`);
+  }
+  for (const row of checkAot.findings) {
+    if (!object(row) || typeof row.code !== "string" || !FINDING_CLASSES.includes(String(row.class))) {
+      throw new Error(`${name} has a bun check --aot finding without a code and one of the classes ${FINDING_CLASSES.join(", ")}`);
+    }
   }
   const build = record.build as Record<string, unknown> | undefined;
   for (const arm of ["plain", "asset"] as const) {
@@ -122,6 +131,10 @@ function evidenceOf(name: string, record: Record<string, unknown>): boolean {
       !OUTCOMES.includes(String((row as Record<string, unknown>).outcome))) {
       throw new Error(`${name} has an assumption row without an id and one of the three outcomes ${OUTCOMES.join(", ")}`);
     }
+  }
+  const assumptionIds = (assumptions as { id: string }[]).map(row => row.id);
+  if (assumptionIds.join("\n") !== ASSUMPTION_IDS.join("\n")) {
+    throw new Error(`${name} carries assumption rows ${assumptionIds.join(", ")} instead of the six #453 names: ${ASSUMPTION_IDS.join(", ")}`);
   }
   const probes = record.probes as Record<string, unknown> | undefined;
   for (const arm of ARMS) if (!object(probes?.[arm])) throw new Error(`${name} carries no ${arm} probes`);
@@ -190,8 +203,8 @@ function readPlatformRecord(name: string): PlatformRecord {
       if (!session || typeof session !== "object" || !finite(session.startMs) || !finite(session.idleRssMb) ||
         !finite(session.peakRssMb) || !finite(session.status) || typeof session.toolsHash !== "string" ||
         typeof session.transcriptHash !== "string" || typeof session.stderr !== "string" || !strings(session.written) ||
-        !Array.isArray(session.searchMs) || session.searchMs.length === 0 || !session.searchMs.every(finite)) {
-        throw new Error(`${name} has an MCP ${arm} session without startMs, idleRssMb, peakRssMb, its vmem_search timings and hashes`);
+        !Array.isArray(session.searchMs) || session.searchMs.length !== MCP_CALLS || !session.searchMs.every(finite)) {
+        throw new Error(`${name} has an MCP ${arm} session without startMs, idleRssMb, peakRssMb, ${String(MCP_CALLS)} vmem_search timings and hashes`);
       }
     }
   }
@@ -266,14 +279,18 @@ if (values.has("--merge")) {
     return { ...part, gate, summary };
   });
   const parts = derived as [PlatformRecord, PlatformRecord];
-  // #453's Decisions define the gate as performance plus equivalence, so it cannot be reported met while either
-  // platform's calls drifted; the verdict is the one each record's own rows produced.
+  // #453's Decisions define the gate as performance plus equivalence, so each platform's entry is its timing verdict
+  // held to that platform's own equivalence rows; an operation the gate does not cover keeps null.
+  const mergedGate = Object.fromEntries(GATE_OPS.map(op => [op, parts.map(part => {
+    const timed = part.gate[op]!.met;
+    return { platform: id(part), met: timed === null ? null : timed && part.equivalenceHolds };
+  })]));
   const holds = parts.every(part => part.equivalenceHolds);
   writeReceipt(OUT, { schema: 1, issue: 453, measuredAt: new Date().toISOString(), commit: first.commit,
     bun: first.bun, runs: first.runs, warmup: first.warmup, fixture: first.fixture,
     gateBasis: "p50 wall on the gated operations and MCP start to tools/list, plus equivalence on both platforms",
-    gate: Object.fromEntries(GATE_OPS.map(op => [op, parts.map(part => ({ platform: id(part), met: part.gate[op]!.met }))])),
-    gateMetEverywhere: Object.fromEntries(GATE_VERDICT_OPS.map(op => [op, holds && parts.every(part => part.gate[op]!.met === true)])),
+    gate: mergedGate,
+    gateMetEverywhere: Object.fromEntries(GATE_VERDICT_OPS.map(op => [op, mergedGate[op]!.every(entry => entry.met === true)])),
     equivalenceHolds: holds, summary: Object.fromEntries(parts.map(part => [id(part), part.summary])), platforms: parts });
   console.log(`merged ${inputs.join(" + ")} into ${OUT}`);
   process.exit(0);
@@ -331,6 +348,13 @@ function readCheck() {
     code: group.code, severity: group.severity, count: group.count, files: group.files, example: group.example,
     class: CHECK_CLASS[group.code]?.kind ?? "unclassified", because: CHECK_CLASS[group.code]?.because ?? "",
   }));
+  // AC1 classes every finding, so a diagnostic this table does not know stops the run instead of shipping as
+  // "unclassified": a receipt that named neither class would answer a different question.
+  const unclassified = findings.filter(finding => finding.class === "unclassified");
+  if (unclassified.length) {
+    fail("check-aot", { findings }, `bun check --aot reported ${unclassified.map(finding => finding.code).join(", ")}, which has no class; ` +
+      "class it as fixable in source, needing a build flag or blocking before the run can record evidence");
+  }
   // The class "blocks" is measured, not judged: the build below fails or it does not.
   return { status: result.status, exit: result.status === 0 ? 0 : 1, findings,
     output: (result.stdout + result.stderr).split(ROOT).join("<ROOT>"), totalLines: result.stdout.trim().split("\n").length };
@@ -735,7 +759,7 @@ const resolvedOnDisk = (value: unknown) => Array.isArray(value) && !JSON.stringi
 
 function assumptionRows(jit: Probes, plain: Probes, asset: Probes) {
   const onDisk = (value: unknown) => typeof value === "string" && value.length > 0 && !value.includes("$bunfs");
-  return [
+  const rows = [
     { id: "amem-version", item: "agent-mem resolved at load: src/platform.ts:4 -> createRequire(import.meta.url).resolve(\"@staix/agent-mem/platform\") (src/amem/host-api.ts:18)",
       plain, asset, signal: "status --json agentMem.version",
       outcome: classify(p => p.statusCall.status === 0 && p.statusCall.agentMem === jit.statusCall.agentMem, plain, asset) },
@@ -756,6 +780,13 @@ function assumptionRows(jit: Probes, plain: Probes, asset: Probes) {
       plain, asset, signal: "spec create --json ok",
       outcome: classify(p => p.spec.status === jit.spec.status && p.spec.ok === jit.spec.ok, plain, asset) },
   ];
+  // evidenceOf holds a merged record to ASSUMPTION_IDS, so a row added or dropped here stops the run rather than
+  // producing a record the merge would refuse later with a message about ids instead of about the run.
+  const ids = rows.map(row => row.id);
+  if (ids.join("\n") !== ASSUMPTION_IDS.join("\n")) {
+    throw new Error(`the assumption rows are ${ids.join(", ")} instead of ${ASSUMPTION_IDS.join(", ")}`);
+  }
+  return rows;
 }
 
 const bunVersion = sh([BUN, "--version"], ROOT).stdout.trim();
