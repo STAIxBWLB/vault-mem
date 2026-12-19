@@ -60,8 +60,10 @@ if (CHECK && (PROBES || values.has("--runs") || values.has("--warmup") || values
 }
 const ROOT = resolve(import.meta.dir, "..");
 const BUN = process.execPath;
-// .github/workflows/release.yml compiles these two entries into the one executable it ships, so --check builds the same
-// pair: a check over bin/vmem.js alone would pass a tree whose inbox worker cannot launch.
+// test/compiled-workers.ts compiles these two entries into one executable, the pairing src/ui/inbox.ts:55 needs for the
+// worker it starts, so --check builds the same pair: a check over bin/vmem.js alone would pass a tree in which the inbox
+// worker does not compile into the binary. That covers compilation only; whether the moved worker starts belongs to
+// that probe, which no workflow runs at this head.
 const CHECK_ENTRIES = ["bin/vmem.js", "src/ui/inbox-worker.ts"];
 const SYSTEM_PATH = "/usr/bin:/bin";
 const FIXED_DATE = "2026-01-01T00:00:00Z";
@@ -657,11 +659,12 @@ function describeDifference(jit: Observation, aot: Observation): string {
   return [...parts, ...(line ? [line] : [])].join("; ");
 }
 
-// --check's one MCP claim is the tool table the release advertises, read straight off the server: initialize,
-// `tools/list`, then stdin closed. The session's own effect on the fixture is read too, because a server that changed
-// the vault while answering would otherwise leave the tool table looking equal. Nothing here is timed, so the
-// measurement's session -- with its warm-up calls and its RSS sampling -- stays the only place a session is measured.
-async function mcpToolsList(variant: Variant, fx: Fixture): Promise<{ status: number | null; tools: string; stderr: string; written: string[] }> {
+// --check's one MCP claim is the whole `tools/list` result the release advertises, read straight off the server:
+// initialize, `tools/list`, then stdin closed. The result is kept entire, so a cursor one entry answered with and the
+// other did not is a difference, not a field the comparison drops. The session's own effect on the fixture is read too,
+// because a server that changed the vault while answering would otherwise leave the result looking equal. Nothing here
+// is timed, so the measurement's session -- with its warm-up calls and its RSS sampling -- stays the only session time.
+async function mcpToolsList(variant: Variant, fx: Fixture): Promise<{ status: number | null; result: string; stderr: string; written: string[] }> {
   const before = snapshot(fx);
   const proc = spawn([...command(variant), "mcp"], { cwd: fx.work, env: fx.env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
   const stderrText = new Response(proc.stderr).text();
@@ -708,7 +711,7 @@ async function mcpToolsList(variant: Variant, fx: Fixture): Promise<{ status: nu
       if (table.error !== undefined || !Array.isArray(table.result?.tools)) {
         throw new Error(`vmem mcp (${variant}) listed no tools: ${JSON.stringify(table).slice(0, 300)}`);
       }
-      return JSON.stringify(table.result.tools);
+      return JSON.stringify(table.result);
     })(), stall]).finally(() => clearTimeout(timer));
     proc.stdin.end();
     let exitTimer: ReturnType<typeof setTimeout> | undefined;
@@ -717,7 +720,7 @@ async function mcpToolsList(variant: Variant, fx: Fixture): Promise<{ status: nu
     })]).finally(() => clearTimeout(exitTimer));
     // Read after the process exited: the server is what writes, and a file it changed before answering is in this set.
     const written = changes(before, snapshot(fx));
-    return { status, tools: listed, stderr: mask(await stderrText, fx), written };
+    return { status, result: listed, stderr: mask(await stderrText, fx), written };
   } finally {
     await reap(proc);
   }
@@ -967,23 +970,30 @@ async function checkMode(): Promise<void> {
     const exportWrites = writtenDifference(skills.jit.written, skills.aot.written);
     verdict("skills export changes the same vault and state files in both entries", exportWrites === "", exportWrites);
     const tools = { jit: await mcpToolsList("jit", pairs.jit), aot: await mcpToolsList("aot", pairs.aot) };
-    // Two servers that both failed to start print the same empty table and compare equal, so both exits are held to 0
-    // and each table must hold the tools the release advertises -- the search tool among them. An empty table was a
-    // passing row as long as both arms were empty.
-    const toolNames = (variant: Variant): string[] => {
+    // Two servers that both failed to start answer the same empty page and compare equal, so both exits are held to 0
+    // and each page must hold the tools the release advertises -- the search tool among them. An empty table was a
+    // passing row as long as both arms were empty. The rows are read out of the result, and a `nextCursor` on either arm
+    // fails: the pinned server answers one page, so a cursor means the compared table is not the whole one.
+    const page = (variant: Variant): { names: string[]; paged: boolean } => {
       try {
-        const listed = JSON.parse(tools[variant].tools) as unknown;
-        return Array.isArray(listed) ? listed.map(tool => String((tool as { name?: unknown }).name)) : [];
-      } catch { return []; }
+        const listed = JSON.parse(tools[variant].result) as { tools?: unknown; nextCursor?: unknown };
+        return {
+          names: Array.isArray(listed.tools) ? listed.tools.map(tool => String((tool as { name?: unknown }).name)) : [],
+          paged: listed.nextCursor !== undefined,
+        };
+      } catch { return { names: [], paged: false }; }
     };
-    const names: Record<Variant, string[]> = { jit: toolNames("jit"), aot: toolNames("aot") };
-    const advertises = VARIANTS.filter(variant => names[variant].length === 0 || !names[variant].includes("vmem_search"));
+    const pages: Record<Variant, { names: string[]; paged: boolean }> = { jit: page("jit"), aot: page("aot") };
+    const advertises = VARIANTS.filter(variant => pages[variant].names.length === 0 || !pages[variant].names.includes("vmem_search"));
+    const paged = VARIANTS.filter(variant => pages[variant].paged);
+    const tablesDiffer = tools.jit.result !== tools.aot.result;
     verdict("mcp tools/list",
-      tools.jit.status === 0 && tools.aot.status === 0 && tools.jit.tools === tools.aot.tools && tools.jit.stderr === tools.aot.stderr &&
-      advertises.length === 0,
-      [`exit ${String(tools.jit.status)} vs ${String(tools.aot.status)}`, tools.jit.tools === tools.aot.tools ? "" : "the tool tables differ",
-        `jit listed ${String(names.jit.length)} tool(s), aot listed ${String(names.aot.length)}`,
-        ...advertises.map(variant => `${variant} lists no vmem_search among ${String(names[variant].length)} tool(s)`),
+      tools.jit.status === 0 && tools.aot.status === 0 && !tablesDiffer && tools.jit.stderr === tools.aot.stderr &&
+      advertises.length === 0 && paged.length === 0,
+      [`exit ${String(tools.jit.status)} vs ${String(tools.aot.status)}`, tablesDiffer ? "the tools/list results differ" : "",
+        `jit listed ${String(pages.jit.names.length)} tool(s), aot listed ${String(pages.aot.names.length)}`,
+        ...advertises.map(variant => `${variant} lists no vmem_search among ${String(pages[variant].names.length)} tool(s)`),
+        ...paged.map(variant => `${variant} answered a page with a nextCursor`),
         tools.jit.stderr === tools.aot.stderr ? "" : "stderr differs"].filter(part => part !== "").join("; "));
     // A server that changed the vault or the state while answering would leave the tool table equal, so the same read
     // around startup is held to the other arm's set.
