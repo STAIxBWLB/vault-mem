@@ -14,12 +14,13 @@
 // it builds one AOT executable and exits nonzero on any difference from the JIT entry, naming the operation.
 import { spawn, spawnSync } from "bun";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync,
-  rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync,
+  readSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { arch, cpus, platform, release, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { ASSUMPTION_IDS, EQUIVALENCE_CALLS, GATED_OPS, GATE_VERDICT_OPS, MCP_CALLS, MCP_SEARCH_LIMIT, MCP_WARMUP,
-  MIN_RUNS, TIMED_OPS, assumptionOutcome, blankCheckOutput, classifyCheck, derive, mergeRecords, pct, readPlatformRecord,
+  MIN_RUNS, TIMED_OPS, assumptionOutcome, blankCheckOutput, callEnd, changes, classifyCheck, derive, frameProblem,
+  howEnded, maskText, mergeRecords, pct, readPlatformRecord,
   type CheckFinding, type PlatformRecord, type Probes, type Sample } from "./aot-record.ts";
 
 const USAGE = ["usage:", "  bun scripts/aot-measure.ts [--runs N] [--warmup N] [--out FILE.json] [--keep-stage]",
@@ -100,15 +101,12 @@ process.on("exit", () => {
 // failing row -- `did not exit (signal SIGKILL, 60 s deadline)` -- instead of a job that never finishes, and the receipt
 // that records it is still written.
 const CHECKER_DEADLINE_MS = 180_000, CALL_DEADLINE_MS = 60_000, BUILD_DEADLINE_MS = 300_000;
-/** How a call ended, so a row names the deadline it ran past instead of a bare null status. */
-const howEnded = (result: { status: number | null; signal?: string | number | null; deadline?: number }): string =>
-  result.status !== null ? `exited ${String(result.status)}`
-    : `did not exit (signal ${String(result.signal ?? "none")}${result.deadline === undefined ? "" : `, ${String(result.deadline / 1000)} s deadline`})`;
+// Every synchronous call carries its own end reading: the deadline it ran past, and the status `callEnd` derives from
+// Bun's exit code and timeout flag together.
 function sh(command: string[], cwd: string, env: Record<string, string> = process.env as Record<string, string>, deadline?: number) {
   const result = spawnSync(command, { cwd, env, stdout: "pipe", stderr: "pipe",
     ...(deadline === undefined ? {} : { timeout: deadline, killSignal: "SIGKILL" as const }) });
-  return { status: result.exitCode, signal: result.signalCode ?? null, deadline,
-    stdout: result.stdout.toString(), stderr: result.stderr.toString() };
+  return { ...callEnd(result), deadline, stdout: result.stdout.toString(), stderr: result.stderr.toString() };
 }
 // --check builds two fixtures, and its first work is their git, `vaults add`, `rebuild` and `specs add` calls, so those
 // take the same call deadline as its probes: a wedged one becomes a named failure instead of a job that never reaches a build.
@@ -138,13 +136,16 @@ function readCheck(): CheckReading {
   // stderr, so the text a record stores is the concatenation and every count is a count of lines in it.
   const output = result.stdout + result.stderr;
   const read = (text: string): CheckReading => {
-    const { findings, totalLines } = classifyCheck(text);
+    // The record stores this text with the checkout root replaced by `<ROOT>`, and --merge re-derives the findings from
+    // what the record stores: classifying the raw text first left absolute paths in `files` and `example`, so a
+    // diagnostic naming the root failed the producer's own validation. The reading is taken from the storable text.
+    const storable = text.split(ROOT).join("<ROOT>");
+    const { findings, totalLines } = classifyCheck(storable);
     // AC1 classes every finding, so a diagnostic this table does not know is a failure instead of a row shipped as
     // "unclassified": a receipt that named neither class would answer a different question.
-    return { status: result.status, exit: result.status === 0 ? 0 : 1, findings,
-      output: text.split(ROOT).join("<ROOT>"), totalLines,
+    return { status: result.status, exit: result.status === 0 ? 0 : 1, findings, output: storable, totalLines,
       unclassified: findings.filter(finding => finding.class === "unclassified").map(finding => finding.code),
-      blank: blankCheckOutput(text), ended: howEnded(result) };
+      blank: blankCheckOutput(storable), ended: howEnded(result) };
   };
   const reading = read(output);
   if (reading.blank) {
@@ -278,17 +279,10 @@ function fixture(variant: Variant, withVault: boolean): Fixture {
   return { root, work, vault, state, repo, bin, env };
 }
 
-// Masking covers paths and times only. A `$bunfs` path is never masked: whether one appears is the finding.
+// Masking covers paths and times only, through the table scripts/aot-record.ts holds, so a shape a test pins is the one
+// this run reads and a `$bunfs` path, which is never masked, stays the finding.
 function mask(text: string, fx: Fixture): string {
-  return text
-    .split(fx.root).join("<FX>")
-    .split(stage).join("<STAGE>")
-    .split(ROOT).join("<ROOT>")
-    .split(BUN).join("<BUN>")
-    .replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)/g, "<TIME>")
-    .replace(/\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)?/g, "<TIME>")
-    .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "<UUID>")
-    .replace(/\b\d+(?:\.\d+)? ?(?:ms|s)\b/g, "<DUR>");
+  return maskText(text, [[fx.root, "<FX>"], [stage, "<STAGE>"], [ROOT, "<ROOT>"], [BUN, "<BUN>"]]);
 }
 /**
  * `patch` receipts carry a `fingerprint` that hashes the vault root, so its value differs per fixture by design. Only
@@ -307,6 +301,21 @@ function dropVolatile(text: string): string {
   return text;
 }
 
+// A file below the bound is read as text and masked before hashing; past it, or when it is not UTF-8, its bytes are
+// hashed in bounded chunks so neither a large file nor an invalid sequence has to be held whole.
+const SNAPSHOT_TEXT_LIMIT = 4 * 1024 * 1024, HASH_CHUNK = 1024 * 1024;
+const decodeStrict = new TextDecoder("utf-8", { fatal: true });
+function digestBytes(path: string): string {
+  const hash = createHash("sha256"), chunk = Buffer.alloc(HASH_CHUNK), fd = openSync(path, "r");
+  try {
+    for (;;) {
+      const read = readSync(fd, chunk, 0, chunk.length, null);
+      if (read === 0) break;
+      hash.update(chunk.subarray(0, read));
+    }
+  } finally { closeSync(fd); }
+  return hash.digest("hex").slice(0, 16);
+}
 // Files written: the vault itself and the vmem state outside its derived indexes, keyed and hashed after masking.
 function snapshot(fx: Fixture): Map<string, string> {
   const files = new Map<string, string>();
@@ -321,21 +330,19 @@ function snapshot(fx: Fixture): Map<string, string> {
         // Past 4 MiB a file is hashed by its bytes instead of being masked, because masking megabytes of text is what
         // the bound keeps out of every snapshot. It used to record the size alone, and a rewrite that kept the length read
         // as unchanged; an unmasked hash can report a difference the mask would have absorbed, but it cannot hide one.
-        const info = statSync(path);
-        const body = info.size > 4 * 1024 * 1024 ? undefined : mask(readFileSync(path, "utf8"), fx);
-        const digest = createHash("sha256").update(body ?? readFileSync(path)).digest("hex").slice(0, 16);
+        // The hash is read in bounded chunks, and a file below the bound that the strict decoder refuses is hashed by its
+        // bytes too: a replacement-character decode would report two different byte sequences as the same text.
+        let body: string | undefined;
+        if (statSync(path).size <= SNAPSHOT_TEXT_LIMIT) {
+          try { body = mask(decodeStrict.decode(readFileSync(path)), fx); } catch { /* not UTF-8: the bytes are the record */ }
+        }
+        const digest = body === undefined ? digestBytes(path) : createHash("sha256").update(body).digest("hex").slice(0, 16);
         files.set(mask(path, fx), body === undefined ? `unmasked:${digest}` : digest);
       }
     }
   };
   walk(fx.vault); walk(fx.state);
   return files;
-}
-function changes(before: Map<string, string>, after: Map<string, string>): string[] {
-  const out: string[] = [];
-  for (const [path, hash] of after) if (before.get(path) !== hash) out.push(`${path}=${hash}`);
-  for (const path of before.keys()) if (!after.has(path)) out.push(`${path}=removed`);
-  return out.sort();
 }
 
 const probeSource = join(stage, "probe.ts");
@@ -578,9 +585,19 @@ function assumptionRows(jit: Probes, plain: Probes, asset: Probes) {
   return rows;
 }
 
-const bunVersion = sh([BUN, "--version"], ROOT).stdout.trim();
-// A remote mirror carries no .git, so the caller names the commit there.
-const commit = process.env.AOT_MEASURE_COMMIT ?? sh(["git", "rev-parse", "HEAD"], ROOT).stdout.trim();
+// The running interpreter answers its own version without a child process, so this header field costs no unbounded call.
+const bunVersion = Bun.version;
+// A remote mirror carries no .git, so the caller names the commit there. The lookup that replaces it is bounded like
+// every other call this script makes, and a failure stops the run: an empty commit would title a receipt nothing points
+// back to, and the receipt is what a later reader measures to.
+const commit = process.env.AOT_MEASURE_COMMIT ?? (() => {
+  const result = sh(["git", "rev-parse", "HEAD"], ROOT, undefined, CALL_DEADLINE_MS);
+  if (result.status !== 0) {
+    throw new Error(`git rev-parse HEAD ${howEnded(result)}: ${result.stderr.trim() || "no stderr"} ` +
+      "(--merge needs the commit a record was measured at; set AOT_MEASURE_COMMIT on a tree without .git)");
+  }
+  return result.stdout.trim();
+})();
 const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { version: string };
 const header = { schema: 1, issue: 453, measuredAt: new Date().toISOString(), platform: platform(), arch: arch(),
   cpus: cpus().length, kernel: release(), commit, version: pkg.version, bun: bunVersion, runs: RUNS, warmup: WARMUP,
@@ -700,13 +717,19 @@ async function mcpToolsList(variant: Variant, fx: Fixture): Promise<{ status: nu
   type Message = { jsonrpc?: string; id?: number; method?: string; result?: Record<string, unknown>; error?: unknown };
   // The answers arrive in the order they were asked for and nothing else does, so one reader hands them back in turn.
   // Each one is matched to the id it was asked under: a server that answered another request would otherwise pass the
-  // comparison with a table it was never asked for.
+  // comparison with a table it was never asked for. A line that is neither is held to the one frame rule, so an
+  // unsolicited result printed between the calls fails here instead of being skipped while the answer is waited for.
   const answer = async (method: string, id: number): Promise<Message> => {
     for (;;) {
       const newline = buffer.indexOf("\n");
       if (newline >= 0) {
         const line = buffer.slice(0, newline); buffer = buffer.slice(newline + 1);
         if (!line.trim()) continue;
+        const problem = frameProblem(line);
+        if (problem !== undefined) {
+          throw new Error(`vmem mcp (${variant}) printed a frame that ${problem} while ${method} was pending: ` +
+            JSON.stringify(line.slice(0, 200)));
+        }
         const message = JSON.parse(line) as Message;
         if (typeof message.id === "number") {
           if (message.id !== id) throw new Error(`vmem mcp (${variant}) answered id ${String(message.id)} while ${method} was pending as id ${String(id)}`);
@@ -730,10 +753,10 @@ async function mcpToolsList(variant: Variant, fx: Fixture): Promise<{ status: nu
   };
   const offProtocol = (rest: string): string => {
     const bad = rest.split("\n").filter(line => line.trim() !== "").filter(line => {
-      try {
-        const message = JSON.parse(line) as Message;
-        return message.jsonrpc !== "2.0" || message.id !== undefined;
-      } catch { return true; }
+      // The same rule the pending calls hold a frame to, plus the id this session did not ask for by then: a notification
+      // is what a server may still send, and a result without an id is not one.
+      if (frameProblem(line) !== undefined) return true;
+      return (JSON.parse(line) as Message).id !== undefined;
     });
     return bad.length === 0 ? "" : `${String(bad.length)} line(s) outside the protocol, the first ${JSON.stringify(bad[0]!.slice(0, 200))}`;
   };
@@ -747,9 +770,15 @@ async function mcpToolsList(variant: Variant, fx: Fixture): Promise<{ status: nu
       send({ jsonrpc: "2.0", id: 1, method: "initialize",
         params: { protocolVersion: revision, capabilities: {}, clientInfo: { name: "aot-check", version: "1" } } });
       const ready = await answer("initialize", 1);
-      if (ready.jsonrpc !== "2.0" || ready.error !== undefined || ready.result?.protocolVersion !== revision) {
+      // A client reads the capabilities before it asks, so the answer has to name them: the revision alone let a server
+      // that never said it serves tools pass this step and be judged on a table it should not have been asked for.
+      const announced = ready.result?.capabilities as { tools?: unknown } | undefined;
+      const info = ready.result?.serverInfo as { name?: unknown; version?: unknown } | undefined;
+      if (ready.jsonrpc !== "2.0" || ready.error !== undefined || ready.result?.protocolVersion !== revision ||
+        announced === null || typeof announced !== "object" || typeof announced.tools !== "object" || announced.tools === null ||
+        info === null || typeof info !== "object" || typeof info.name !== "string" || typeof info.version !== "string") {
         throw new Error(`vmem mcp (${variant}) answered initialize with ${JSON.stringify(ready).slice(0, 300)} instead of a ` +
-          `JSON-RPC 2.0 result for ${revision}`);
+          `JSON-RPC 2.0 result for ${revision} announcing capabilities.tools and serverInfo`);
       }
       send({ jsonrpc: "2.0", method: "notifications/initialized" });
       send({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
@@ -1085,14 +1114,20 @@ async function checkMode(): Promise<void> {
     // asked for, and nothing may sit under the gitlink after either call, not only after the one meant to be refused.
     // The fixture repository is outside the vault snapshot's walk, so its files are read separately: their paths alone
     // recorded a write by path, and two arms that wrote different bytes to the same path compared equal.
+    //
+    // Only the fixture root's own git metadata is left out: skipping every `.git` would hide a file a call wrote at
+    // `sub/.git`, and opening whatever is not a directory would follow a link out of the fixture or block on a FIFO. A
+    // link is recorded by its target, and any other special entry by its kind, so the name it holds is still evidence.
     const repository = (fx: Fixture): Map<string, string> => {
-      const files = new Map<string, string>();
+      const files = new Map<string, string>(), gitMeta = join(fx.repo, ".git");
       const walk = (dir: string) => {
         for (const entry of readdirSync(dir, { withFileTypes: true })) {
-          if (entry.name === ".git") continue;
-          const path = join(dir, entry.name);
-          if (entry.isDirectory()) walk(path);
-          else files.set(path.slice(fx.repo.length + 1), createHash("sha256").update(readFileSync(path)).digest("hex"));
+          const path = join(dir, entry.name), rel = path.slice(fx.repo.length + 1);
+          if (entry.isDirectory()) {
+            if (path !== gitMeta) walk(path);
+          } else if (entry.isFile()) files.set(rel, `file:${digestBytes(path)}`);
+          else if (entry.isSymbolicLink()) files.set(rel, `link:${readlinkSync(path)}`);
+          else files.set(rel, `special:${String(lstatSync(path).mode)}`);
         }
       };
       walk(fx.repo);
@@ -1118,8 +1153,10 @@ async function checkMode(): Promise<void> {
       const crossed = call("sub/check.md", "subcheck");
       const allowed = call("local/check.md", "localcheck");
       // The id is the file's own claim: a call can print `changed: true` and write nothing, or write some other spec.
+      // It has to be a regular file: `existsSync` follows a link, and the row reads the note's own bytes.
       const beside = join(fx.repo, "local", "check.md");
-      const body = existsSync(beside) ? readFileSync(beside, "utf8") : "";
+      const regular = (() => { try { return lstatSync(beside).isFile(); } catch { return false; } })();
+      const body = regular ? readFileSync(beside, "utf8") : "";
       // The frontmatter is emitted with JSON-quoted keys, so the id line reads `"id": "localcheck"`.
       const declared = /(?:^|\n)"?id"?: "?([^"\n]+?)"?\n/.exec(body)?.[1];
       // Each reason is named without the arm: the row prints the arm beside how(observation), which carries the signal
@@ -1130,7 +1167,7 @@ async function checkMode(): Promise<void> {
             (allowed.observation.stdout + allowed.observation.stderr).slice(0, 200);
         if (pick(allowed.observation.stdout, "changed") !== true)
           return `printed no changed: true for the create beside the gitlink: ${allowed.observation.stdout.slice(0, 200)}`;
-        if (!existsSync(beside)) return `wrote no ${beside.slice(fx.repo.length + 1)} in its own repository`;
+        if (!regular) return `wrote ${existsSync(beside) ? "no regular file" : "no file"} at ${beside.slice(fx.repo.length + 1)} in its own repository`;
         if (declared !== "localcheck")
           return `wrote ${beside.slice(fx.repo.length + 1)} with id ${String(declared)} instead of localcheck`;
         return undefined;
@@ -1146,10 +1183,13 @@ async function checkMode(): Promise<void> {
       // The worker writes into the fixture repository the same way a call does, so the repository is read once more
       // after it: the vault snapshot never walks there, and a file it left beneath the gitlink was unobserved before.
       const afterWorker = repository(fx);
-      const respawned: Observation = { status: respawn.exitCode, stdout: mask(respawn.stdout.toString(), fx),
+      // The worker's own deadline is read the same way `sh` reads every other call's: a descendant holding a pipe sets
+      // Bun's timeout flag beside exit code 0, and a killed worker did not exit cleanly however its code reads.
+      const workerEnd = callEnd(respawn);
+      const respawned: Observation = { status: workerEnd.status, stdout: mask(respawn.stdout.toString(), fx),
         stderr: mask(respawn.stderr.toString(), fx),
         written: changes(beforeWorker, snapshot(fx)).concat(changes(repoBeforeWorker, afterWorker).map(entry => `repo/${entry}`)),
-        ended: howEnded({ status: respawn.exitCode, signal: respawn.signalCode ?? null, deadline: CALL_DEADLINE_MS }) };
+        ended: howEnded({ ...workerEnd, deadline: CALL_DEADLINE_MS }) };
       // Every call is read on its own, so a file beneath the gitlink is named whether the refused create, the allowed
       // one or the worker wrote it, and a call that later removed what an earlier one left still leaves the name here.
       const beneath = (repo: Map<string, string>) => [...repo.keys()].filter(name => name === "sub" || name.startsWith("sub/"));
@@ -1158,7 +1198,7 @@ async function checkMode(): Promise<void> {
         refused: crossed.observation.status === 1 &&
           /crosses or aliases a submodule gitlink/.test(crossed.observation.stdout + crossed.observation.stderr),
         written: written(),
-        respawn: respawn.exitCode === 1 && pick(respawned.stdout, "code") === "IO",
+        respawn: workerEnd.status === 1 && pick(respawned.stdout, "code") === "IO",
         underGitlink: [...new Set([...beneath(crossed.repo), ...beneath(allowed.repo), ...beneath(afterWorker)])],
       };
     };

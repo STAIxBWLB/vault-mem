@@ -196,6 +196,64 @@ export function classifyCheck(output: string): { findings: CheckFinding[]; total
   return { findings, totalLines: lines.filter(line => line.trim() !== "").length };
 }
 
+// Masking covers paths and times only, and the table lives here so a test imports the shapes the run applies. `$bunfs`
+// is never masked: whether one appears is the finding.
+//
+// The log stamps to the minute (`YYYY-MM-DD HH:mm`) and a receipt time carries seconds, so the date pattern takes both:
+// a seconds-only shape left a log line unmasked, and two arms whose patch calls straddled a minute boundary differed in
+// the log digest by design.
+const TIME_SHAPES: [RegExp, string][] = [
+  [/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)/g, "<TIME>"],
+  [/\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)?/g, "<TIME>"],
+  [/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "<UUID>"],
+  [/\b\d+(?:\.\d+)? ?(?:ms|s)\b/g, "<DUR>"],
+];
+export function maskText(text: string, substitutions: [string, string][]): string {
+  let masked = text;
+  for (const [from, to] of substitutions) masked = masked.split(from).join(to);
+  return TIME_SHAPES.reduce((value, [shape, to]) => value.replace(shape, to), masked);
+}
+
+// One rule for every MCP frame, whether it arrives while a call is pending or after stdin closes: a line is either a
+// response carrying a numeric id, or a notification naming a method with no result. A result that answers no id is a
+// frame this session never asked for, so a server printing one beside its answers is named instead of skipped.
+export function frameProblem(line: string): string | undefined {
+  let message: unknown;
+  try { message = JSON.parse(line); } catch { return "is not JSON"; }
+  if (message === null || typeof message !== "object" || Array.isArray(message)) return "is not a JSON-RPC 2.0 object";
+  const frame = message as { jsonrpc?: unknown; id?: unknown; method?: unknown; result?: unknown; error?: unknown };
+  if (frame.jsonrpc !== "2.0") return "is not JSON-RPC 2.0";
+  if (frame.id !== undefined) return typeof frame.id === "number" ? undefined : "carries an id that is not a number";
+  if (typeof frame.method !== "string") return "answers no id and names no method";
+  if (frame.result !== undefined || frame.error !== undefined) {
+    return `names ${JSON.stringify(frame.method)} and carries a result without an id`;
+  }
+  return undefined;
+}
+
+/** How a call ended, so a row names the deadline it ran past instead of a bare null status. */
+export function howEnded(result: { status: number | null; signal?: string | number | null; deadline?: number }): string {
+  return result.status !== null ? `exited ${String(result.status)}`
+    : `did not exit (signal ${String(result.signal ?? "none")}${result.deadline === undefined ? "" : `, ${String(result.deadline / 1000)} s deadline`})`;
+}
+
+// Bun reports the deadline separately from the exit code, and sets it while still answering 0 when the direct process
+// exited and a descendant held an output pipe: the output read stops at the deadline, so a truncated transcript would
+// otherwise be compared as the call's whole answer. A call past its deadline did not exit, whatever its code says.
+export function callEnd(result: { exitCode: number | null; signalCode?: string | number | null;
+  exitedDueToTimeout?: boolean }): { status: number | null; signal: string | number | null } {
+  const timedOut = result.exitedDueToTimeout === true;
+  return { status: timedOut ? null : result.exitCode, signal: result.signalCode ?? (timedOut ? "timeout" : null) };
+}
+
+/** What a later snapshot holds that an earlier one did not, or holds under a different digest, path by path. */
+export function changes(before: Map<string, string>, after: Map<string, string>): string[] {
+  const out: string[] = [];
+  for (const [path, hash] of after) if (before.get(path) !== hash) out.push(`${path}=${hash}`);
+  for (const path of before.keys()) if (!after.has(path)) out.push(`${path}=removed`);
+  return out.sort();
+}
+
 // AC2: the outcome of one source assumption, decided by the plain build first and the `--asset skills` build second.
 // A run writes each row with this function, and --merge recomputes every row with it from the record's own probes.
 export function assumptionOutcome(id: string, jit: Probes, plain: Probes, asset: Probes): Outcome {
@@ -358,6 +416,11 @@ export function evidenceOf(name: string, record: Record<string, unknown>): boole
       `${JSON.stringify(actual)}; ${regenerate}`);
   if (checkAot.exit !== undefined && checkAot.exit !== derivedExit) throw contradiction("exit", checkAot.exit, derivedExit);
   if (checkAot.blank !== undefined && checkAot.blank !== derivedBlank) throw contradiction("blank", checkAot.blank, derivedBlank);
+  // `ended` is how the checker call ended, and a status of 0 beside a call that never exited is the one shape a row can
+  // contradict without touching the output. Only a status of 0 reaches this point, so the ended text has to say so too.
+  if (checkAot.ended !== undefined && checkAot.ended !== "exited 0") {
+    throw contradiction("ended", checkAot.ended, "exited 0");
+  }
   if (checkAot.unclassified !== undefined &&
     (!strings(checkAot.unclassified) || misplaced(checkAot.unclassified as string[], derivedUnclassified))) {
     throw contradiction("unclassified", checkAot.unclassified, derivedUnclassified);

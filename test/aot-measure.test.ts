@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   ASSUMPTION_IDS, EQUIVALENCE_NAMES, MCP_CALLS, MCP_SEARCH_LIMIT, MCP_WARMUP, MIN_RUNS, TIMED_OPS, assumptionOutcome,
-  classifyCheck, derive, mergeRecords, readPlatformRecord, searchBasis,
+  callEnd, changes, classifyCheck, derive, frameProblem, howEnded, maskText, mergeRecords, readPlatformRecord, searchBasis,
   type CheckFinding, type Probes, type Sample, type SessionMetric,
 } from "../scripts/aot-record.ts";
 
@@ -414,11 +414,58 @@ test("a record whose checker summary contradicts its own status and output is re
     ["blank", checkAot => { checkAot.blank = true; }, /checkAot records blank true where its status and raw output give false/],
     ["unclassified", checkAot => { checkAot.unclassified = ["TS100058"]; },
       /checkAot records unclassified \["TS100058"\] where its status and raw output give \[\]/],
+    // `ended` is how the call ended, and a status of 0 beside a call that never exited is the same contradiction read
+    // from the one field that summarises the call rather than its text.
+    ["ended", checkAot => { checkAot.ended = "did not exit (signal SIGKILL, 180 s deadline)"; },
+      /checkAot records ended "did not exit \(signal SIGKILL, 180 s deadline\)" where its status and raw output give "exited 0"/],
   ];
   for (const [name, change, refusal] of cases) {
     const copy = tamper(build(), record => change(record.checkAot as Record<string, unknown>));
     expect(() => readPlatformRecord(save(`contradiction-${name}.json`, copy))).toThrow(refusal);
   }
+});
+
+test("the mask covers the log's minute stamp as well as a receipt's seconds", () => {
+  // `vault/log` stamps to the minute and a receipt time carries seconds, so two arms whose patch calls straddled a
+  // minute boundary would differ in the log digest unless both shapes are masked. The date by itself is not a time.
+  expect(maskText("2026-12-19 09:41 appended", [])).toBe("<TIME> appended");
+  expect(maskText("2026-12-19 09:41:07.538Z appended", [])).toBe("<TIME> appended");
+  expect(maskText("2026-12-19T09:41:07Z appended", [])).toBe("<TIME> appended");
+  expect(maskText("2026-12-19 appended", [])).toBe("2026-12-19 appended");
+  expect(maskText("<ROOT>/src/x.ts 12 ms", [["<ROOT>", "<FX>"]])).toBe("<FX>/src/x.ts <DUR>");
+});
+
+test("a frame is a response with an id or a notification naming a method, and a result without an id is neither", () => {
+  // The same rule is read while a call is pending and after stdin closes: a result that answers no id is a frame the
+  // session never asked for, and skipping it while waiting let a server print one beside its answers and still pass.
+  expect(frameProblem('{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}')).toBeUndefined();
+  expect(frameProblem('{"jsonrpc":"2.0","method":"notifications/progress","params":{}}')).toBeUndefined();
+  expect(frameProblem('{"jsonrpc":"2.0","result":{"tools":[]}}')).toBe("answers no id and names no method");
+  expect(frameProblem('{"jsonrpc":"2.0","method":"notifications/x","result":{}}'))
+    .toBe('names "notifications/x" and carries a result without an id');
+  expect(frameProblem('{"jsonrpc":"1.0","id":1,"result":{}}')).toBe("is not JSON-RPC 2.0");
+  expect(frameProblem('{"jsonrpc":"2.0","id":"one","result":{}}')).toBe("carries an id that is not a number");
+  expect(frameProblem("[vmem] warmed the cache")).toBe("is not JSON");
+});
+
+test("a call that ran past its deadline did not exit, even when Bun answers 0 beside the flag", () => {
+  // Bun sets this flag and still answers 0 when the direct process exited and a descendant held an output pipe, and the
+  // output read stops at the deadline: read as a plain exit, a truncated transcript was compared as the whole answer.
+  expect(callEnd({ exitCode: 0, signalCode: null, exitedDueToTimeout: true })).toEqual({ status: null, signal: "timeout" });
+  expect(callEnd({ exitCode: 1, signalCode: "SIGKILL", exitedDueToTimeout: true })).toEqual({ status: null, signal: "SIGKILL" });
+  expect(callEnd({ exitCode: 0, signalCode: null })).toEqual({ status: 0, signal: null });
+  expect(callEnd({ exitCode: 2, signalCode: null })).toEqual({ status: 2, signal: null });
+  expect(howEnded({ ...callEnd({ exitCode: 0, exitedDueToTimeout: true }), deadline: 180_000 }))
+    .toBe("did not exit (signal timeout, 180 s deadline)");
+});
+
+test("a snapshot difference is named per path, a rewrite and a removal told apart", () => {
+  // The patch and rebuild rows read this comparison, and the row prints the digest: an unchanged path, a rewritten one
+  // and one a call removed each have to read differently, or a write that changed bytes can pass as no write at all.
+  const before = new Map([["a.md", "1"], ["b.md", "2"], ["c.md", "3"]]);
+  const after = new Map([["a.md", "1"], ["b.md", "9"], ["d.md", "4"]]);
+  expect(changes(before, after)).toEqual(["b.md=9", "c.md=removed", "d.md=4"]);
+  expect(changes(before, before)).toEqual([]);
 });
 
 test("the six rows the measured builds produce are the ones the receipt cites", () => {
