@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+- Requires Bun 1.5.0 or later; CI and `@types/bun` pin 1.5.0, and the declared floor, the `vmem` startup guard and the setup docs move with it (#452).
+- Development: the skills-mine test fixtures pin the capture clock, so the capture store's 90-day retention cannot evict their dated rows (#454).
+
 ## [0.25.0] - 2026-12-16
 
 - N-1: 0.24.1 and 0.25.0 share the note and spec index files, the proposal store and archive format, the enrichment sidecar format and config format 7, so both can run against the same vmem home in either order. 0.25.0 adds the CLI `vmem proposal list --recovery` and `vmem enrichment prune --cursor` options, the optional MCP `vmem_proposal_list` `recovery` argument, and `coverage` and `nextCursor` in prune JSON; 0.24.1 refuses those options and does not accept a 0.25.0 prune cursor. The enrichment prune fingerprint changed, so a prune preview made by one version is refused as stale by the other: preview again with the version that confirms. Other MCP tool names and arguments are unchanged.
