@@ -1,7 +1,7 @@
 // From the repo, compile both entries and move the binaries into an empty directory:
-// bun compile bin/vmem.js src/ui/inbox-worker.ts --asset skills --outfile <stage>/vmem
-// bun compile test/compiled-workers.ts src/ui/inbox-worker.ts --outfile <stage>/probe
-// Run ./probe ./vmem there. The console needs a separate caller because it is a plugin, not a CLI command.
+// bun build --compile --aot bin/vmem.js src/ui/inbox-worker.ts --asset skills --outfile <stage>/vmem
+// bun build --compile --aot test/compiled-workers.ts src/ui/inbox-worker.ts --outfile <stage>/probe
+// Run ./probe ./vmem there. The console plugin needs a separate caller.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -55,6 +55,9 @@ try {
   const rows = await runInboxSource(home, { kind: "candidates" }).result;
   assert.deepEqual(rows.items, []);
   assert.equal(rows.more, 0);
+  // Require an error from inside the worker as a control for the empty result.
+  writeFileSync(join(home, "vmem.config.json"), "{");
+  await assert.rejects(runInboxSource(home, { kind: "candidates" }).result, /invalid JSON/);
   console.log("compiled gitlink and inbox workers: ok");
 } finally {
   rmSync(root, { recursive: true, force: true });

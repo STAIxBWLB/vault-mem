@@ -30,6 +30,27 @@ vmem --version
 
 Keep `$HOME/.local/bin` on `PATH`. If another copy takes precedence, check its location before updating. Use `asuite update vmem` for the Suite-managed copy. Preview MCP registration with `asuite sync --tools vmem --hosts claude` and add `--apply` only after review. Register your vault separately.
 
+## Compiled executables
+
+The [release page](https://github.com/STAIxBWLB/vault-mem/releases) lists the assets available for each version. For a release with compiled executables, download the archive and checksum for your platform into an empty directory.
+
+| Platform | Target | [#453 measurement](docs/evidence/261219-aot-measure.json) |
+|---|---|---|
+| macOS on Apple silicon | `aarch64-apple-darwin` | Passed |
+| Linux x64 (glibc) | `x86_64-unknown-linux-gnu` | Passed |
+
+Each pair shares the name `vmem-v<version>-<target>` with the suffixes `.tar.gz` and `.sha256`. Verify the checksum before extracting the single `vmem` executable.
+
+```sh
+shasum -a 256 -c vmem-v*.sha256 &&
+  tar -xzf vmem-v*.tar.gz &&
+  ./vmem --version
+```
+
+The compiled CLI includes its runtime and skills. `vmem setup` registers the executable itself for MCP. Console plugin registration still requires the npm installation (JIT), including the copy managed by Suite. Compiled `--undo` leaves that plugin in place and prints the owning installation's removal command.
+
+Suite selects compiled assets once its catalog enables them for vmem. On other targets, or when an asset is missing, Suite uses the npm entry with Bun. Both measured targets met the latency thresholds for search, show and MCP startup on the synthetic vault.
+
 ## Quickstart
 
 ```sh
