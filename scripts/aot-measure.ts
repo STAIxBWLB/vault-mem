@@ -115,8 +115,11 @@ const strings = (value: unknown) => Array.isArray(value) && value.every(item => 
 // that both arms agreed while its own rows say otherwise.
 function evidenceOf(name: string, record: Record<string, unknown>): boolean {
   const checkAot = record.checkAot as Record<string, unknown> | undefined;
-  if (!checkAot || !object(checkAot) || !Array.isArray(checkAot.findings) || !finite(checkAot.status)) {
-    throw new Error(`${name} carries no bun check --aot result`);
+  // AC1 asks what `bun check --aot` reported, so a record whose checker failed, or whose raw output was dropped, is not
+  // evidence of anything: merging it would publish a receipt with a passing gate behind a broken check.
+  if (!checkAot || !object(checkAot) || !Array.isArray(checkAot.findings) || checkAot.status !== 0 ||
+    typeof checkAot.output !== "string") {
+    throw new Error(`${name} carries no successful bun check --aot result with its raw output`);
   }
   for (const row of checkAot.findings) {
     if (!object(row) || typeof row.code !== "string" || !FINDING_CLASSES.includes(String(row.class))) {
@@ -126,7 +129,7 @@ function evidenceOf(name: string, record: Record<string, unknown>): boolean {
   const build = record.build as Record<string, unknown> | undefined;
   for (const arm of ["plain", "asset"] as const) {
     const entry = build?.[arm] as Record<string, unknown> | undefined;
-    if (!object(entry) || !finite(entry.status) || !finite(entry.bytes)) throw new Error(`${name} carries no ${arm} build`);
+    if (!object(entry) || entry.status !== 0 || !finite(entry.bytes)) throw new Error(`${name} carries no successful ${arm} build`);
   }
   const assumptions = record.assumptions;
   if (!Array.isArray(assumptions) || assumptions.length === 0) throw new Error(`${name} carries no assumption rows`);
