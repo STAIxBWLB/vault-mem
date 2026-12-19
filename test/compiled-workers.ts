@@ -1,0 +1,49 @@
+// From the repo, compile both entries and move the binaries into an empty directory:
+// bun compile bin/vmem.js src/ui/inbox-worker.ts --asset skills --outfile <stage>/vmem
+// bun compile test/compiled-workers.ts src/ui/inbox-worker.ts --outfile <stage>/probe
+// Run ./probe ./vmem there. The console needs a separate caller because it is a plugin, not a CLI command.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { addSpec } from "../src/registry.ts";
+import { specGit } from "../src/spec-git.ts";
+import { runInboxSource } from "../src/ui/inbox.ts";
+
+assert(Bun.isStandaloneExecutable && process.argv[2], "run the compiled probe with the moved vmem executable");
+const binary = realpathSync(process.argv[2]);
+const root = realpathSync(mkdtempSync(join(tmpdir(), "vmem-compiled-")));
+try {
+  const repo = join(root, "repo"), home = join(root, "state");
+  const env = { HOME: root, VMEM_HOME: home, AMEM_HOME: join(root, "memory"), AGENTHUB_HOME: join(root, "hub"), PATH: "/usr/bin:/bin" };
+  Object.assign(process.env, env);
+  mkdirSync(repo);
+  const git = (...args: string[]) => specGit(repo, ["-c", "user.name=Synthetic", "-c", "user.email=test@example.invalid", ...args], { env });
+  git("-c", "init.templateDir=", "init", "-q");
+  writeFileSync(join(repo, "SPEC.md"), "---\nid: root\ntype: goal\ntitle: Root\n---\n# Root\n");
+  git("add", "SPEC.md");
+  git("commit", "-qm", "Synthetic root");
+  addSpec(home, { id: "fixture", path: repo, write: "cli", pii: "allow" }, env);
+  for (const input of ["not JSON", "[]", '"../outside"', JSON.stringify("x".repeat(4097))]) {
+    const refused = spawnSync(binary, ["--vmem-spec-gitlinks", repo], { input, env, encoding: "utf8", timeout: 5000 });
+    assert.equal(refused.status, 1);
+    assert.equal(JSON.parse(refused.stdout).code, "IO");
+  }
+  const create = (parent: string) => spawnSync(binary,
+    ["spec", "create", parent + "/child.md", "--id", "child", "--type", "module", "--title", "Child", "--parent", "root", "--json"],
+    { cwd: root, env, encoding: "utf8", timeout: 20000 });
+  git("update-index", "--add", "--cacheinfo", "160000", git("rev-parse", "HEAD").stdout.toString().trim(), "sub");
+  const blocked = create("sub");
+  assert.equal(blocked.status, 1);
+  assert.match(blocked.stdout + blocked.stderr, /crosses or aliases a submodule gitlink/);
+  const allowed = create("local");
+  assert.equal(allowed.status, 0, allowed.stdout + allowed.stderr);
+  assert.equal(JSON.parse(allowed.stdout).changed, true);
+  const rows = await runInboxSource(home, { kind: "candidates" }).result;
+  assert.deepEqual(rows.items, []);
+  assert.equal(rows.more, 0);
+  console.log("compiled gitlink and inbox workers: ok");
+} finally {
+  rmSync(root, { recursive: true, force: true });
+}

@@ -1,6 +1,6 @@
 import { runtimeEnv } from "./runtime.ts";
 import { spawn, spawnSync, type SpawnSyncOptions } from "node:child_process";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { canonicalPath, memoryGitArgv, memoryGitEnv } from "./platform.ts";
 
@@ -60,7 +60,8 @@ export function scanGitlinkAncestors(root: string, ancestors: string[], env: Nod
 export function specGitlinkAncestors(root: string, ancestors: string[], env: NodeJS.ProcessEnv): GitlinkScan {
   // Bun supports detached for spawnSync; the owned-group timeout fixture pins it.
   const options: SpawnSyncOptions & { detached: true } = { input: JSON.stringify(ancestors.at(-1) ?? ""), env, timeout: LIMITS.timeout + 5000, detached: true, maxBuffer: 16 * 1024, stdio: ["pipe", "pipe", "pipe"] };
-  const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url), root], options);
+  const worker = import.meta.dir.startsWith("/$bunfs/") ? "--vmem-spec-gitlinks" : fileURLToPath(import.meta.url);
+  const child = spawnSync(process.execPath, [worker, root], options);
   // The worker owns this process group. Reap descendants even if its event loop
   // could not run the inner timeout (for example during a slow filesystem call).
   if (child.pid) {
@@ -86,9 +87,8 @@ export function specGitlinkAncestors(root: string, ancestors: string[], env: Nod
   }
 }
 
-if (import.meta.main) {
+export async function runGitlinkWorker(root: string | undefined): Promise<void> {
   try {
-    const root = process.argv[2];
     const chunks: Buffer[] = []; let size = 0;
     for await (const chunk of process.stdin) {
       size += chunk.length;
@@ -96,12 +96,17 @@ if (import.meta.main) {
       chunks.push(chunk);
     }
     const deepest: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-    if (!root || typeof deepest !== "string") throw failure("IO", "gitlink scan request is invalid; check the runtime installation before retrying the create");
-    const parts = deepest.split("/");
-    const ancestors = deepest ? parts.map((_, index) => parts.slice(0, index + 1).join("/")) : [];
+    // Bound the decoded path before expanding every prefix. The caller only sends a non-empty relative parent.
+    if (!root || !isAbsolute(root) || typeof deepest !== "string" || Buffer.byteLength(deepest) > 4096 ||
+        /[\\\p{Cc}]/u.test(deepest) || deepest.split("/").some(part => !part || part === "." || part === ".." || part.toLowerCase() === ".git")) {
+      throw failure("IO", "gitlink scan request is invalid; check the runtime installation before retrying the create");
+    }
+    const ancestors = deepest.split("/").map((_, index, parts) => parts.slice(0, index + 1).join("/"));
     console.log(JSON.stringify(await scanGitlinkAncestors(root, ancestors, runtimeEnv())));
   } catch (error) {
     console.log(JSON.stringify({ code: (error as { code?: unknown })?.code === "LIMIT" ? "LIMIT" : "IO", message: error instanceof Error ? error.message : "gitlink scan failed; inspect the Git index before retrying the create" }));
     process.exitCode = 1;
   }
 }
+
+if (import.meta.main) await runGitlinkWorker(process.argv[2]);

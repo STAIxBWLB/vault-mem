@@ -5,7 +5,7 @@ import * as fs from "node:fs";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { consoleManifest, runSetup, SETUP_TARGETS, stableRuntime } from "../src/setup.ts";
+import { consoleManifest, defaultEntry, runSetup, SETUP_TARGETS, stableRuntime } from "../src/setup.ts";
 import { completionDefinitions, completionScript, COMMANDS, help } from "../src/commands-table.ts";
 import { run } from "../src/cli.ts";
 const roots: string[] = [];
@@ -144,6 +144,24 @@ test("undo restores a prior vmem entry and never clobbers a later user edit", ()
   mkdirSync(join(f.files.codex!, ".."), { recursive: true }); writeFileSync(f.files.codex!, toml);
   f.setup("codex", "apply"); f.setup("codex", "undo");
   expect(readFileSync(f.files.codex!, "utf8")).toBe(toml);
+});
+
+test("compiled setup starts itself and can undo without a plugin on disk", () => {
+  const f = fixture(), root = join(f.root, "missing-package");
+  expect(defaultEntry(root, true)).toEqual({ command: process.execPath, args: ["mcp"] });
+  expect(defaultEntry(root, false).args).toEqual(["--smol", join(root, "bin", "vmem.js"), "mcp"]);
+  for (const mode of ["dry-run", "apply"] as const) {
+    const action = consoleManifest(mode, f.env, root, true);
+    expect(action).toMatchObject({ change: "refused", reason: expect.stringMatching(/npm.*Suite/) });
+    expect(existsSync(action.file)).toBe(false);
+  }
+  const undo = () => consoleManifest("undo", f.env, root, true);
+  expect(undo().change).toBe("none");
+  const foreign = consoleManifest("apply", f.env);
+  expect(foreign.change).toBe("add");
+  expect(undo().change).toBe("refused");
+  expect(existsSync(foreign.file)).toBe(true);
+  expect(consoleManifest("undo", f.env, undefined, true).change).toBe("remove");
 });
 
 test("all covers user hosts, malformed and linked configs are refused without writes", () => {

@@ -60,13 +60,15 @@ export function stableRuntime(execPath: string = process.execPath, onPath: strin
 }
 /** The root of the running install: the directory that holds `bin/`, `src/` and `package.json`. */
 const OWN_ROOT = fileURLToPath(new URL("..", import.meta.url));
+const compiledBuild = import.meta.dir.startsWith("/$bunfs/");
 function isSuiteInstall(root: string): boolean {
   const [packages, tool, version, modules, scope, name] = resolve(root).split(sep).slice(-6);
   return packages === "pkgs" && tool === SERVER_NAME && /^\d+\.\d+\.\d+(?:[-+].+)?$/.test(version ?? "")
     && modules === "node_modules" && scope === "@staix" && name === "vault-mem";
 }
 
-export function defaultEntry(root: string = OWN_ROOT): McpEntry {
+export function defaultEntry(root: string = OWN_ROOT, compiled = compiledBuild): McpEntry {
+  if (compiled) return { command: process.execPath, args: ["mcp"] };
   return { command: stableRuntime(), args: ["--smol", join(root, "bin", "vmem.js"), "mcp"] };
 }
 /**
@@ -111,7 +113,8 @@ export function runSetup(target: string, mode: SetupMode, options: { home: strin
   const targets = target === "all" ? SETUP_TARGETS.filter(t => t !== "agy") : [target as SetupTarget];
   const report: SetupReport = { mode, applied: false, entry, ...(root ? { root } : {}), actions: [], skills: [], notes: [
     "Registers the stdio server `vmem mcp`; restart the host session to load it.",
-    "Writes the acon console plugin manifest ($AGENTHUB_HOME/console/plugins/vmem.json); re-run setup after upgrading vmem.",
+    compiledBuild ? "The console plugin requires the npm package or Suite install." :
+      "Writes the acon console plugin manifest ($AGENTHUB_HOME/console/plugins/vmem.json); re-run setup after upgrading vmem.",
   ] };
   if (target === "all") report.notes.push("`all` covers user-level hosts; run `vmem setup agy` inside a workspace for Antigravity.");
   for (const name of targets) {
@@ -190,13 +193,15 @@ export function runSetup(target: string, mode: SetupMode, options: { home: strin
 }
 
 /** The acon plugin manifest: `{api, tool, module, sha256}` in the family home, dir 0700 and file 0600 as acon requires. */
-export function consoleManifest(mode: SetupMode, env: NodeJS.ProcessEnv = runtimeEnv(), root: string = OWN_ROOT): ConsoleAction {
+export function consoleManifest(mode: SetupMode, env: NodeJS.ProcessEnv = runtimeEnv(), root: string = OWN_ROOT, compiled = compiledBuild): ConsoleAction {
   const family = env.AGENTHUB_HOME?.trim() ? resolve(env.AGENTHUB_HOME) : join(env.HOME?.trim() || homedir(), ".agenthub");
   const dir = join(family, "console", "plugins"), file = join(dir, "vmem.json");
   const module = join(root, "src", "ui", "plugin.ts");
   const action: ConsoleAction = { file, module, change: "none" };
+  if (compiled && mode !== "undo") {
+    return { ...action, change: "refused", reason: "The compiled executable has no console plugin on disk. Run setup from the npm package or use Suite to register it." };
+  }
   try {
-    const next = { api: 1, tool: "vmem", module, sha256: createHash("sha256").update(readFileSync(module)).digest("hex") };
     // Apply acon's own loader rules (agent-console scanPlugins): the directory and manifest must be real, owned by you
     // and not writable by others. Kinds and owners are refused here; modes are fixed on apply.
     for (const [path, kind] of [[dir, "directory"], [file, "file"]] as const) {
@@ -212,6 +217,7 @@ export function consoleManifest(mode: SetupMode, env: NodeJS.ProcessEnv = runtim
       if (current.module !== module) { action.change = "refused"; action.reason = "manifest points at another vmem install; left as is"; return action; }
       unlinkSync(file); action.change = "remove"; return action;
     }
+    const next = { api: 1, tool: "vmem", module, sha256: createHash("sha256").update(readFileSync(module)).digest("hex") };
     const loose = (path: string, want: number) => { try { return (lstatSync(path).mode & 0o777) !== want; } catch { return false; } };
     const modesOk = !loose(dir, 0o700) && !loose(file, 0o600);
     if (isDeepStrictEqual(current, next) && modesOk) { action.change = "unchanged"; return action; }
