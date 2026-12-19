@@ -18,6 +18,18 @@ try {
   const repo = join(root, "repo"), home = join(root, "state");
   const env = { HOME: root, VMEM_HOME: home, AMEM_HOME: join(root, "memory"), AGENTHUB_HOME: join(root, "hub"), PATH: "/usr/bin:/bin" };
   Object.assign(process.env, env);
+  const pkg = join(root, "package"), tools = join(root, "tools");
+  mkdirSync(join(pkg, "bin"), { recursive: true });
+  writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "@staix/vault-mem", version: "1.0.0" }));
+  writeFileSync(join(pkg, "bin/vmem.js"), "");
+  mkdirSync(tools);
+  const preview = () => spawnSync(binary, ["setup", "jcode", "--root", pkg, "--json"],
+    { env: { ...env, PATH: tools }, encoding: "utf8", timeout: 5000 });
+  assert.notEqual(preview().status, 0);
+  writeFileSync(join(tools, "bun"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+  const selected = preview();
+  assert.equal(selected.status, 0, selected.stderr);
+  assert.deepEqual(JSON.parse(selected.stdout).entry, { command: join(tools, "bun"), args: ["--smol", join(pkg, "bin/vmem.js"), "mcp"] });
   mkdirSync(repo);
   const git = (...args: string[]) => specGit(repo, ["-c", "user.name=Synthetic", "-c", "user.email=test@example.invalid", ...args], { env });
   git("-c", "init.templateDir=", "init", "-q");

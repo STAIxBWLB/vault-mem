@@ -67,9 +67,14 @@ function isSuiteInstall(root: string): boolean {
     && modules === "node_modules" && scope === "@staix" && name === "vault-mem";
 }
 
-export function defaultEntry(root: string = OWN_ROOT, compiled = compiledBuild): McpEntry {
-  if (compiled) return { command: process.execPath, args: ["mcp"] };
-  return { command: stableRuntime(), args: ["--smol", join(root, "bin", "vmem.js"), "mcp"] };
+export function defaultEntry(root?: string, compiled = compiledBuild): McpEntry {
+  if (compiled && root === undefined) return { command: process.execPath, args: ["mcp"] };
+  // An explicit --root selects an on-disk package. The compiled process is not a Bun interpreter.
+  const command = compiled ? Bun.which("bun") : stableRuntime();
+  if (!command || (compiled && realpathSync(command) === realpathSync(process.execPath))) {
+    throw new Error("setup: --root needs a Bun interpreter on PATH. Install Bun or omit --root to register this executable.");
+  }
+  return { command, args: ["--smol", join(root ?? OWN_ROOT, "bin", "vmem.js"), "mcp"] };
 }
 /**
  * A vault-mem install root to register, such as `<install>/releases/<version>/`. It is resolved to its real
@@ -104,16 +109,17 @@ function retireLegacyReceipt(action: SetupAction, file: string): void {
  * the `vmem` server entry and records the prior value. Undo restores that prior value only while the
  * entry is still the one setup installed; a later user edit is left alone and reported as refused.
  */
-export function runSetup(target: string, mode: SetupMode, options: { home: string; env?: NodeJS.ProcessEnv; cwd?: string; entry?: McpEntry; root?: string }): SetupReport {
+export function runSetup(target: string, mode: SetupMode, options: { home: string; env?: NodeJS.ProcessEnv; cwd?: string; entry?: McpEntry; root?: string }, compiled = compiledBuild): SetupReport {
   const env = options.env ?? runtimeEnv(), root = options.root === undefined ? undefined : installRoot(options.root);
-  const entry = options.entry ?? defaultEntry(root?.path);
+  const entry = options.entry ?? defaultEntry(compiled && mode === "undo" ? undefined : root?.path, compiled);
+  const undonePlugins = new Set<string>();
   if (target !== "all" && !(SETUP_TARGETS as readonly string[]).includes(target)) throw new Error(`setup: unknown target ${target}; use ${SETUP_TARGETS.join("|")}|all`);
   if (!isAbsolute(entry.command) || entry.args.some(arg => arg.includes("\0"))) throw new Error("setup: MCP command must be absolute");
   const receiptDir = resolve(options.home, "setup");
   const targets = target === "all" ? SETUP_TARGETS.filter(t => t !== "agy") : [target as SetupTarget];
   const report: SetupReport = { mode, applied: false, entry, ...(root ? { root } : {}), actions: [], skills: [], notes: [
     "Registers the stdio server `vmem mcp`; restart the host session to load it.",
-    compiledBuild ? "The console plugin requires the npm package or Suite install." :
+    compiled ? "The console plugin requires the npm package or Suite install." :
       "Writes the acon console plugin manifest ($AGENTHUB_HOME/console/plugins/vmem.json); re-run setup after upgrading vmem.",
   ] };
   if (target === "all") report.notes.push("`all` covers user-level hosts; run `vmem setup agy` inside a workspace for Antigravity.");
@@ -134,7 +140,19 @@ export function runSetup(target: string, mode: SetupMode, options: { home: strin
         throw new EntryRefusal(plan.code, plan.reason, { file: plan.file });
       }
       if (mode === "undo") {
+        // Bind the prior JIT plugin path to the entry actually undone, even if the host changed after preview.
+        const current = compiled && !root && plan.change === "remove" ? plan.current : undefined;
+        const installed = current && typeof current === "object" && !Array.isArray(current)
+          ? planEntry({ ...selection, entry: current as Record<string, unknown> }) : undefined;
         const undone = undoEntry({ ...selection, receiptDir });
+        if (undone.change !== "unchanged" && installed?.change === "unchanged" && installed.intent === undone.intent && installed.entry) {
+          const { command, args } = installed.entry;
+          const argv = Array.isArray(command) ? command.slice(1) : args;
+          if (Array.isArray(argv) && argv.length === 3 && argv[0] === "--smol" && argv[2] === "mcp" &&
+              typeof argv[1] === "string" && isAbsolute(argv[1]) && argv[1].endsWith("/bin/vmem.js")) {
+            undonePlugins.add(join(dirname(dirname(argv[1])), "src", "ui", "plugin.ts"));
+          }
+        }
         action.file = undone.file;
         action.change = undone.change === "restored" ? "restore" : undone.change === "removed" ? "remove" : "none";
         if (undone.code) {
@@ -186,14 +204,14 @@ export function runSetup(target: string, mode: SetupMode, options: { home: strin
       report.skills!.push({ target: name, report: skills });
     } catch (error) { report.skills!.push({ target: name, refused: true, reason: error instanceof Error ? error.message : "skill setup failed; inspect the host configuration" }); }
   }
-  if (suiteManaged.size === 0) report.console = consoleManifest(mode, env, root?.path);
+  if (suiteManaged.size === 0) report.console = consoleManifest(mode, env, root?.path, compiled, undonePlugins);
   else report.notes[1] = "Leaves the shared acon console manifest to asuite; run asuite sync --tools vmem --apply to refresh it.";
   report.applied = mode !== "dry-run" && ([...report.actions, report.console].some(a => a && !["none", "unchanged", "refused"].includes(a.change)) || report.skills!.some(s => s.report?.actions.some(a => ["install", "replace", "remove"].includes(a.change))));
   return report;
 }
 
 /** The acon plugin manifest: `{api, tool, module, sha256}` in the family home, dir 0700 and file 0600 as acon requires. */
-export function consoleManifest(mode: SetupMode, env: NodeJS.ProcessEnv = runtimeEnv(), root: string = OWN_ROOT, compiled = compiledBuild): ConsoleAction {
+export function consoleManifest(mode: SetupMode, env: NodeJS.ProcessEnv = runtimeEnv(), root: string = OWN_ROOT, compiled = compiledBuild, undonePlugins?: ReadonlySet<string>): ConsoleAction {
   const family = env.AGENTHUB_HOME?.trim() ? resolve(env.AGENTHUB_HOME) : join(env.HOME?.trim() || homedir(), ".agenthub");
   const dir = join(family, "console", "plugins"), file = join(dir, "vmem.json");
   const module = join(root, "src", "ui", "plugin.ts");
@@ -214,7 +232,10 @@ export function consoleManifest(mode: SetupMode, env: NodeJS.ProcessEnv = runtim
     const current = text === null ? undefined : JSON.parse(text) as Record<string, unknown>;
     if (mode === "undo") {
       if (!current) { action.reason = "no manifest"; return action; }
-      if (current.module !== module) { action.change = "refused"; action.reason = "manifest points at another vmem install; left as is"; return action; }
+      if (compiled && current.api === 1 && current.tool === SERVER_NAME && typeof current.module === "string" && undonePlugins?.has(current.module)) {
+        action.module = current.module;
+      }
+      if (current.module !== action.module) { action.change = "refused"; action.reason = "manifest points at another vmem install; left as is"; return action; }
       unlinkSync(file); action.change = "remove"; return action;
     }
     const next = { api: 1, tool: "vmem", module, sha256: createHash("sha256").update(readFileSync(module)).digest("hex") };

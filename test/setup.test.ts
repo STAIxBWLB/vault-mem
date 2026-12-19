@@ -148,7 +148,7 @@ test("undo restores a prior vmem entry and never clobbers a later user edit", ()
 
 test("compiled setup starts itself and can undo without a plugin on disk", () => {
   const f = fixture(), root = join(f.root, "missing-package");
-  expect(defaultEntry(root, true)).toEqual({ command: process.execPath, args: ["mcp"] });
+  expect(defaultEntry(undefined, true)).toEqual({ command: process.execPath, args: ["mcp"] });
   expect(defaultEntry(root, false).args).toEqual(["--smol", join(root, "bin", "vmem.js"), "mcp"]);
   for (const mode of ["dry-run", "apply"] as const) {
     const action = consoleManifest(mode, f.env, root, true);
@@ -161,7 +161,27 @@ test("compiled setup starts itself and can undo without a plugin on disk", () =>
   expect(foreign.change).toBe("add");
   expect(undo().change).toBe("refused");
   expect(existsSync(foreign.file)).toBe(true);
-  expect(consoleManifest("undo", f.env, undefined, true).change).toBe("remove");
+});
+
+test.each(["jcode", "opencode"])("compiled undo matches only the JIT installation removed from %s", host => {
+  const f = fixture(), pkg = join(f.root, "release"), options = { home: f.state, env: f.env };
+  mkdirSync(join(pkg, "bin"), { recursive: true });
+  mkdirSync(join(pkg, "src/ui"), { recursive: true });
+  writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "@staix/vault-mem", version: "1.0.0" }));
+  writeFileSync(join(pkg, "bin/vmem.js"), "");
+  writeFileSync(join(pkg, "src/ui/plugin.ts"), "");
+  const apply = () => runSetup(host, "apply", { ...options, root: pkg });
+  const installed = apply();
+  expect(installed.console?.change).toBe("add");
+  const undo = () => runSetup(host, "undo", options, true);
+  expect(undo()).toMatchObject({ actions: [{ change: "remove" }], console: { change: "remove", module: installed.console!.module } });
+  expect(existsSync(installed.console!.file)).toBe(false);
+  apply();
+  const file = installed.console!.file;
+  const foreign = { ...JSON.parse(readFileSync(file, "utf8")), module: join(f.root, "other/src/ui/plugin.ts") };
+  writeFileSync(file, JSON.stringify(foreign));
+  expect(undo().console?.change).toBe("refused");
+  expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(foreign);
 });
 
 test("all covers user hosts, malformed and linked configs are refused without writes", () => {
