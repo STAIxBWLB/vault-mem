@@ -2,8 +2,13 @@
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-20
+
+- N-1: 0.25.0 and 0.26.0 share the note and spec index files, the proposal store and archive format, the enrichment sidecar format and config format 7, so both can run against the same vmem home in either order. CLI commands and MCP tool names and arguments are unchanged. 0.26.0 requires Bun 1.5.0 or later, which 0.25.0 also accepts. A compiled 0.26.0 executable registers itself as the `vmem` MCP command; the npm installation of either version registers its Bun entry.
+
 - GitHub releases include a standalone `vmem` archive and SHA-256 checksum for macOS arm64 and Linux x64. The compiled CLI registers itself for MCP. Console plugins still use the npm or Suite installation (#455).
 - Requires Bun 1.5.0 or later; CI and `@types/bun` pin 1.5.0, and the declared floor, the `vmem` startup guard and the setup docs move with it (#452).
+- Development: `bun scripts/aot-measure.ts` measures a compiled vmem against the JIT CLI and MCP server, and its `--check` mode compares their outputs; the release build runs `--check` before packaging (#453, #455).
 - Development: the skills-mine test fixtures pin the capture clock, so the capture store's 90-day retention cannot evict their dated rows (#454).
 
 ## [0.25.0] - 2026-12-16
