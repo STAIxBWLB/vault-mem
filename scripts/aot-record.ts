@@ -176,7 +176,10 @@ export const CHECK_CLASS: Record<string, { kind: string; because: string }> = {
 // only the located shape dropped that error, so a transcript holding it classified as clean and merged under status 0.
 export const blankCheckOutput = (output: string): boolean => output.trim() === "";
 export function classifyCheck(output: string): { findings: CheckFinding[]; totalLines: number } {
-  const lines = output.split("\n");
+  // Either terminator is a line ending: a text read on Windows ends its lines in CRLF, and splitting on LF alone left the
+  // carriage return on every line, so neither diagnostic pattern matched and a transcript holding an error classified as
+  // clean while its own count of nonblank lines still included it.
+  const lines = output.split("\n").map(line => line.replace(/\r+$/, ""));
   const groups = new Map<string, { code: string; severity: string; count: number; files: string[]; example: string }>();
   const add = (code: string, severity: string, file: string, example: string) => {
     const group = groups.get(code) ?? { code, severity, count: 0, files: [], example };
@@ -194,6 +197,15 @@ export function classifyCheck(output: string): { findings: CheckFinding[]; total
   const findings = [...groups.values()].map(group => ({ ...group,
     class: CHECK_CLASS[group.code]?.kind ?? "unclassified", because: CHECK_CLASS[group.code]?.because ?? "" }));
   return { findings, totalLines: lines.filter(line => line.trim() !== "").length };
+}
+
+// A state or vault file is read as text only when its bytes decode strictly. A replacement-character decode would report
+// two different byte sequences as the same text, so a file this refuses is hashed by its bytes instead of by a reading of
+// it. The byte-order mark is preserved: TextDecoder drops it unless `ignoreBOM` is set, and dropping it made a rewrite
+// that only added the marker hash exactly as the file it replaced.
+export const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+export function decodeText(bytes: Uint8Array): string | undefined {
+  try { return STRICT_UTF8.decode(bytes); } catch { return undefined; }
 }
 
 // Masking covers paths and times only, and the table lives here so a test imports the shapes the run applies. `$bunfs`
@@ -217,16 +229,53 @@ export function maskText(text: string, substitutions: [string, string][]): strin
 // One rule for every MCP frame, whether it arrives while a call is pending or after stdin closes: a line is either a
 // response carrying a numeric id, or a notification naming a method with no result. A result that answers no id is a
 // frame this session never asked for, so a server printing one beside its answers is named instead of skipped.
+//
+// A notification's envelope is checked too: `params` is an object or an array when it is there at all, so a server that
+// sends a string there is named instead of read as a well-formed notification this session never solicited.
 export function frameProblem(line: string): string | undefined {
   let message: unknown;
   try { message = JSON.parse(line); } catch { return "is not JSON"; }
   if (message === null || typeof message !== "object" || Array.isArray(message)) return "is not a JSON-RPC 2.0 object";
-  const frame = message as { jsonrpc?: unknown; id?: unknown; method?: unknown; result?: unknown; error?: unknown };
+  const frame = message as { jsonrpc?: unknown; id?: unknown; method?: unknown; params?: unknown; result?: unknown; error?: unknown };
   if (frame.jsonrpc !== "2.0") return "is not JSON-RPC 2.0";
   if (frame.id !== undefined) return typeof frame.id === "number" ? undefined : "carries an id that is not a number";
   if (typeof frame.method !== "string") return "answers no id and names no method";
   if (frame.result !== undefined || frame.error !== undefined) {
     return `names ${JSON.stringify(frame.method)} and carries a result without an id`;
+  }
+  if (frame.params !== undefined && !object(frame.params) && !Array.isArray(frame.params)) {
+    return `names ${JSON.stringify(frame.method)} and carries params that are not an object`;
+  }
+  return undefined;
+}
+
+// A client reads a server's capabilities before it asks for a tool list, so the initialize answer is evidence in its own
+// right: the result must carry the revision this session asked for, announce `capabilities.tools` as an object (not an
+// array, which JSON Schema's `type: object` refuses), name `listChanged` as a boolean when it is there, and name a
+// `serverInfo` with a string name and version. tools/list is asked only after this passes, so a server whose answer a
+// client would reject is never judged on a table it should not have been asked for.
+export function initializeProblem(message: unknown, revision: string): string | undefined {
+  if (!object(message)) return "is not a JSON-RPC 2.0 object";
+  const frame = message as { jsonrpc?: unknown; error?: unknown; result?: unknown };
+  if (frame.jsonrpc !== "2.0") return "is not JSON-RPC 2.0";
+  if (frame.error !== undefined) return "carries an error";
+  if (!object(frame.result)) return "carries no result object";
+  const result = frame.result as { protocolVersion?: unknown; capabilities?: unknown; serverInfo?: unknown };
+  if (result.protocolVersion !== revision) {
+    return `names protocolVersion ${JSON.stringify(result.protocolVersion)} instead of ${JSON.stringify(revision)}`;
+  }
+  if (!object(result.capabilities)) return "names no capabilities object";
+  const tools = (result.capabilities as { tools?: unknown }).tools;
+  if (tools === undefined) return "announces no capabilities.tools";
+  if (!object(tools)) return "names capabilities.tools as something other than an object";
+  const listChanged = (tools as { listChanged?: unknown }).listChanged;
+  if (listChanged !== undefined && typeof listChanged !== "boolean") {
+    return `names capabilities.tools.listChanged as ${typeof listChanged} instead of a boolean`;
+  }
+  if (!object(result.serverInfo)) return "names no serverInfo object";
+  const info = result.serverInfo as { name?: unknown; version?: unknown };
+  if (typeof info.name !== "string" || typeof info.version !== "string") {
+    return "names a serverInfo without a string name and version";
   }
   return undefined;
 }

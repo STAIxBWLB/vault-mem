@@ -19,8 +19,8 @@ import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, rea
 import { arch, cpus, platform, release, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { ASSUMPTION_IDS, EQUIVALENCE_CALLS, GATED_OPS, GATE_VERDICT_OPS, MCP_CALLS, MCP_SEARCH_LIMIT, MCP_WARMUP,
-  MIN_RUNS, TIMED_OPS, assumptionOutcome, blankCheckOutput, callEnd, changes, classifyCheck, derive, frameProblem,
-  howEnded, maskText, mergeRecords, pct, readPlatformRecord,
+  MIN_RUNS, TIMED_OPS, assumptionOutcome, blankCheckOutput, callEnd, changes, classifyCheck, decodeText, derive, frameProblem,
+  howEnded, initializeProblem, maskText, mergeRecords, pct, readPlatformRecord,
   type CheckFinding, type PlatformRecord, type Probes, type Sample } from "./aot-record.ts";
 
 const USAGE = ["usage:", "  bun scripts/aot-measure.ts [--runs N] [--warmup N] [--out FILE.json] [--keep-stage]",
@@ -301,10 +301,10 @@ function dropVolatile(text: string): string {
   return text;
 }
 
-// A file below the bound is read as text and masked before hashing; past it, or when it is not UTF-8, its bytes are
-// hashed in bounded chunks so neither a large file nor an invalid sequence has to be held whole.
+// A file below the bound is read as text and masked before hashing; past it, or when its bytes are not UTF-8, its bytes
+// are hashed in bounded chunks so neither a large file nor an invalid sequence has to be held whole. `decodeText` comes
+// from scripts/aot-record.ts, so the decoder a test pins is the one this walk reads with.
 const SNAPSHOT_TEXT_LIMIT = 4 * 1024 * 1024, HASH_CHUNK = 1024 * 1024;
-const decodeStrict = new TextDecoder("utf-8", { fatal: true });
 function digestBytes(path: string): string {
   const hash = createHash("sha256"), chunk = Buffer.alloc(HASH_CHUNK), fd = openSync(path, "r");
   try {
@@ -334,7 +334,8 @@ function snapshot(fx: Fixture): Map<string, string> {
         // bytes too: a replacement-character decode would report two different byte sequences as the same text.
         let body: string | undefined;
         if (statSync(path).size <= SNAPSHOT_TEXT_LIMIT) {
-          try { body = mask(decodeStrict.decode(readFileSync(path)), fx); } catch { /* not UTF-8: the bytes are the record */ }
+          const text = decodeText(readFileSync(path));
+          if (text !== undefined) body = mask(text, fx);
         }
         const digest = body === undefined ? digestBytes(path) : createHash("sha256").update(body).digest("hex").slice(0, 16);
         files.set(mask(path, fx), body === undefined ? `unmasked:${digest}` : digest);
@@ -588,19 +589,21 @@ function assumptionRows(jit: Probes, plain: Probes, asset: Probes) {
 // The running interpreter answers its own version without a child process, so this header field costs no unbounded call.
 const bunVersion = Bun.version;
 // A remote mirror carries no .git, so the caller names the commit there. The lookup that replaces it is bounded like
-// every other call this script makes, and a failure stops the run: an empty commit would title a receipt nothing points
-// back to, and the receipt is what a later reader measures to.
-const commit = process.env.AOT_MEASURE_COMMIT ?? (() => {
+// every other call this script makes, and its failure is recorded rather than thrown: --check is dispatched below this
+// line, so a throw here wrote no receipt at all and a previous success at the same path stayed in place. A measurement
+// still stops on it, because an empty commit would title a receipt nothing points back to, and --check reports it as a
+// failing row beside a `commitProblem` field.
+const lookup = process.env.AOT_MEASURE_COMMIT === undefined ? (() => {
   const result = sh(["git", "rev-parse", "HEAD"], ROOT, undefined, CALL_DEADLINE_MS);
-  if (result.status !== 0) {
-    throw new Error(`git rev-parse HEAD ${howEnded(result)}: ${result.stderr.trim() || "no stderr"} ` +
-      "(--merge needs the commit a record was measured at; set AOT_MEASURE_COMMIT on a tree without .git)");
-  }
-  return result.stdout.trim();
-})();
+  return result.status === 0
+    ? { commit: result.stdout.trim() }
+    : { problem: `git rev-parse HEAD ${howEnded(result)}: ${result.stderr.trim() || "no stderr"}` };
+})() : { commit: process.env.AOT_MEASURE_COMMIT };
+const commit = lookup.commit, commitProblem = lookup.problem;
 const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { version: string };
 const header = { schema: 1, issue: 453, measuredAt: new Date().toISOString(), platform: platform(), arch: arch(),
-  cpus: cpus().length, kernel: release(), commit, version: pkg.version, bun: bunVersion, runs: RUNS, warmup: WARMUP,
+  cpus: cpus().length, kernel: release(), ...(commit === undefined ? {} : { commit }), version: pkg.version, bun: bunVersion,
+  runs: RUNS, warmup: WARMUP,
   fixture: { kind: "synthetic", notes: PROBES ? 0 : NOTES, bodiesPrivate: false, generator: "scripts/aot-measure.ts, note recipe from scripts/release-performance.ts" },
   variants: { jit: "bun --smol bin/vmem.js (the shebang's command)", aot: "bun compile bin/vmem.js, moved out of its build tree" } };
 
@@ -615,6 +618,13 @@ function fail(stage: string, detail: Record<string, unknown>, message: string): 
 if (CHECK) {
   await checkMode();
   process.exit(0);
+}
+// Nothing else may run on a checkout whose commit could not be read: --merge refuses a record without one, so the run
+// stops here and its receipt names the lookup that failed and the override that replaces it.
+if (commit === undefined) {
+  fail("metadata", { commitProblem },
+    `${commitProblem ?? "git rev-parse HEAD printed no commit"}\n--merge needs the commit a record was measured at; ` +
+    "set AOT_MEASURE_COMMIT on a tree without .git and run again");
 }
 const check = readCheck();
 checkAot = check;
@@ -771,14 +781,11 @@ async function mcpToolsList(variant: Variant, fx: Fixture): Promise<{ status: nu
         params: { protocolVersion: revision, capabilities: {}, clientInfo: { name: "aot-check", version: "1" } } });
       const ready = await answer("initialize", 1);
       // A client reads the capabilities before it asks, so the answer has to name them: the revision alone let a server
-      // that never said it serves tools pass this step and be judged on a table it should not have been asked for.
-      const announced = ready.result?.capabilities as { tools?: unknown } | undefined;
-      const info = ready.result?.serverInfo as { name?: unknown; version?: unknown } | undefined;
-      if (ready.jsonrpc !== "2.0" || ready.error !== undefined || ready.result?.protocolVersion !== revision ||
-        announced === null || typeof announced !== "object" || typeof announced.tools !== "object" || announced.tools === null ||
-        info === null || typeof info !== "object" || typeof info.name !== "string" || typeof info.version !== "string") {
-        throw new Error(`vmem mcp (${variant}) answered initialize with ${JSON.stringify(ready).slice(0, 300)} instead of a ` +
-          `JSON-RPC 2.0 result for ${revision} announcing capabilities.tools and serverInfo`);
+      // that never said it serves tools pass this step and be judged on a table it should not have been asked for. The
+      // fields that answer has to hold are `initializeProblem`'s, so the rule a test pins is the rule this asks under.
+      const problem = initializeProblem(ready, revision);
+      if (problem !== undefined) {
+        throw new Error(`vmem mcp (${variant}) answered initialize so that it ${problem}: ${JSON.stringify(ready).slice(0, 300)}`);
       }
       send({ jsonrpc: "2.0", method: "notifications/initialized" });
       send({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
@@ -898,19 +905,51 @@ async function checkMode(): Promise<void> {
     const note = patchArgs[2]!, noteRel = `notes/${note}.md`;
     const noteFile = (variant: Variant) => join(pairs[variant].vault, noteRel);
     const flag = (name: string) => patchArgs[patchArgs.indexOf(name) + 1]!;
-    const noteNow = (variant: Variant) => existsSync(noteFile(variant)) ? readFileSync(noteFile(variant), "utf8") : undefined;
-    const noteBefore: Partial<Record<Variant, string>> = {};
+    // The note is read only as a bounded regular file of the fixture: `existsSync` follows a link, and opening a FIFO at
+    // this path blocks past every deadline the call it follows was held to, so a link, a special entry or a file past the
+    // snapshot's text bound is a named problem the patch row fails on instead of content from outside the fixture.
+    const noteNow = (variant: Variant): { text?: string; problem?: string } => {
+      let entry: ReturnType<typeof lstatSync>;
+      try { entry = lstatSync(noteFile(variant)); } catch { return { problem: `${variant} fixture has no ${noteRel}` }; }
+      if (entry.isSymbolicLink()) return { problem: `${variant}'s ${noteRel} is a symbolic link` };
+      if (!entry.isFile()) return { problem: `${variant}'s ${noteRel} is not a regular file` };
+      if (entry.size > SNAPSHOT_TEXT_LIMIT) {
+        return { problem: `${variant}'s ${noteRel} is ${String(entry.size)} bytes, past the ${String(SNAPSHOT_TEXT_LIMIT)}-byte text bound` };
+      }
+      return { text: readFileSync(noteFile(variant), "utf8") };
+    };
+    const noteBefore: Partial<Record<Variant, string>> = {}, unreadable: string[] = [];
     for (const variant of VARIANTS) {
-      const text = noteNow(variant);
-      if (text !== undefined) noteBefore[variant] = text;
+      const read = noteNow(variant);
+      if (read.text !== undefined) noteBefore[variant] = read.text;
+      else unreadable.push(read.problem ?? `${variant} fixture has no ${noteRel}`);
     }
-    verdict(`${noteRel} exists in both fixtures before the patch`, noteBefore.jit !== undefined && noteBefore.aot !== undefined,
-      VARIANTS.filter(variant => noteBefore[variant] === undefined)
-        .map(variant => `${variant} fixture has no ${noteRel}`).join("; "));
+    verdict(`${noteRel} is a regular file in both fixtures before the patch`, unreadable.length === 0, unreadable.join("; "));
+    // The patch is the one write, and src/writer.ts stamps every authored write with the local calendar date
+    // (`stampContentChanges` takes it from `localDate`), so a pair of calls that straddles local midnight writes two
+    // different dates into two notes that are otherwise identical: each arm's receipt still hashes its own note, and the
+    // pair differs anyway. The day is read around the pair, a pair that crossed it is put back from the text read before
+    // the calls and observed once more, and a rollover that survives that is named as the row's cause.
+    const localDay = (now: Date) => `${String(now.getFullYear())}-${String(now.getMonth() + 1)}-${String(now.getDate())}`;
     for (const args of EQUIVALENCE_CALLS) {
-      const jit = observe("jit", args), aot = observe("aot", args);
+      const day = localDay(new Date());
+      let rollover = "";
+      let jit = observe("jit", args), aot = observe("aot", args);
+      if (args[0] === "patch" && localDay(new Date()) !== day) {
+        const missing = VARIANTS.filter(variant => noteBefore[variant] === undefined);
+        for (const variant of VARIANTS) {
+          const original = noteBefore[variant];
+          if (original !== undefined) writeFileSync(noteFile(variant), original);
+        }
+        if (missing.length > 0) {
+          rollover = `the patch pair crossed local midnight and ${missing.join(" and ")} held no ${noteRel} to restore`;
+        } else {
+          jit = observe("jit", args); aot = observe("aot", args);
+        }
+      }
       observed.set(args.join(" "), { jit, aot });
-      verdict(args.join(" "), differences(jit, aot).length === 0, describeDifference(jit, aot));
+      const detail = [describeDifference(jit, aot), rollover].filter(part => part !== "").join("; ");
+      verdict(args.join(" "), differences(jit, aot).length === 0, detail);
     }
     // A read both entries fail the same way compares equal and proves nothing, so every read call must have exited 0 in
     // both arms, and the two that report counts must report the fixture's: hits from `search`, and the 5,000 notes.
@@ -936,8 +975,9 @@ async function checkMode(): Promise<void> {
       if (observation.status !== 0) return `${variant} ${how(observation)} on the patch: ${observation.stderr.slice(0, 200)}`;
       const original = noteBefore[variant];
       if (original === undefined) return `${variant} had no ${noteRel} before the patch`;
-      const text = noteNow(variant);
-      if (text === undefined) return `${variant} left no ${noteRel} after the patch`;
+      const after = noteNow(variant);
+      if (after.text === undefined) return `${variant} left no readable ${noteRel} after the patch: ${after.problem ?? "unreadable"}`;
+      const text = after.text;
       let receipt: { ok?: unknown; applied?: unknown; changes?: { path?: unknown; beforeSha?: unknown; sha256?: unknown }[] };
       try {
         receipt = JSON.parse(observation.stdout) as typeof receipt;
@@ -995,8 +1035,14 @@ async function checkMode(): Promise<void> {
       const walk = (base: string, prefix: string): void => {
         for (const entry of readdirSync(base, { withFileTypes: true })) {
           const path = join(base, entry.name), rel = `${prefix}${entry.name}`;
-          if (entry.isDirectory()) walk(path, `${rel}/`);
-          else if (entry.isFile()) files.set(rel, createHash("sha256").update(readFileSync(path)).digest("hex"));
+          // A directory is part of the export's shape even when it holds nothing: src/skills-install.ts refuses an empty
+          // nested directory ("skill contains an unexpected empty directory") and reports the skill modified on
+          // reinspection, so a walk that recorded only files passed an extra empty directory as no difference at all.
+          if (entry.isDirectory()) {
+            walk(path, `${rel}/`);
+            files.set(`${rel}/`, "dir");
+            if (readdirSync(path).length === 0) unsupported.push(`${variant} export holds an empty directory at ${rel}/`);
+          } else if (entry.isFile()) files.set(rel, createHash("sha256").update(readFileSync(path)).digest("hex"));
           else unsupported.push(`${variant} export holds ${entry.isSymbolicLink() ? "a symbolic link" : "a special file"} at ${rel}`);
         }
       };
@@ -1124,7 +1170,11 @@ async function checkMode(): Promise<void> {
         for (const entry of readdirSync(dir, { withFileTypes: true })) {
           const path = join(dir, entry.name), rel = path.slice(fx.repo.length + 1);
           if (entry.isDirectory()) {
-            if (path !== gitMeta) walk(path);
+            if (path === gitMeta) continue;
+            walk(path);
+            // A directory is recorded after the walk that entered it, so an empty one is still an entry: a refused create
+            // that left `sub/created` held no file at all, and a listing of files alone called the gitlink untouched.
+            files.set(rel, "dir:");
           } else if (entry.isFile()) files.set(rel, `file:${digestBytes(path)}`);
           else if (entry.isSymbolicLink()) files.set(rel, `link:${readlinkSync(path)}`);
           else files.set(rel, `special:${String(lstatSync(path).mode)}`);
@@ -1136,8 +1186,19 @@ async function checkMode(): Promise<void> {
     const scan = (variant: Variant) => {
       const fx = pairs[variant];
       const git = (...args: string[]) => sh(["git", ...args], fx.repo, fx.env, CALL_DEADLINE_MS);
-      const added = git("update-index", "--add", "--cacheinfo", "160000", git("rev-parse", "HEAD").stdout.trim(), "sub");
-      if (added.status !== 0) throw new Error(`${variant} fixture could not gain a gitlink: ${added.stderr}`);
+      // The revision is looked up on its own: nested in the update-index argument list, a lookup that ran past its
+      // deadline after printing an object ID handed that ID to a call that then succeeded, and the fixture's Git failure
+      // was never named. Each call's own end is reported with its own message.
+      const head = git("rev-parse", "HEAD");
+      if (head.status !== 0) {
+        throw new Error(`${variant} fixture could not read its own HEAD: git rev-parse HEAD ${howEnded(head)}, ` +
+          `${head.stderr.trim() || "no stderr"}`);
+      }
+      const added = git("update-index", "--add", "--cacheinfo", "160000", head.stdout.trim(), "sub");
+      if (added.status !== 0) {
+        throw new Error(`${variant} fixture could not gain a gitlink: git update-index ${howEnded(added)}, ` +
+          `${added.stderr.trim() || "no stderr"}`);
+      }
       // One call, one observation: its own exit, its own streams and its own files. Folding the three calls into one blob
       // let a difference in the refused call hide behind the allowed call's output, and a repository the vault snapshot
       // never walks left every file the calls wrote there outside the evidence.
@@ -1236,9 +1297,14 @@ async function checkMode(): Promise<void> {
   verdict("no compiled executable is left in the package root", !existsSync(stray),
     `${stray} exists; this run builds only in its stage, so remove the leftover with rm ${JSON.stringify(stray)} ` +
     "and check that no step here ran `bun build --compile bin/vmem.js` without --outfile");
+  // The commit lookup runs before this mode is dispatched, so its failure has no throwing handler to land in: it is one
+  // more failing row, and the receipt names it instead of keeping a previous run's success at the same path.
+  verdict("the checkout names the commit it was checked at", commit !== undefined,
+    commitProblem ?? "git rev-parse HEAD printed nothing; set AOT_MEASURE_COMMIT on a tree without .git");
   const failures = checks.filter(check => !check.same);
   writeReceipt(OUT, { schema: 1, issue: 455, checkedAt: new Date().toISOString(), platform: platform(), arch: arch(),
-    commit, version: pkg.version, bun: bunVersion,
+    ...(commit === undefined ? {} : { commit }), ...(commitProblem === undefined ? {} : { commitProblem }),
+    version: pkg.version, bun: bunVersion,
     build: { entries: CHECK_ENTRIES, flags: ["--aot", "--asset", "skills"], ...(built ? { bytes: built.bytes } : {}) },
     checkAot, checks });
   // AC7 asks the receipt and this table to show the stderr rows classified, not only counted, so each finding is a row

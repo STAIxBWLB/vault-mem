@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   ASSUMPTION_IDS, EQUIVALENCE_NAMES, MCP_CALLS, MCP_SEARCH_LIMIT, MCP_WARMUP, MIN_RUNS, TIMED_OPS, assumptionOutcome,
-  callEnd, changes, classifyCheck, derive, frameProblem, howEnded, maskText, mergeRecords, readPlatformRecord, searchBasis,
+  callEnd, changes, classifyCheck, decodeText, derive, frameProblem, howEnded, initializeProblem, maskText, mergeRecords,
+  readPlatformRecord, searchBasis,
   type CheckFinding, type Probes, type Sample, type SessionMetric,
 } from "../scripts/aot-record.ts";
 
@@ -309,6 +310,18 @@ test("classifyCheck reads an entry point the checker cannot find, which names no
     .toEqual(['TS100160 error 1 unclassified 0 Entry point "nope.ts" was not found']);
 });
 
+test("classifyCheck reads output a host wrote with CRLF line endings", () => {
+  // A Windows host ends each line with CRLF, and the carriage return landed at the end of every line the patterns read:
+  // the located shape matched nothing and a clean-looking transcript hid real findings.
+  const located = classifyCheck("src/x.ts(3,9): warning TS100058: RegExp literals cannot be created by AOT.\r\n");
+  expect(located.totalLines).toBe(1);
+  expect(located.findings.map(row => `${row.code} ${row.class}`)).toEqual(["TS100058 fixable in source"]);
+  const bare = classifyCheck('error TS100160: Entry point "nope.ts" was not found\r\n');
+  expect(bare.findings.map(row => `${row.code} ${row.severity} ${row.class} ${row.example}`))
+    .toEqual(['TS100160 error unclassified Entry point "nope.ts" was not found']);
+  expect(classifyCheck(CHECK_OUTPUT.replace(/\n/g, "\r\n")).findings).toEqual(classifyCheck(CHECK_OUTPUT).findings);
+});
+
 test("a record whose raw check output holds an error beside a successful status is refused", () => {
   const output = `${CHECK_OUTPUT}\nerror TS100160: Entry point "nope.ts" was not found`;
   const copy = tamper(build(), record => {
@@ -446,6 +459,44 @@ test("a frame is a response with an id or a notification naming a method, and a 
   expect(frameProblem('{"jsonrpc":"1.0","id":1,"result":{}}')).toBe("is not JSON-RPC 2.0");
   expect(frameProblem('{"jsonrpc":"2.0","id":"one","result":{}}')).toBe("carries an id that is not a number");
   expect(frameProblem("[vmem] warmed the cache")).toBe("is not JSON");
+});
+
+test("a notification's params is an object or an array, and anything else is not an envelope", () => {
+  // `params` is `{}`, `[]` or absent in the notifications a server sends; a string there was read as a well-formed
+  // frame, so a malformed envelope passed as one this session simply had not asked for.
+  expect(frameProblem('{"jsonrpc":"2.0","method":"notifications/x","params":[]}')).toBeUndefined();
+  expect(frameProblem('{"jsonrpc":"2.0","method":"notifications/x"}')).toBeUndefined();
+  expect(frameProblem('{"jsonrpc":"2.0","method":"notifications/x","params":"progress"}'))
+    .toBe('names "notifications/x" and carries params that are not an object');
+  expect(frameProblem('{"jsonrpc":"2.0","method":"notifications/x","params":5}'))
+    .toBe('names "notifications/x" and carries params that are not an object');
+});
+
+test("a strict decode keeps a byte-order mark, and a file whose bytes are not UTF-8 has no text reading", () => {
+  // TextDecoder drops the mark unless `ignoreBOM` is set, and dropping it made a rewrite that only added the marker hash
+  // exactly as the file it replaced. A replacement-character decode would report two byte sequences as one text.
+  const mark = Buffer.from([0xef, 0xbb, 0xbf]);
+  const plain = Buffer.from("id: note\n", "utf8");
+  expect(decodeText(plain)).toBe("id: note\n");
+  expect(decodeText(Buffer.concat([mark, plain]))).toBe("\ufeffid: note\n");
+  expect(decodeText(Buffer.from([0x69, 0x64, 0xff, 0x0a]))).toBeUndefined();
+});
+
+test("initializeProblem reads the capability fields a client requires before it asks for tools", () => {
+  // The measurement asks initialize before tools/list and reads that answer under this rule, so the rule is pinned here
+  // without spawning a server: a tools announcement that is an array, a string flag and a missing serverInfo each fail.
+  const ready = (result: Record<string, unknown>) => ({ jsonrpc: "2.0", id: 1, result });
+  const base = { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "vmem", version: "0.25.0" } };
+  expect(initializeProblem(ready(base), "2025-06-18")).toBeUndefined();
+  expect(initializeProblem(ready({ ...base, capabilities: { tools: [] } }), "2025-06-18"))
+    .toBe("names capabilities.tools as something other than an object");
+  expect(initializeProblem(ready({ ...base, capabilities: { tools: { listChanged: "yes" } } }), "2025-06-18"))
+    .toBe("names capabilities.tools.listChanged as string instead of a boolean");
+  expect(initializeProblem(ready({ ...base, serverInfo: undefined }), "2025-06-18")).toBe("names no serverInfo object");
+  expect(initializeProblem(ready({ ...base, capabilities: {} }), "2025-06-18")).toBe("announces no capabilities.tools");
+  expect(initializeProblem(ready({ ...base, protocolVersion: "2024-11-05" }), "2025-06-18"))
+    .toBe('names protocolVersion "2024-11-05" instead of "2025-06-18"');
+  expect(initializeProblem({ jsonrpc: "2.0", id: 1, error: { code: -1, message: "no" } }, "2025-06-18")).toBe("carries an error");
 });
 
 test("a call that ran past its deadline did not exit, even when Bun answers 0 beside the flag", () => {
