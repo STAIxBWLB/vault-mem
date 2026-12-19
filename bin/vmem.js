@@ -4,6 +4,12 @@ if (!version || Number(version[1]) < 1 || (Number(version[1]) === 1 && Number(ve
   console.error("vmem: Bun >=1.5.0 is required. Install Bun: https://bun.sh");
   process.exit(1);
 }
+// A moved executable cannot launch the source file as a Bun script.
+if (import.meta.dir.startsWith("/$bunfs/") && process.argv[2] === "--vmem-spec-gitlinks") {
+  const { runGitlinkWorker } = await import("../src/spec-gitlinks.ts");
+  await runGitlinkWorker(process.argv.length === 4 ? process.argv[3] : undefined);
+  process.exit(process.exitCode ?? 0);
+}
 let cli;
 try { cli = await import("../src/cli.ts"); }
 catch (error) {

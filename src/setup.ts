@@ -60,14 +60,21 @@ export function stableRuntime(execPath: string = process.execPath, onPath: strin
 }
 /** The root of the running install: the directory that holds `bin/`, `src/` and `package.json`. */
 const OWN_ROOT = fileURLToPath(new URL("..", import.meta.url));
+const compiledBuild = import.meta.dir.startsWith("/$bunfs/");
 function isSuiteInstall(root: string): boolean {
   const [packages, tool, version, modules, scope, name] = resolve(root).split(sep).slice(-6);
   return packages === "pkgs" && tool === SERVER_NAME && /^\d+\.\d+\.\d+(?:[-+].+)?$/.test(version ?? "")
     && modules === "node_modules" && scope === "@staix" && name === "vault-mem";
 }
 
-export function defaultEntry(root: string = OWN_ROOT): McpEntry {
-  return { command: stableRuntime(), args: ["--smol", join(root, "bin", "vmem.js"), "mcp"] };
+export function defaultEntry(root?: string, compiled = compiledBuild): McpEntry {
+  if (compiled && root === undefined) return { command: process.execPath, args: ["mcp"] };
+  // An explicit --root selects an on-disk package. The compiled process is not a Bun interpreter.
+  const command = compiled ? Bun.which("bun") : stableRuntime();
+  if (!command || (compiled && realpathSync(command) === realpathSync(process.execPath))) {
+    throw new Error("setup: --root needs a Bun interpreter on PATH. Install Bun or omit --root to register this executable.");
+  }
+  return { command, args: ["--smol", join(root ?? OWN_ROOT, "bin", "vmem.js"), "mcp"] };
 }
 /**
  * A vault-mem install root to register, such as `<install>/releases/<version>/`. It is resolved to its real
@@ -102,16 +109,17 @@ function retireLegacyReceipt(action: SetupAction, file: string): void {
  * the `vmem` server entry and records the prior value. Undo restores that prior value only while the
  * entry is still the one setup installed; a later user edit is left alone and reported as refused.
  */
-export function runSetup(target: string, mode: SetupMode, options: { home: string; env?: NodeJS.ProcessEnv; cwd?: string; entry?: McpEntry; root?: string }): SetupReport {
+export function runSetup(target: string, mode: SetupMode, options: { home: string; env?: NodeJS.ProcessEnv; cwd?: string; entry?: McpEntry; root?: string }, compiled = compiledBuild): SetupReport {
   const env = options.env ?? runtimeEnv(), root = options.root === undefined ? undefined : installRoot(options.root);
-  const entry = options.entry ?? defaultEntry(root?.path);
+  const entry = options.entry ?? defaultEntry(compiled && mode === "undo" ? undefined : root?.path, compiled);
   if (target !== "all" && !(SETUP_TARGETS as readonly string[]).includes(target)) throw new Error(`setup: unknown target ${target}; use ${SETUP_TARGETS.join("|")}|all`);
   if (!isAbsolute(entry.command) || entry.args.some(arg => arg.includes("\0"))) throw new Error("setup: MCP command must be absolute");
   const receiptDir = resolve(options.home, "setup");
   const targets = target === "all" ? SETUP_TARGETS.filter(t => t !== "agy") : [target as SetupTarget];
   const report: SetupReport = { mode, applied: false, entry, ...(root ? { root } : {}), actions: [], skills: [], notes: [
     "Registers the stdio server `vmem mcp`; restart the host session to load it.",
-    "Writes the acon console plugin manifest ($AGENTHUB_HOME/console/plugins/vmem.json); re-run setup after upgrading vmem.",
+    compiled ? "The console plugin requires the npm package or Suite install." :
+      "Writes the acon console plugin manifest ($AGENTHUB_HOME/console/plugins/vmem.json); re-run setup after upgrading vmem.",
   ] };
   if (target === "all") report.notes.push("`all` covers user-level hosts; run `vmem setup agy` inside a workspace for Antigravity.");
   for (const name of targets) {
@@ -183,20 +191,38 @@ export function runSetup(target: string, mode: SetupMode, options: { home: strin
       report.skills!.push({ target: name, report: skills });
     } catch (error) { report.skills!.push({ target: name, refused: true, reason: error instanceof Error ? error.message : "skill setup failed; inspect the host configuration" }); }
   }
-  if (suiteManaged.size === 0) report.console = consoleManifest(mode, env, root?.path);
+  if (suiteManaged.size === 0) report.console = consoleManifest(mode, env, root?.path, compiled, target);
   else report.notes[1] = "Leaves the shared acon console manifest to asuite; run asuite sync --tools vmem --apply to refresh it.";
   report.applied = mode !== "dry-run" && ([...report.actions, report.console].some(a => a && !["none", "unchanged", "refused"].includes(a.change)) || report.skills!.some(s => s.report?.actions.some(a => ["install", "replace", "remove"].includes(a.change))));
   return report;
 }
 
+/** A compiled host entry gives no ownership over the separate on-disk console installation. */
+function consoleUndoHint(current: Record<string, unknown>, target: string): string {
+  const module = current.module;
+  const unknown = "Unrecognized console manifest. Inspect its module and use the owning installation to remove it.";
+  if (current.api !== 1 || current.tool !== SERVER_NAME || typeof module !== "string" ||
+      !isAbsolute(module) || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(module)) return unknown;
+  const root = dirname(dirname(dirname(module)));
+  if (module !== join(root, "src/ui/plugin.ts")) return unknown;
+  if (isSuiteInstall(root)) return "Suite owns the console manifest. To remove it, run asuite sync --hosts console --tools vmem --undo";
+  // Do not suggest running a path from a foreign manifest or dispatch back to the compiled vmem on PATH.
+  try { if (installRoot(root).path !== root) return unknown; }
+  catch { return unknown; }
+  const command = ["bun", "--smol", join(root, "bin/vmem.js"), "setup", target, "--undo"].map(shellWord).join(" ");
+  return `The npm installation owns the console manifest. To remove it, run ${command}`;
+}
+
 /** The acon plugin manifest: `{api, tool, module, sha256}` in the family home, dir 0700 and file 0600 as acon requires. */
-export function consoleManifest(mode: SetupMode, env: NodeJS.ProcessEnv = runtimeEnv(), root: string = OWN_ROOT): ConsoleAction {
+export function consoleManifest(mode: SetupMode, env: NodeJS.ProcessEnv = runtimeEnv(), root: string = OWN_ROOT, compiled = compiledBuild, target = "all"): ConsoleAction {
   const family = env.AGENTHUB_HOME?.trim() ? resolve(env.AGENTHUB_HOME) : join(env.HOME?.trim() || homedir(), ".agenthub");
   const dir = join(family, "console", "plugins"), file = join(dir, "vmem.json");
   const module = join(root, "src", "ui", "plugin.ts");
   const action: ConsoleAction = { file, module, change: "none" };
+  if (compiled && mode !== "undo") {
+    return { ...action, change: "refused", reason: "The compiled executable has no console plugin on disk. Run setup from the npm package or use Suite to register it." };
+  }
   try {
-    const next = { api: 1, tool: "vmem", module, sha256: createHash("sha256").update(readFileSync(module)).digest("hex") };
     // Apply acon's own loader rules (agent-console scanPlugins): the directory and manifest must be real, owned by you
     // and not writable by others. Kinds and owners are refused here; modes are fixed on apply.
     for (const [path, kind] of [[dir, "directory"], [file, "file"]] as const) {
@@ -209,9 +235,11 @@ export function consoleManifest(mode: SetupMode, env: NodeJS.ProcessEnv = runtim
     const current = text === null ? undefined : JSON.parse(text) as Record<string, unknown>;
     if (mode === "undo") {
       if (!current) { action.reason = "no manifest"; return action; }
+      if (compiled) return { ...action, change: "refused", reason: consoleUndoHint(current, target) };
       if (current.module !== module) { action.change = "refused"; action.reason = "manifest points at another vmem install; left as is"; return action; }
       unlinkSync(file); action.change = "remove"; return action;
     }
+    const next = { api: 1, tool: "vmem", module, sha256: createHash("sha256").update(readFileSync(module)).digest("hex") };
     const loose = (path: string, want: number) => { try { return (lstatSync(path).mode & 0o777) !== want; } catch { return false; } };
     const modesOk = !loose(dir, 0o700) && !loose(file, 0o600);
     if (isDeepStrictEqual(current, next) && modesOk) { action.change = "unchanged"; return action; }

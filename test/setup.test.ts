@@ -5,7 +5,7 @@ import * as fs from "node:fs";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { consoleManifest, runSetup, SETUP_TARGETS, stableRuntime } from "../src/setup.ts";
+import { consoleManifest, defaultEntry, runSetup, SETUP_TARGETS, stableRuntime } from "../src/setup.ts";
 import { completionDefinitions, completionScript, COMMANDS, help } from "../src/commands-table.ts";
 import { run } from "../src/cli.ts";
 const roots: string[] = [];
@@ -144,6 +144,62 @@ test("undo restores a prior vmem entry and never clobbers a later user edit", ()
   mkdirSync(join(f.files.codex!, ".."), { recursive: true }); writeFileSync(f.files.codex!, toml);
   f.setup("codex", "apply"); f.setup("codex", "undo");
   expect(readFileSync(f.files.codex!, "utf8")).toBe(toml);
+});
+
+test("compiled setup starts itself and can undo without a plugin on disk", () => {
+  const f = fixture(), root = join(f.root, "missing-package");
+  expect(defaultEntry(undefined, true)).toEqual({ command: process.execPath, args: ["mcp"] });
+  expect(defaultEntry(root, false).args).toEqual(["--smol", join(root, "bin", "vmem.js"), "mcp"]);
+  for (const mode of ["dry-run", "apply"] as const) {
+    const action = consoleManifest(mode, f.env, root, true);
+    expect(action).toMatchObject({ change: "refused", reason: expect.stringMatching(/npm.*Suite/) });
+    expect(existsSync(action.file)).toBe(false);
+  }
+  const undo = () => consoleManifest("undo", f.env, root, true);
+  expect(undo().change).toBe("none");
+  const foreign = consoleManifest("apply", f.env);
+  expect(foreign.change).toBe("add");
+  expect(undo().change).toBe("refused");
+  expect(existsSync(foreign.file)).toBe(true);
+});
+
+test.each(["jcode", "codex", "opencode"])("JIT to compiled upgrade leaves the console with its installer on %s", host => {
+  const f = fixture(), pkg = join(f.root, "npm release"), options = { home: f.state, env: f.env };
+  mkdirSync(join(pkg, "bin"), { recursive: true });
+  mkdirSync(join(pkg, "src/ui"), { recursive: true });
+  writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "@staix/vault-mem", version: "1.0.0" }));
+  writeFileSync(join(pkg, "bin/vmem.js"), "");
+  writeFileSync(join(pkg, "src/ui/plugin.ts"), "");
+  const jit = runSetup(host, "apply", { ...options, root: pkg });
+  const file = jit.console!.file, before = readFileSync(file);
+  expect(runSetup(host, "apply", options, true)).toMatchObject({
+    actions: [{ change: "replace" }], entry: { command: process.execPath, args: ["mcp"] }, console: { change: "refused" },
+  });
+  const undo = () => runSetup(host, "undo", host === "opencode"
+    ? { ...options, env: { ...f.env, OPENCODE_CONFIG: join(f.root, "routed.json") } } : options, true);
+  const command = `bun --smol '${pkg}/bin/vmem.js' setup ${host} --undo`;
+  expect(undo()).toMatchObject({
+    actions: [{ change: "remove" }], console: { change: "refused", reason: expect.stringContaining(command) },
+  });
+  expect(existsSync(jit.actions[0]!.file)).toBe(false);
+  expect(undo().console?.reason).toContain(command);
+  expect(readFileSync(file)).toEqual(before);
+  expect(runSetup(host, "undo", { ...options, root: pkg }).console?.change).toBe("remove");
+  expect(existsSync(file)).toBe(false);
+});
+
+test("compiled undo leaves Suite and unrecognized console manifests untouched", () => {
+  const f = fixture(), file = consoleManifest("apply", f.env).file;
+  const original = JSON.parse(readFileSync(file, "utf8"));
+  const suite = join(f.root, "pkgs/vmem/1.0.0/node_modules/@staix/vault-mem/src/ui/plugin.ts");
+  for (const module of [suite, "/unknown/plugin.ts"]) {
+    const text = JSON.stringify({ ...original, module });
+    writeFileSync(file, text);
+    const action = consoleManifest("undo", f.env, undefined, true);
+    expect(action.change).toBe("refused");
+    expect(action.reason).toContain(module === suite ? "asuite sync --hosts console --tools vmem --undo" : "Unrecognized");
+    expect(readFileSync(file, "utf8")).toBe(text);
+  }
 });
 
 test("all covers user hosts, malformed and linked configs are refused without writes", () => {
