@@ -163,47 +163,43 @@ test("compiled setup starts itself and can undo without a plugin on disk", () =>
   expect(existsSync(foreign.file)).toBe(true);
 });
 
-test.each(["jcode", "codex", "opencode"])("compiled undo matches only the JIT installation removed from %s", host => {
-  const f = fixture(), pkg = join(f.root, "release"), options = { home: f.state, env: f.env };
+test.each(["jcode", "codex", "opencode"])("JIT to compiled upgrade leaves the console with its installer on %s", host => {
+  const f = fixture(), pkg = join(f.root, "npm release"), options = { home: f.state, env: f.env };
   mkdirSync(join(pkg, "bin"), { recursive: true });
   mkdirSync(join(pkg, "src/ui"), { recursive: true });
   writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "@staix/vault-mem", version: "1.0.0" }));
   writeFileSync(join(pkg, "bin/vmem.js"), "");
   writeFileSync(join(pkg, "src/ui/plugin.ts"), "");
-  const apply = () => runSetup(host, "apply", { ...options, root: pkg });
-  const installed = apply();
-  expect(installed.console?.change).toBe("add");
+  const jit = runSetup(host, "apply", { ...options, root: pkg });
+  const file = jit.console!.file, before = readFileSync(file);
+  expect(runSetup(host, "apply", options, true)).toMatchObject({
+    actions: [{ change: "replace" }], entry: { command: process.execPath, args: ["mcp"] }, console: { change: "refused" },
+  });
   const undo = () => runSetup(host, "undo", host === "opencode"
     ? { ...options, env: { ...f.env, OPENCODE_CONFIG: join(f.root, "routed.json") } } : options, true);
-  expect(undo()).toMatchObject({ actions: [{ change: "remove" }], console: { change: "remove", module: installed.console!.module } });
-  expect(existsSync(installed.console!.file)).toBe(false);
-  const reapplied = apply();
-  rmSync(reapplied.actions[0]!.file);
-  expect(undo()).toMatchObject({ actions: [{ change: "none" }], console: { change: "remove" } });
-  apply();
-  const file = installed.console!.file;
-  const foreign = { ...JSON.parse(readFileSync(file, "utf8")), module: join(f.root, "other/src/ui/plugin.ts") };
-  writeFileSync(file, JSON.stringify(foreign));
-  expect(undo().console?.change).toBe("refused");
-  expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(foreign);
+  const command = `bun --smol '${pkg}/bin/vmem.js' setup ${host} --undo`;
+  expect(undo()).toMatchObject({
+    actions: [{ change: "remove" }], console: { change: "refused", reason: expect.stringContaining(command) },
+  });
+  expect(existsSync(jit.actions[0]!.file)).toBe(false);
+  expect(undo().console?.reason).toContain(command);
+  expect(readFileSync(file)).toEqual(before);
+  expect(runSetup(host, "undo", { ...options, root: pkg }).console?.change).toBe("remove");
+  expect(existsSync(file)).toBe(false);
 });
 
-test.each([false, true])("compiled undo retries a failed unlink only for the same manifest (replaced: %s)", replaced => {
-  const f = fixture(), options = { home: f.state, env: f.env };
-  const installed = runSetup("jcode", "apply", options);
-  const file = installed.console!.file, original = readFileSync(file);
-  const unlink = fs.unlinkSync;
-  const blocked = spyOn(fs, "unlinkSync").mockImplementation(path => {
-    if (path === file) throw Object.assign(new Error("denied"), { code: "EACCES" });
-    unlink(path);
-  });
-  const undo = () => runSetup("jcode", "undo", options, true);
-  try {
-    expect(undo()).toMatchObject({ actions: [{ change: "remove" }], console: { change: "refused", reason: expect.stringContaining("retry") } });
-  } finally { blocked.mockRestore(); }
-  if (replaced) { fs.unlinkSync(file); writeFileSync(file, original); }
-  expect(undo().console?.change).toBe(replaced ? "refused" : "remove");
-  expect(existsSync(file)).toBe(replaced);
+test("compiled undo leaves Suite and unrecognized console manifests untouched", () => {
+  const f = fixture(), file = consoleManifest("apply", f.env).file;
+  const original = JSON.parse(readFileSync(file, "utf8"));
+  const suite = join(f.root, "pkgs/vmem/1.0.0/node_modules/@staix/vault-mem/src/ui/plugin.ts");
+  for (const module of [suite, "/unknown/plugin.ts"]) {
+    const text = JSON.stringify({ ...original, module });
+    writeFileSync(file, text);
+    const action = consoleManifest("undo", f.env, undefined, true);
+    expect(action.change).toBe("refused");
+    expect(action.reason).toContain(module === suite ? "asuite sync --hosts console --tools vmem --undo" : "Unrecognized");
+    expect(readFileSync(file, "utf8")).toBe(text);
+  }
 });
 
 test("all covers user hosts, malformed and linked configs are refused without writes", () => {
