@@ -17,28 +17,35 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlink
 import { arch, cpus, platform, release, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-const argv = process.argv.slice(2);
-const KNOWN = new Set(["--runs", "--warmup", "--out", "--keep-stage", "--probes", "--merge"]);
-for (const arg of argv) if (arg.startsWith("--") && !KNOWN.has(arg)) throw new Error(`unknown option ${arg}`);
-for (const name of KNOWN) {
-  const allowed = name === "--merge" ? 2 : 1;
-  if (argv.filter(arg => arg === name).length > allowed) throw new Error(`${name} is given more than once`);
+const USAGE = ["usage:", "  bun scripts/aot-measure.ts [--runs N] [--warmup N] [--out FILE.json] [--keep-stage]",
+  "  bun scripts/aot-measure.ts --probes --out FILE.json",
+  "  bun scripts/aot-measure.ts --merge MACOS.json LINUX.json --out RECEIPT.json"].join("\n");
+// Every option refusal prints the usage, so a rejected command says what it may do and not only what it may not.
+function refuse(message: string): never { throw new Error(`${message}\n${USAGE}`); }
+const VALUED = new Map([["--runs", 1], ["--warmup", 1], ["--out", 1], ["--merge", 2]]);
+const BARE = new Set(["--keep-stage", "--probes"]);
+const argv = process.argv.slice(2), values = new Map<string, string[]>();
+for (let index = 0; index < argv.length; index++) {
+  const arg = argv[index]!;
+  if (values.has(arg) || BARE.has(arg)) refuse(`${arg} is given more than once`);
+  if (BARE.has(arg)) { values.set(arg, []); continue; }
+  const arity = VALUED.get(arg);
+  if (arity === undefined) refuse(arg.startsWith("-") ? `unknown option ${arg}` : `unexpected argument ${arg}; only --merge takes file names`);
+  const input = argv.slice(index + 1, index + 1 + arity);
+  if (input.length !== arity || input.some(text => text.startsWith("--") || text.trim() === "")) {
+    refuse(`${arg} needs ${arity === 1 ? "a non-empty value" : "two records: --merge MACOS.json LINUX.json"}`);
+  }
+  values.set(arg, input); index += arity;
 }
-const flag = (name: string, fallback: string) => {
-  const at = argv.indexOf(name);
-  if (at < 0) return fallback;
-  const value = argv[at + 1];
-  if (value === undefined || value.startsWith("--") || value.trim() === "") throw new Error(`${name} needs a non-empty value`);
-  return value;
-};
+const value = (name: string, fallback: string) => values.get(name)?.[0] ?? fallback;
 const integer = (text: string) => /^\d+$/.test(text) ? Number(text) : Number.NaN;
-const RUNS = integer(flag("--runs", "15")), WARMUP = integer(flag("--warmup", "2"));
+const RUNS = integer(value("--runs", "15")), WARMUP = integer(value("--warmup", "2"));
 if (!Number.isSafeInteger(RUNS) || RUNS < 1 || !Number.isSafeInteger(WARMUP) || WARMUP < 0) {
-  throw new Error("--runs takes a positive integer and --warmup a non-negative integer");
+  refuse("--runs takes a positive integer and --warmup a non-negative integer");
 }
-const OUT = argv.includes("--out") ? resolve(flag("--out", "")) : undefined;
-const KEEP = argv.includes("--keep-stage");
-const PROBES = argv.includes("--probes");
+const OUT = values.has("--out") ? resolve(value("--out", "")) : undefined;
+const KEEP = values.has("--keep-stage");
+const PROBES = values.has("--probes");
 const ROOT = resolve(import.meta.dir, "..");
 const BUN = process.execPath;
 const SYSTEM_PATH = "/usr/bin:/bin";
@@ -55,6 +62,10 @@ function writeReceipt(file: string | undefined, body: unknown): void {
 // --merge joins one record per platform into the single receipt the docs cite. Both files are read through a bound and
 // checked before anything is combined: merging two records of one platform, or of two commits, would produce an
 // authoritative-looking receipt that measured one platform or mixed heads.
+// The operations #453 names. --merge checks a record carries every one of them, so a partial or hand-edited record
+// cannot become an authoritative receipt; the OPS table below asserts that it times exactly this list.
+const TIMED_OPS = ["--version", "search --json", "show", "stats --json", "patch --json"];
+const GATE_OPS = [...TIMED_OPS, "mcp start to tools/list"];
 const MAX_RECORD_BYTES = 8 * 1024 * 1024;
 interface PlatformRecord {
   [field: string]: unknown;
@@ -84,6 +95,10 @@ function readPlatformRecord(name: string): PlatformRecord {
   }
   const runs = record.runs as number, samples = record.samples;
   if (!samples || typeof samples !== "object" || Array.isArray(samples)) throw new Error(`${name} has no samples`);
+  const timed = Object.keys(samples as Record<string, unknown>);
+  if (timed.join("\n") !== TIMED_OPS.join("\n")) {
+    throw new Error(`${name} samples hold ${timed.join(", ")} instead of the timed operations ${TIMED_OPS.join(", ")}`);
+  }
   for (const [op, arms] of Object.entries(samples as Record<string, unknown>)) {
     for (const arm of ["jit", "aot"] as const) {
       const rows = (arms as Record<string, unknown> | undefined)?.[arm];
@@ -102,16 +117,37 @@ function readPlatformRecord(name: string): PlatformRecord {
   if (!Array.isArray(sessions?.jit) || !Array.isArray(sessions.aot) || sessions.jit.length !== runs || sessions.aot.length !== runs) {
     throw new Error(`${name} has no MCP sessions for ${String(runs)} runs`);
   }
+  for (const arm of ["jit", "aot"] as const) {
+    for (const row of sessions[arm]!) {
+      const session = row as Record<string, unknown> | null;
+      if (!session || typeof session !== "object" || !finite(session.startMs) || !finite(session.idleRssMb) ||
+        !finite(session.peakRssMb) || typeof session.toolsHash !== "string") {
+        throw new Error(`${name} has an MCP ${arm} session without startMs, idleRssMb, peakRssMb and toolsHash`);
+      }
+    }
+  }
   if (!record.gate || typeof record.gate !== "object" || Array.isArray(record.gate)) throw new Error(`${name} has no gate`);
+  const gate = record.gate as Record<string, unknown>;
+  for (const op of GATE_OPS) {
+    const entry = gate[op] as Record<string, unknown> | undefined;
+    if (!entry || typeof entry !== "object" || !finite(entry.jitP50) || !finite(entry.aotP50) || !finite(entry.changePct) ||
+      !finite(entry.thresholdPct) || !(entry.met === null || typeof entry.met === "boolean")) {
+      throw new Error(`${name} gate has no p50 pair, change, threshold and boolean-or-null met for ${op}`);
+    }
+  }
   if (!record.summary || typeof record.summary !== "object" || Array.isArray(record.summary)) throw new Error(`${name} has no summary`);
+  const summary = record.summary as { cli?: Record<string, unknown>; mcp?: Record<string, unknown> };
+  for (const op of TIMED_OPS) {
+    if (!summary.cli?.[op] || typeof summary.cli[op] !== "object") throw new Error(`${name} summary has no statistics for ${op}`);
+  }
+  for (const field of ["sessions", "startMs", "idleRssMb", "peakRssMb", "searchMs"]) {
+    if (!summary.mcp?.[field] || typeof summary.mcp[field] !== "object") throw new Error(`${name} summary.mcp has no ${field}`);
+  }
   return record as unknown as PlatformRecord;
 }
-if (argv.indexOf("--merge") >= 0) {
-  const at = argv.indexOf("--merge"), inputs = argv.slice(at + 1, at + 3);
-  if (inputs.length !== 2 || inputs.some(name => name.startsWith("--"))) {
-    throw new Error("--merge takes two platform records: --merge MACOS.json LINUX.json --out RECEIPT.json");
-  }
-  if (!OUT) throw new Error("--merge needs --out");
+if (values.has("--merge")) {
+  const inputs = values.get("--merge")! as [string, string];
+  if (!OUT) refuse("--merge needs --out");
   const [first, second] = inputs.map(readPlatformRecord) as [PlatformRecord, PlatformRecord];
   const id = (part: PlatformRecord) => `${part.platform} ${part.arch}`;
   if (id(first) === id(second)) throw new Error(`both records are ${id(first)}; --merge needs one record per platform`);
@@ -659,6 +695,7 @@ const OPS: { name: string; args: (index: number) => string[]; stateful?: boolean
   { name: "patch --json", args: index => ["patch", "bench", `finding-${String(index).padStart(4, "0")}`, "--old", "Revision 0.",
     "--new", "Revision 1.", "--json"], stateful: true, gated: false },
 ];
+if (OPS.map(op => op.name).join("\n") !== TIMED_OPS.join("\n")) throw new Error("OPS and TIMED_OPS disagree");
 const samples: Record<string, Record<Variant, Sample[]>> = {};
 const drift: string[] = [];
 for (const op of OPS) {
