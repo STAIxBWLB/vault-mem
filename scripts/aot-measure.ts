@@ -60,6 +60,9 @@ if (CHECK && (PROBES || values.has("--runs") || values.has("--warmup") || values
 }
 const ROOT = resolve(import.meta.dir, "..");
 const BUN = process.execPath;
+// .github/workflows/release.yml compiles these two entries into the one executable it ships, so --check builds the same
+// pair: a check over bin/vmem.js alone would pass a tree whose inbox worker cannot launch.
+const CHECK_ENTRIES = ["bin/vmem.js", "src/ui/inbox-worker.ts"];
 const SYSTEM_PATH = "/usr/bin:/bin";
 const FIXED_DATE = "2026-01-01T00:00:00Z";
 const NOTES = 5000;
@@ -168,17 +171,17 @@ function readCheck(): CheckReading {
 // uses, and one with the asset flag AC1 names.
 // A failed build writes its receipt before the run's own check has been read only in --check, which builds first.
 let checkAot: ReturnType<typeof readCheck> | undefined;
-function buildExecutable(name: string, assets: string[], flags: string[] = []): { name: string; exe: string; bytes: number; ms: number; status: number | null; output: string } {
+function buildExecutable(name: string, assets: string[], flags: string[] = [], entries: string[] = ["bin/vmem.js"]): { name: string; exe: string; bytes: number; ms: number; status: number | null; output: string } {
   const buildDir = join(stage, `build-${name}`), runDir = join(stage, `run-${name}`);
   mkdirSync(buildDir); mkdirSync(runDir);
   const start = performance.now();
   // --check's one build is bounded like its probes, so a wedged compile is a failing row with its end in the message.
-  const result = sh([BUN, "compile", "bin/vmem.js", ...flags, ...assets, "--outfile", join(buildDir, "vmem")], ROOT,
+  const result = sh([BUN, "compile", ...entries, ...flags, ...assets, "--outfile", join(buildDir, "vmem")], ROOT,
     undefined, CHECK ? BUILD_DEADLINE_MS : undefined);
   const ms = performance.now() - start;
   const output = (result.stdout + result.stderr).split(ROOT).join("<ROOT>").split(stage).join("<STAGE>");
   if (result.status !== 0) {
-    fail("build", { name, assets, flags, command: `${BUN} compile bin/vmem.js ${[...flags, ...assets].join(" ")}`, status: result.status, output, checkAot },
+    fail("build", { name, assets, flags, entries, command: `${BUN} compile ${[...entries, ...flags, ...assets].join(" ")}`, status: result.status, output, checkAot },
       `bun compile (${name}) ${howEnded(result)}:\n${output}`);
   }
   const exe = join(runDir, "vmem");
@@ -285,12 +288,17 @@ function mask(text: string, fx: Fixture): string {
     .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, "<UUID>")
     .replace(/\b\d+(?:\.\d+)? ?(?:ms|s)\b/g, "<DUR>");
 }
-/** `patch` receipts carry a `fingerprint` that hashes the vault root, so it differs per fixture by design. */
+/**
+ * `patch` receipts carry a `fingerprint` that hashes the vault root, so its value differs per fixture by design. Only
+ * the value is masked: an arm whose receipt omits the field or answers something that is not a hash keeps what it
+ * printed, so the comparison sees the difference instead of having the field deleted from both sides.
+ */
 function dropVolatile(text: string): string {
   try {
     const parsed = JSON.parse(text) as Record<string, unknown>;
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && "fingerprint" in parsed) {
-      delete parsed.fingerprint;
+      const value = parsed.fingerprint;
+      parsed.fingerprint = typeof value === "string" && /^[0-9a-f]{64}$/.test(value) ? "<FINGERPRINT>" : value;
       return JSON.stringify(parsed);
     }
   } catch { /* not one JSON object */ }
@@ -617,14 +625,20 @@ if (PROBES) {
   process.exit(check.status === 0 ? 0 : 1);
 }
 
+/** The files one arm changed and the other did not, so a call that wrote only on one side names them. */
+function writtenDifference(jit: string[], aot: string[]): string {
+  if (JSON.stringify(jit) === JSON.stringify(aot)) return "";
+  const both = jit.filter(item => aot.includes(item));
+  return `files written differ: ${[...new Set([...jit, ...aot])].filter(item => !both.includes(item)).slice(0, 3).join(", ")}`;
+}
 // AC4: exit status, masked stdout and stderr and the vault files written, on both variants of the same fixture.
 function differences(jit: Observation, aot: Observation): string[] {
   const parts: string[] = [];
   if (jit.status !== aot.status) parts.push(`exit ${jit.status} vs ${aot.status}`);
   if (jit.stdout !== aot.stdout) parts.push("stdout differs");
   if (jit.stderr !== aot.stderr) parts.push("stderr differs");
-  if (JSON.stringify(jit.written) !== JSON.stringify(aot.written)) parts.push(`files written differ: ${[...new Set([...jit.written, ...aot.written])]
-    .filter(item => !(jit.written.includes(item) && aot.written.includes(item))).slice(0, 3).join(", ")}`);
+  const written = writtenDifference(jit.written, aot.written);
+  if (written !== "") parts.push(written);
   return parts;
 }
 /** The first line that differs, clipped, so a drift entry names what changed and not only that something did. */
@@ -644,9 +658,11 @@ function describeDifference(jit: Observation, aot: Observation): string {
 }
 
 // --check's one MCP claim is the tool table the release advertises, read straight off the server: initialize,
-// `tools/list`, then stdin closed. Nothing here is timed, so the measurement's session -- with its warm-up calls and
-// its RSS sampling -- stays the only place a session is measured.
-async function mcpToolsList(variant: Variant, fx: Fixture): Promise<{ status: number | null; tools: string; stderr: string }> {
+// `tools/list`, then stdin closed. The session's own effect on the fixture is read too, because a server that changed
+// the vault while answering would otherwise leave the tool table looking equal. Nothing here is timed, so the
+// measurement's session -- with its warm-up calls and its RSS sampling -- stays the only place a session is measured.
+async function mcpToolsList(variant: Variant, fx: Fixture): Promise<{ status: number | null; tools: string; stderr: string; written: string[] }> {
+  const before = snapshot(fx);
   const proc = spawn([...command(variant), "mcp"], { cwd: fx.work, env: fx.env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
   const stderrText = new Response(proc.stderr).text();
   const reader = proc.stdout.getReader(), decoder = new TextDecoder();
@@ -699,7 +715,9 @@ async function mcpToolsList(variant: Variant, fx: Fixture): Promise<{ status: nu
     const status = await Promise.race([proc.exited, new Promise<never>((_, reject) => {
       exitTimer = setTimeout(() => reject(new Error(`vmem mcp (${variant}) did not exit within 10 s of stdin closing`)), 10_000);
     })]).finally(() => clearTimeout(exitTimer));
-    return { status, tools: listed, stderr: mask(await stderrText, fx) };
+    // Read after the process exited: the server is what writes, and a file it changed before answering is in this set.
+    const written = changes(before, snapshot(fx));
+    return { status, tools: listed, stderr: mask(await stderrText, fx), written };
   } finally {
     await reap(proc);
   }
@@ -766,7 +784,9 @@ async function checkMode(): Promise<void> {
         checked.unclassified.length === 0 ? "" :
           `${checked.unclassified.join(", ")} has no class; add each code to CHECK_CLASS in scripts/aot-record.ts, then rerun`]
         .filter(part => part !== "").join("; "));
-    built = buildExecutable("check", ["--asset", "skills"], ["--aot"]);
+    // The release compiles both entries into one executable (release.yml), so the checked build is that build: a check
+    // over the CLI entry alone would pass a tree whose inbox worker refuses to launch.
+    built = buildExecutable("check", ["--asset", "skills"], ["--aot"], CHECK_ENTRIES);
     AOT_EXE = built.exe;
     const pairs = { jit: fixture("jit", true), aot: fixture("aot", true) };
     // The measurement's equivalence core without its probe: one call per arm in the same order, on two fixtures built
@@ -870,6 +890,9 @@ async function checkMode(): Promise<void> {
     // compared two empty exports as equal, and a stderr explaining a refusal was dropped before the comparison.
     const exported = (variant: Variant) => {
       const fx = pairs[variant], dir = join(fx.root, "skills-export"), files = new Map<string, string>();
+      // The export destination is outside the vault and state trees the snapshot walks, so this set is what the call
+      // did to the fixture and not what it was asked to write.
+      const before = snapshot(fx);
       const result = sh([...command(variant), "skills", "export", dir, "--json"], fx.work, fx.env, CALL_DEADLINE_MS);
       const walk = (base: string) => {
         for (const entry of readdirSync(base, { withFileTypes: true })) {
@@ -888,7 +911,7 @@ async function checkMode(): Promise<void> {
         // The report says which skills it installed, so the file set can be held to the skills the run claims it wrote.
         names: actions.filter(action => action.change === "install" || action.change === "replace").map(action => String(action.name)),
         // Paths are masked, so the two arms' reports are comparable word for word; the unmasked bytes stay in `files`.
-        output: mask(result.stdout, fx), stderr: mask(result.stderr, fx), files };
+        output: mask(result.stdout, fx), stderr: mask(result.stderr, fx), files, written: changes(before, snapshot(fx)) };
     };
     const skills = { jit: exported("jit"), aot: exported("aot") };
     const skillDiff = [
@@ -938,6 +961,11 @@ async function checkMode(): Promise<void> {
       [`jit installed ${String(skills.jit.installed)}, aot installed ${String(skills.aot.installed)}`,
         sameNames ? "" : `jit ${skills.jit.names.join(",") || "nothing"} vs aot ${skills.aot.names.join(",") || "nothing"}`,
         ...skillRoots, ...unwritten.slice(0, 3)].filter(part => part !== "").join("; "));
+    // The export writes its destination only, so an entry that also changed the vault or the state while exporting would
+    // leave the file-by-file comparison looking equal: the fixture is read around the call and held to the other arm's
+    // set, as the measurement reads its calls.
+    const exportWrites = writtenDifference(skills.jit.written, skills.aot.written);
+    verdict("skills export changes the same vault and state files in both entries", exportWrites === "", exportWrites);
     const tools = { jit: await mcpToolsList("jit", pairs.jit), aot: await mcpToolsList("aot", pairs.aot) };
     // Two servers that both failed to start print the same empty table and compare equal, so both exits are held to 0
     // and each table must hold the tools the release advertises -- the search tool among them. An empty table was a
@@ -957,6 +985,10 @@ async function checkMode(): Promise<void> {
         `jit listed ${String(names.jit.length)} tool(s), aot listed ${String(names.aot.length)}`,
         ...advertises.map(variant => `${variant} lists no vmem_search among ${String(names[variant].length)} tool(s)`),
         tools.jit.stderr === tools.aot.stderr ? "" : "stderr differs"].filter(part => part !== "").join("; "));
+    // A server that changed the vault or the state while answering would leave the tool table equal, so the same read
+    // around startup is held to the other arm's set.
+    const mcpWrites = writtenDifference(tools.jit.written, tools.aot.written);
+    verdict("mcp tools/list changes the same vault and state files in both entries", mcpWrites === "", mcpWrites);
     // The gitlink scan: `sub` becomes a submodule gitlink in the fixture repository, so a spec created beneath it must be
     // refused by the guard the compiled entry re-spawns itself for, while one created beside it must be written. Each arm
     // must show that shape, and the two arms must agree on every call's own output and on what they wrote. The refusal is
@@ -1001,15 +1033,17 @@ async function checkMode(): Promise<void> {
       const body = existsSync(beside) ? readFileSync(beside, "utf8") : "";
       // The frontmatter is emitted with JSON-quoted keys, so the id line reads `"id": "localcheck"`.
       const declared = /(?:^|\n)"?id"?: "?([^"\n]+?)"?\n/.exec(body)?.[1];
+      // Each reason is named without the arm: the row prints the arm beside how(observation), which carries the signal
+      // and the deadline a killed call ended with, so a refused create is reported with its cause.
       const written = (): string | undefined => {
         if (allowed.observation.status !== 0)
-          return `${variant} exited ${String(allowed.observation.status)} on the create beside the gitlink: ` +
+          return `${how(allowed.observation)} on the create beside the gitlink: ` +
             (allowed.observation.stdout + allowed.observation.stderr).slice(0, 200);
         if (pick(allowed.observation.stdout, "changed") !== true)
-          return `${variant} printed no changed: true for the create beside the gitlink: ${allowed.observation.stdout.slice(0, 200)}`;
-        if (!existsSync(beside)) return `${variant} wrote no ${beside.slice(fx.repo.length + 1)} in its own repository`;
+          return `printed no changed: true for the create beside the gitlink: ${allowed.observation.stdout.slice(0, 200)}`;
+        if (!existsSync(beside)) return `wrote no ${beside.slice(fx.repo.length + 1)} in its own repository`;
         if (declared !== "localcheck")
-          return `${variant} wrote ${beside.slice(fx.repo.length + 1)} with id ${String(declared)} instead of localcheck`;
+          return `wrote ${beside.slice(fx.repo.length + 1)} with id ${String(declared)} instead of localcheck`;
         return undefined;
       };
       // Each entry reaches its worker its own way: the compiled build re-executes itself with a flag (bin/vmem.js:8),
@@ -1041,14 +1075,20 @@ async function checkMode(): Promise<void> {
     };
     const scans = { jit: scan("jit"), aot: scan("aot") };
     const both = (one: (arm: typeof scans.jit) => boolean) => one(scans.jit) && one(scans.aot);
+    // A row that only printed `jit false, aot true` named neither the signal nor the deadline behind it, so every arm
+    // prints how the call it judged ended.
+    const armHow = (label: string, observation: Observation, reason?: string): string =>
+      `${label} ${how(observation)}${reason === undefined ? "" : `: ${reason}`}`;
     verdict("a spec beneath a gitlink is refused by both entries", both(arm => arm.refused),
-      `jit ${String(scans.jit.refused)}, aot ${String(scans.aot.refused)}`);
+      [armHow("jit", scans.jit.crossed, String(scans.jit.refused)), armHow("aot", scans.aot.crossed, String(scans.aot.refused))]
+        .join("; "));
     verdict("nothing is written beneath a gitlink in both entries", both(arm => arm.underGitlink.length === 0),
       `jit wrote ${scans.jit.underGitlink.join(", ") || "nothing"}, aot wrote ${scans.aot.underGitlink.join(", ") || "nothing"}`);
     verdict("a spec beside a gitlink is written by both entries", both(arm => arm.written === undefined),
-      [scans.jit.written, scans.aot.written].filter((reason): reason is string => reason !== undefined).join("; "));
+      [armHow("jit", scans.jit.allowed, scans.jit.written), armHow("aot", scans.aot.allowed, scans.aot.written)].join("; "));
     verdict("the gitlink scan worker refuses malformed input in both entries", both(arm => arm.respawn),
-      `jit ${String(scans.jit.respawn)}, aot ${String(scans.aot.respawn)}`);
+      [armHow("jit", scans.jit.respawned, String(scans.jit.respawn)), armHow("aot", scans.aot.respawned, String(scans.aot.respawn))]
+        .join("; "));
     // Three calls, three comparisons: the arms must agree on the refused create, on the allowed one and on the worker.
     for (const [label, field] of [["the crossed create", "crossed"], ["the allowed create", "allowed"],
       ["the worker", "respawned"]] as const) {
@@ -1070,7 +1110,8 @@ async function checkMode(): Promise<void> {
   const failures = checks.filter(check => !check.same);
   writeReceipt(OUT, { schema: 1, issue: 455, checkedAt: new Date().toISOString(), platform: platform(), arch: arch(),
     commit, version: pkg.version, bun: bunVersion,
-    build: { flags: ["--aot", "--asset", "skills"], ...(built ? { bytes: built.bytes } : {}) }, checkAot, checks });
+    build: { entries: CHECK_ENTRIES, flags: ["--aot", "--asset", "skills"], ...(built ? { bytes: built.bytes } : {}) },
+    checkAot, checks });
   // AC7 asks the receipt and this table to show the stderr rows classified, not only counted, so each finding is a row
   // of its own beneath the comparisons with the class it was given.
   console.log([`AOT --check on ${platform()} ${arch()}: ${checks.length - failures.length} of ${checks.length} comparisons same`,
