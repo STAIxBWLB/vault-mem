@@ -97,6 +97,10 @@ interface PlatformRecord {
   equivalenceHolds: boolean;
 }
 const finite = (value: unknown) => typeof value === "number" && Number.isFinite(value);
+// A duration and an RSS are quantities a real call cannot report as zero or negative; a CPU time can round to 0 ms on a
+// trivial call, so it is held to nonnegative only.
+const positive = (value: unknown) => finite(value) && (value as number) > 0;
+const nonnegative = (value: unknown) => finite(value) && (value as number) >= 0;
 const OUTCOMES = ["works unchanged", "works with a named flag", "needs a code change"];
 // AC2 asks for an outcome on every source assumption, so --merge holds a record to exactly the rows a run produces.
 const ASSUMPTION_IDS = ["amem-version", "own-root-entry", "own-root-console", "package-root-skills", "inbox-worker", "spec-gitlink-worker"];
@@ -187,8 +191,8 @@ function readPlatformRecord(name: string): PlatformRecord {
       }
       for (const row of rows) {
         const sample = row as Record<string, unknown>;
-        if (!finite(sample.wallMs) || !finite(sample.cpuMs) || !finite(sample.rssMb)) {
-          throw new Error(`${name} ${op} ${arm} has a sample without wallMs, cpuMs and rssMb`);
+        if (!positive(sample.wallMs) || !nonnegative(sample.cpuMs) || !positive(sample.rssMb)) {
+          throw new Error(`${name} ${op} ${arm} has a sample without a positive wallMs and rssMb and a nonnegative cpuMs`);
         }
       }
     }
@@ -200,11 +204,11 @@ function readPlatformRecord(name: string): PlatformRecord {
   for (const arm of ["jit", "aot"] as const) {
     for (const row of sessions[arm]!) {
       const session = row as Record<string, unknown> | null;
-      if (!session || typeof session !== "object" || !finite(session.startMs) || !finite(session.idleRssMb) ||
-        !finite(session.peakRssMb) || !finite(session.status) || typeof session.toolsHash !== "string" ||
+      if (!session || typeof session !== "object" || !positive(session.startMs) || !positive(session.idleRssMb) ||
+        !positive(session.peakRssMb) || !finite(session.status) || typeof session.toolsHash !== "string" ||
         typeof session.transcriptHash !== "string" || typeof session.stderr !== "string" || !strings(session.written) ||
-        !Array.isArray(session.searchMs) || session.searchMs.length !== MCP_CALLS || !session.searchMs.every(finite)) {
-        throw new Error(`${name} has an MCP ${arm} session without startMs, idleRssMb, peakRssMb, ${String(MCP_CALLS)} vmem_search timings and hashes`);
+        !Array.isArray(session.searchMs) || session.searchMs.length !== MCP_CALLS || !session.searchMs.every(positive)) {
+        throw new Error(`${name} has an MCP ${arm} session without a positive startMs, idleRssMb, peakRssMb and ${String(MCP_CALLS)} vmem_search timings, and its two hashes`);
       }
     }
   }
@@ -905,9 +909,16 @@ for (const op of OPS) {
         status: obs.status, stdout: obs.stdout, stderr: obs.stderr, written: obs.written, equivalence, samples };
       if (obs.status !== 0) fail("timed", call, `timed op ${op.name} (${variant}) exited ${obs.status}: ${obs.stderr.slice(0, 300)}`);
       if (op.name === "stats --json" && pick(obs.stdout, "notes", "total") !== NOTES) fail("timed", call, `timed op stats saw the wrong note count`);
-      // `search --json` prints the hit array itself, not an object around it.
+      // `search --json` prints the hit array itself, not an object around it. A zero-exit search can still print
+      // something that is not JSON, and that is a failed call like any other, so it takes the receipt route through
+      // fail() instead of throwing past it.
       if (op.name === "search --json") {
-        const hits = JSON.parse(obs.stdout) as unknown;
+        let hits: unknown;
+        try {
+          hits = JSON.parse(obs.stdout) as unknown;
+        } catch {
+          fail("timed", call, `timed op search printed no JSON: ${obs.stdout.slice(0, 300)}`);
+        }
         if (!Array.isArray(hits) || hits.length === 0) fail("timed", call, `timed op search saw no hits`);
       }
       // A read op must repeat itself; a write op changes one fresh note per round, so only the round is comparable.
