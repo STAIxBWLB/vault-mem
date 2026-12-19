@@ -1,6 +1,6 @@
 # MCP server and host setup
 
-Choose one [installation path](../../README.md#install) with Bun 1.4.4 or later. For standalone use, run `npm i -g @staix/vault-mem`. For Suite, preview `asuite install vmem --dry-run` and run `asuite install vmem`. Check `vmem --version` before adding a vault.
+Choose one [installation path](../../README.md#install) with Bun 1.5.0 or later. For standalone use, run `npm i -g @staix/vault-mem`. For Suite, preview `asuite install vmem --dry-run` and run `asuite install vmem`. Check `vmem --version` before adding a vault.
 
 Use `vmem setup claude` for direct registration or `asuite sync --tools vmem --hosts claude` for a Suite-owned entry. Both preview changes. Apply only the chosen plan with `--apply`.
 

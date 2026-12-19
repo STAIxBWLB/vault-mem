@@ -9,7 +9,7 @@
     "url": "git+https://github.com/STAIxBWLB/vault-mem.git"
   },
   "engines": {
-    "bun": ">=1.4.4"
+    "bun": ">=1.5.0"
   },
   "dependencies": {
     "@staix/agent-hosts": "0.7.0",

@@ -1,6 +1,6 @@
 # vault-mem
 
-`vmem` keeps Obsidian-compatible knowledge vaults that agents and people both write safely. Every note write is validated (schema, links, secrets, PII), staged atomically, returned as a receipt and recorded in the vault log; reads go through a derived SQLite FTS5 index. It ships a CLI and an MCP server for stdio and Unix socket sessions. Requires <!-- facts:bun-floor -->Bun >=1.4.4<!-- /facts:bun-floor -->.
+`vmem` keeps Obsidian-compatible knowledge vaults that agents and people both write safely. Every note write is validated (schema, links, secrets, PII), staged atomically, returned as a receipt and recorded in the vault log; reads go through a derived SQLite FTS5 index. It ships a CLI and an MCP server for stdio and Unix socket sessions. Requires <!-- facts:bun-floor -->Bun >=1.5.0<!-- /facts:bun-floor -->.
 
 Use `vmem mcp` for stdio or `vmem mcp --listen PATH` for a shared backend on macOS and Linux. The [MCP reference](docs/reference/mcp-and-setup.md) describes the socket hello and caller environment.
 
@@ -8,7 +8,7 @@ Status: released versions are published to npm ([CHANGELOG](CHANGELOG.md), [rele
 
 ## Install
 
-Choose one route. Keep Bun 1.4.4 or later on PATH for either installation.
+Choose one route. Keep Bun 1.5.0 or later on PATH for either installation.
 
 ### Standalone install
 
