@@ -52,23 +52,83 @@ function writeReceipt(file: string | undefined, body: unknown): void {
   writeFileSync(file, JSON.stringify(body, null, 2) + "\n");
 }
 
-// --merge joins one record per platform into the single receipt the docs cite.
+// --merge joins one record per platform into the single receipt the docs cite. Both files are read through a bound and
+// checked before anything is combined: merging two records of one platform, or of two commits, would produce an
+// authoritative-looking receipt that measured one platform or mixed heads.
+const MAX_RECORD_BYTES = 8 * 1024 * 1024;
+interface PlatformRecord {
+  [field: string]: unknown;
+  schema: unknown; issue: unknown; platform: string; arch: string; commit: string; bun: string; runs: number; warmup: number;
+  fixture: unknown; samples: Record<string, { jit: Record<string, unknown>[]; aot: Record<string, unknown>[] }>;
+  mcpSessions: { jit: unknown[]; aot: unknown[] }; gate: Record<string, { met: boolean | null }>; summary: unknown;
+}
+const finite = (value: unknown) => typeof value === "number" && Number.isFinite(value);
+function readPlatformRecord(name: string): PlatformRecord {
+  const file = resolve(name);
+  if (!existsSync(file) || !statSync(file).isFile()) throw new Error(`${name} is not a file`);
+  const size = statSync(file).size;
+  if (size > MAX_RECORD_BYTES) throw new Error(`${name} is ${size} bytes, above the ${MAX_RECORD_BYTES}-byte bound for one record`);
+  const text = readFileSync(file, "utf8");
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); } catch (error) {
+    throw new Error(`${name} is not JSON: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(`${name} is not a JSON object`);
+  const record = parsed as Record<string, unknown>;
+  if (record.schema !== 1 || record.issue !== 453) throw new Error(`${name} is not a schema 1 record for issue 453`);
+  for (const field of ["platform", "arch", "commit", "bun"]) {
+    if (typeof record[field] !== "string" || record[field] === "") throw new Error(`${name} has no ${field}`);
+  }
+  for (const field of ["runs", "warmup"]) {
+    if (!Number.isSafeInteger(record[field]) || (record[field] as number) < 0) throw new Error(`${name} has no ${field}`);
+  }
+  const runs = record.runs as number, samples = record.samples;
+  if (!samples || typeof samples !== "object" || Array.isArray(samples)) throw new Error(`${name} has no samples`);
+  for (const [op, arms] of Object.entries(samples as Record<string, unknown>)) {
+    for (const arm of ["jit", "aot"] as const) {
+      const rows = (arms as Record<string, unknown> | undefined)?.[arm];
+      if (!Array.isArray(rows) || rows.length !== runs) {
+        throw new Error(`${name} ${op} ${arm} holds ${Array.isArray(rows) ? rows.length : "no"} samples, not ${String(runs)}`);
+      }
+      for (const row of rows) {
+        const sample = row as Record<string, unknown>;
+        if (!finite(sample.wallMs) || !finite(sample.cpuMs) || !finite(sample.rssMb)) {
+          throw new Error(`${name} ${op} ${arm} has a sample without wallMs, cpuMs and rssMb`);
+        }
+      }
+    }
+  }
+  const sessions = record.mcpSessions as { jit?: unknown[]; aot?: unknown[] } | undefined;
+  if (!Array.isArray(sessions?.jit) || !Array.isArray(sessions.aot) || sessions.jit.length !== runs || sessions.aot.length !== runs) {
+    throw new Error(`${name} has no MCP sessions for ${String(runs)} runs`);
+  }
+  if (!record.gate || typeof record.gate !== "object" || Array.isArray(record.gate)) throw new Error(`${name} has no gate`);
+  if (!record.summary || typeof record.summary !== "object" || Array.isArray(record.summary)) throw new Error(`${name} has no summary`);
+  return record as unknown as PlatformRecord;
+}
 if (argv.indexOf("--merge") >= 0) {
   const at = argv.indexOf("--merge"), inputs = argv.slice(at + 1, at + 3);
   if (inputs.length !== 2 || inputs.some(name => name.startsWith("--"))) {
     throw new Error("--merge takes two platform records: --merge MACOS.json LINUX.json --out RECEIPT.json");
   }
   if (!OUT) throw new Error("--merge needs --out");
-  const parts = inputs.map(name => JSON.parse(readFileSync(resolve(name), "utf8")) as Record<string, unknown>);
-  const gates = parts.map(part => (part.gate ?? {}) as Record<string, { met: boolean | null }>);
-  const ops = [...new Set(gates.flatMap(gate => Object.keys(gate)))];
-  const byOp = Object.fromEntries(ops.map(op => [op, parts.map((part, index) => ({
-    platform: `${String(part.platform)} ${String(part.arch)}`, met: gates[index]?.[op]?.met ?? null,
-  }))]));
-  writeReceipt(OUT, { schema: 1, issue: 453, measuredAt: new Date().toISOString(), commit: parts[0]?.commit,
-    bun: parts[0]?.bun, runs: parts[0]?.runs, warmup: parts[0]?.warmup, fixture: parts[0]?.fixture,
-    gate: byOp, gateMetEverywhere: Object.fromEntries(ops.map(op => [op, parts.every((_, index) => gates[index]?.[op]?.met === true)])),
-    platforms: parts });
+  const [first, second] = inputs.map(readPlatformRecord) as [PlatformRecord, PlatformRecord];
+  const id = (part: PlatformRecord) => `${part.platform} ${part.arch}`;
+  if (id(first) === id(second)) throw new Error(`both records are ${id(first)}; --merge needs one record per platform`);
+  for (const field of ["commit", "bun", "runs", "warmup"] as const) {
+    if (first[field] !== second[field]) {
+      throw new Error(`${field} differs between ${id(first)} (${String(first[field])}) and ${id(second)} (${String(second[field])})`);
+    }
+  }
+  if (JSON.stringify(first.fixture) !== JSON.stringify(second.fixture)) throw new Error(`the fixture differs between ${id(first)} and ${id(second)}`);
+  const ops = Object.keys(first.gate);
+  if (ops.join("\n") !== Object.keys(second.gate).join("\n")) throw new Error(`the gated ops differ between ${id(first)} and ${id(second)}`);
+  const parts = [first, second] as const;
+  writeReceipt(OUT, { schema: 1, issue: 453, measuredAt: new Date().toISOString(), commit: first.commit,
+    bun: first.bun, runs: first.runs, warmup: first.warmup, fixture: first.fixture,
+    gate: Object.fromEntries(ops.map(op => [op, parts.map(part => ({ platform: id(part), met: part.gate[op]?.met ?? null }))])),
+    gateMetEverywhere: Object.fromEntries(ops.map(op => [op, parts.every(part => part.gate[op]?.met === true)])),
+    summary: Object.fromEntries(parts.map(part => [id(part), part.summary])), platforms: parts });
   console.log(`merged ${inputs.join(" + ")} into ${OUT}`);
   process.exit(0);
 }
@@ -144,6 +204,32 @@ function buildExecutable(name: string, assets: string[]): { name: string; exe: s
   renameSync(join(buildDir, "vmem"), exe);
   rmSync(buildDir, { recursive: true, force: true });
   return { name, exe, bytes: statSync(exe).size, ms, status: result.status, output };
+}
+
+// The console surface has no CLI or MCP entry: src/ui/inbox.ts is reached only through the package's consolePlugin
+// export, which the agent-console host loads. This entry calls the function that starts the worker, so the worker the
+// assumption names is started by the code that starts it, in an executable moved away from its build tree.
+const inboxProbe = join(stage, "inbox-probe.ts");
+writeFileSync(inboxProbe, `
+import { runInboxSource } from ${JSON.stringify(join(ROOT, "src", "ui", "inbox.ts"))};
+const { result } = runInboxSource(process.argv[2] ?? "", { kind: "candidates" });
+try {
+  const page = await result;
+  console.log(JSON.stringify({ ok: true, rows: page.items.length, more: page.more }));
+} catch (error) {
+  console.log(JSON.stringify({ ok: false, error: String((error as Error)?.message ?? error).slice(0, 300) }));
+}
+`);
+// Same stage rules as the measured build: compiled in a build tree, then moved out of it.
+function buildInboxProbe(name: string, assets: string[]): string {
+  const buildDir = join(stage, `build-inbox-${name}`), runDir = join(stage, `run-inbox-${name}`);
+  mkdirSync(buildDir); mkdirSync(runDir);
+  const result = sh([BUN, "compile", inboxProbe, ...assets, "--outfile", join(buildDir, "inbox-probe")], ROOT);
+  if (result.status !== 0) throw new Error(`bun compile (inbox ${name}) failed:\n${(result.stdout + result.stderr).split(ROOT).join("<ROOT>")}`);
+  const exe = join(runDir, "inbox-probe");
+  renameSync(join(buildDir, "inbox-probe"), exe);
+  rmSync(buildDir, { recursive: true, force: true });
+  return exe;
 }
 
 type Variant = "jit" | "aot";
@@ -403,15 +489,28 @@ interface Probes {
     skills: { install: number; refused: number; first: string | undefined } };
   skills: { status: number | null; install: number; refused: number; first: string | undefined };
   spec: { status: number | null; ok: unknown; codes: string[] };
+  inbox: { status: number | null; started: boolean; rows: number | null; more: number | null; control: string; error: string };
 }
 
 // AC2: run each source-assumption item through the built executable, in the stage, away from the build tree.
-function probesOf(executable: string[], fx: Fixture, suffix: string): Probes {
+function probesOf(executable: string[], inboxArgv: string[], fx: Fixture, suffix: string): Probes {
   const run = (args: string[]) => sh([...executable, ...args], fx.work, fx.env);
   const statusCall = run(["status", "--json"]);
   const setup = run(["setup", "codex", "--json"]);
   const skills = run(["skills", "export", join(fx.root, `skills-${suffix}`), "--json"]);
   const spec = run(["spec", "create", `specs/${suffix}.md`, "--id", `${suffix}goal`, "--type", "goal", "--title", "AOT probe", "--source", "fixture", "--json"]);
+  const inbox = sh([...inboxArgv, fx.state], fx.work, fx.env);
+  let answer: { ok?: unknown; rows?: unknown; more?: unknown; error?: unknown } | undefined;
+  try { answer = JSON.parse(inbox.stdout) as typeof answer; } catch { answer = undefined; }
+  const started = answer?.ok === true;
+  // A control that only the worker can answer: a home whose config cannot be parsed, so the error text is the worker's
+  // own parser reporting from inside the worker, which no-empty-result path could produce.
+  const corruptHome = join(fx.root, "inbox-corrupt");
+  mkdirSync(corruptHome, { recursive: true });
+  writeFileSync(join(corruptHome, "vmem.config.json"), "{");
+  const control = sh([...inboxArgv, corruptHome], fx.work, fx.env);
+  let controlAnswer: { ok?: unknown; error?: unknown } | undefined;
+  try { controlAnswer = JSON.parse(control.stdout) as typeof controlAnswer; } catch { controlAnswer = undefined; }
   const setupText = mask(setup.stdout, fx);
   const issues = pick(mask(spec.stdout, fx), "issues");
   return {
@@ -422,6 +521,10 @@ function probesOf(executable: string[], fx: Fixture, suffix: string): Probes {
     skills: { status: skills.status, ...countActions(mask(skills.stdout, fx), "change") },
     spec: { status: spec.status, ok: pick(mask(spec.stdout, fx), "ok"),
       codes: Array.isArray(issues) ? (issues as Record<string, unknown>[]).map(issue => String(issue.code)) : [] },
+    inbox: { status: inbox.status, started, rows: typeof answer?.rows === "number" ? answer.rows : null,
+      more: typeof answer?.more === "number" ? answer.more : null,
+      control: controlAnswer?.ok === false ? mask(String(controlAnswer.error ?? ""), fx) : "",
+      error: started ? "" : mask(answer?.error === undefined ? inbox.stdout + inbox.stderr : String(answer.error), fx).slice(0, 300) },
   };
 }
 
@@ -449,7 +552,9 @@ function assumptionRows(jit: Probes, plain: Probes, asset: Probes) {
       plain, asset, signal: "skills export --json actions",
       outcome: classify(p => p.skills.status === jit.skills.status && p.skills.install === jit.skills.install, plain, asset) },
     { id: "inbox-worker", item: "Worker URL from import.meta.url: src/ui/inbox.ts:55 starts inbox-worker.ts",
-      plain, asset, signal: "no CLI path", outcome: "not exercised" as const },
+      plain, asset, signal: "compiled entry calling runInboxSource, plus a bad-config control answered inside the worker",
+      outcome: classify(p => p.inbox.started && p.inbox.control.includes("invalid JSON") && p.inbox.rows === jit.inbox.rows
+        && p.inbox.more === jit.inbox.more, plain, asset) },
     { id: "spec-gitlink-worker", item: "self re-spawn with process.execPath and its own .ts path: src/spec-gitlinks.ts:63, reached by vmem spec create",
       plain, asset, signal: "spec create --json ok",
       outcome: classify(p => p.spec.status === jit.spec.status && p.spec.ok === jit.spec.ok, plain, asset) },
@@ -475,14 +580,18 @@ function brief(row: { id: string }, probes: Probes): string {
   if (row.id === "own-root-entry") return `${String(probes.setup.entryCommand)} ${JSON.stringify(probes.setup.entryArgs)}`;
   if (row.id === "own-root-console") return `${String(probes.setup.consoleModule)} (${String(probes.setup.consoleChange)})`;
   if (row.id === "package-root-skills") return `${probes.skills.install} installed, ${probes.skills.refused} refused`;
+  if (row.id === "inbox-worker") return probes.inbox.started
+    ? `worker started, ${String(probes.inbox.rows)} rows, more ${String(probes.inbox.more)}; bad-config control: ${probes.inbox.control || "no error"}`
+    : `worker did not start (exit ${String(probes.inbox.status)}): ${probes.inbox.error}`;
   return `exit ${String(probes.spec.status)}, ok ${String(probes.spec.ok)} ${probes.spec.codes.length ? probes.spec.codes.join(",") : ""}`.trim();
 }
 
 // AC1 and AC2 stay in one place because both are decided by running the built executable in the stage.
 function probeReport() {
-  const jitProbes = probesOf(command("jit"), fixtures.jit, "jit");
-  const plainProbes = probesOf([plain.exe], fixtures.aot, "plain");
-  const assetProbes = probesOf([asset.exe], fixtures.aot, "asset");
+  const jitProbes = probesOf(command("jit"), [BUN, "--no-env-file", inboxProbe], fixtures.jit, "jit");
+  const inboxPlain = buildInboxProbe("plain", []), inboxAsset = buildInboxProbe("asset", ["--asset", "skills"]);
+  const plainProbes = probesOf([plain.exe], [inboxPlain], fixtures.aot, "plain");
+  const assetProbes = probesOf([asset.exe], [inboxAsset], fixtures.aot, "asset");
   const assumptions = assumptionRows(jitProbes, plainProbes, assetProbes);
   const lines = [`### ${platform()} ${arch()} build and source-assumption probes`, "",
     `- commit \`${commit}\` (vault-mem ${pkg.version}), Bun ${bunVersion}`, "",
@@ -491,8 +600,7 @@ function probeReport() {
     "", `\`bun check --aot\` exited ${check.status}; \`bun compile\` exited ${plain.status} at ${(plain.bytes / 1e6).toFixed(1)} MB` +
       ` and the \`--asset skills\` build ${asset.status} at ${(asset.bytes / 1e6).toFixed(1)} MB.`, "",
     "| assumption | plain build | `--asset skills` | outcome |", "|---|---|---|---|",
-    ...assumptions.map(row => `| ${row.id} | ${row.outcome === "not exercised" ? row.signal : brief(row, plainProbes)} | ` +
-      `${row.outcome === "not exercised" ? "-" : brief(row, assetProbes)} | ${row.outcome} |`)];
+    ...assumptions.map(row => `| ${row.id} | ${brief(row, plainProbes)} | ${brief(row, assetProbes)} | ${row.outcome} |`)];
   return { lines, body: { checkAot: check, build: { plain, asset }, assumptions,
     probes: { jit: jitProbes, plain: plainProbes, asset: assetProbes } } };
 }
@@ -628,11 +736,32 @@ const probes = probeReport();
 report.push("", ...probes.lines);
 console.log(report.join("\n"));
 
+// AC3: the statistics the tables print, so the receipt carries them instead of leaving them to be re-derived.
+const summary: Record<string, unknown> = {};
+{
+  const pair = (values: number[]) => ({ p50: pct(values, 50), p95: pct(values, 95) });
+  const cli: Record<string, unknown> = {};
+  for (const op of OPS) {
+    const arm = (rows: Sample[]) => ({ runs: rows.length, wallMs: pair(rows.map(s => s.wallMs)), cpuMs: pair(rows.map(s => s.cpuMs)),
+      rssMb: { p50: pct(rows.map(s => s.rssMb), 50), peak: Math.max(...rows.map(s => s.rssMb)) } });
+    cli[op.name] = { gated: op.gated, met: gate[op.name]!.met, changePct: gate[op.name]!.changePct,
+      jit: arm(samples[op.name]!.jit), aot: arm(samples[op.name]!.aot) };
+  }
+  summary.cli = cli;
+  summary.mcp = {
+    sessions: { jit: sessions.jit.length, aot: sessions.aot.length },
+    startMs: { jit: pair(mcpStartJit), aot: pair(mcpStartAot), changePct: startChange, met: gate["mcp start to tools/list"]!.met },
+    idleRssMb: { jit: pair(sessions.jit.map(s => s.idleRssMb)), aot: pair(sessions.aot.map(s => s.idleRssMb)) },
+    peakRssMb: { jit: pair(sessions.jit.map(s => s.peakRssMb)), aot: pair(sessions.aot.map(s => s.peakRssMb)) },
+    searchMs: { basis: "each session's p50 over its 10 vmem_search calls, then p50 and p95 across sessions",
+      jit: pair(sessions.jit.map(s => pct(s.searchMs, 50))), aot: pair(sessions.aot.map(s => pct(s.searchMs, 50))) },
+  };
+}
 // The receipt keeps each session's hashes and sizes: the transcripts and tool schemas are compared in process, and
 // storing them would grow the evidence file by megabytes without adding a claim the hashes do not already carry.
 const receiptSession = ({ transcript, tools, ...session }: McpSession) =>
   ({ ...session, transcriptBytes: transcript.length, toolsBytes: tools.length });
-writeReceipt(OUT, { ...header, ...probes.body, samples, equivalence, gate, drift, mcpDrift,
+writeReceipt(OUT, { ...header, ...probes.body, summary, samples, equivalence, gate, drift, mcpDrift,
   mcpSessions: { jit: sessions.jit.map(receiptSession), aot: sessions.aot.map(receiptSession) },
   equivalenceHolds: equivalence.every(row => row.same) && drift.length === 0 && mcpDrift.length === 0 });
 if (existsSync(join(ROOT, "vmem"))) throw new Error("a compiled executable appeared in the package root");
