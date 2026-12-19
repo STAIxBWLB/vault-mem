@@ -87,6 +87,10 @@ export const CHECK_CLASS: Record<string, { kind: string; because: string }> = {
 // AC7: the checker writes its TS lines to stdout and its `AOT:` operand lines to stderr, so a record keeps both streams
 // as one text and the findings are a reading of it. Every count is per line in that text, which is what lets --merge
 // re-derive the findings from the output a record stores and refuse one whose findings do not follow from it.
+//
+// A text of nothing is not that evidence: a checker that printed nothing and a record whose output was dropped read
+// the same, so both are refused. A transcript that carried the checker's own lines and no diagnostics is the clean case.
+export const blankCheckOutput = (output: string): boolean => output.trim() === "";
 export function classifyCheck(output: string): { findings: CheckFinding[]; totalLines: number } {
   const lines = output.split("\n");
   const groups = new Map<string, { code: string; severity: string; count: number; files: string[]; example: string }>();
@@ -130,6 +134,24 @@ export function assumptionOutcome(id: string, jit: Probes, plain: Probes, asset:
   }
   throw new Error(`assumption ${id} has no outcome rule`);
 }
+
+// AC8's first premise: an outcome is relative to the JIT reference, so a reference that did nothing would make a broken
+// arm look equal to it -- both probes failing gives "works unchanged". Each assumption therefore names the affirmative
+// result its own reference must show, and --merge refuses a record whose JIT probes do not show it.
+export const REFERENCE_PROBES: Record<string, { pass: (jit: Probes) => boolean; needs: string }> = {
+  "amem-version": { pass: jit => jit.statusCall.status === 0 && typeof jit.statusCall.agentMem === "string" && jit.statusCall.agentMem !== "",
+    needs: "a JIT status call that exits 0 and names an agent-mem version" },
+  "own-root-entry": { pass: jit => jit.setup.status === 0 && Array.isArray(jit.setup.entryArgs) && jit.setup.entryArgs.length > 0,
+    needs: "a JIT setup write that exits 0 and reports the entry arguments it installed" },
+  "own-root-console": { pass: jit => jit.setup.status === 0 && jit.setup.consoleChange === true,
+    needs: "a JIT setup write that registers the console entry" },
+  "package-root-skills": { pass: jit => jit.skills.status === 0 && jit.skills.install > 0,
+    needs: "a JIT skills export that installs a skill" },
+  "inbox-worker": { pass: jit => jit.inbox.status === 0 && jit.inbox.started && jit.inbox.control.includes("invalid JSON"),
+    needs: "a JIT inbox worker that starts and refuses a malformed config" },
+  "spec-gitlink-worker": { pass: jit => jit.spec.status === 0 && jit.spec.ok === true,
+    needs: "a JIT gitlink scan that exits 0 with ok" },
+};
 
 // The MCP table's own sentence about what it measured; the merge holds a record to it, so a record cannot print a
 // warm-up count the check did not run (#455 AC8).
@@ -212,7 +234,7 @@ export function evidenceOf(name: string, record: Record<string, unknown>): boole
   // AC1 asks what `bun check --aot` reported, so a record whose checker failed, or whose raw output was dropped, is not
   // evidence of anything: merging it would publish a receipt with a passing gate behind a broken check.
   if (!checkAot || !object(checkAot) || !Array.isArray(checkAot.findings) || checkAot.status !== 0 ||
-    typeof checkAot.output !== "string") {
+    typeof checkAot.output !== "string" || blankCheckOutput(checkAot.output)) {
     throw new Error(`${name} carries no successful bun check --aot result with its raw output`);
   }
   for (const row of checkAot.findings) {
@@ -223,16 +245,30 @@ export function evidenceOf(name: string, record: Record<string, unknown>): boole
     }
   }
   // AC8: the raw output is the evidence and the findings are a reading of it, so a dropped AOT row, or a reading that
-  // contradicts the text it claims to summarise, is refused here and cannot travel to a published receipt.
+  // contradicts the text it claims to summarise, is refused here and cannot travel to a published receipt. The rows are
+  // compared as typed rows, field by field, with the file list element by element: a joined string would let a dropped
+  // row survive folded into another row's example, or a comma inside a file name answer for two files.
   const reading = classifyCheck(checkAot.output);
-  const key = (row: { severity: unknown; count: unknown; files: unknown; example: unknown; class: unknown; code: string }) =>
-    `${row.code}|${String(row.severity)}|${String(row.count)}|${(row.files as string[]).join(",")}|${String(row.example)}|${String(row.class)}`;
-  const derived = reading.findings.map(key), recorded = (checkAot.findings as CheckFinding[]).map(key);
-  if (derived.join("\n") !== recorded.join("\n")) {
-    throw new Error(`${name} checkAot findings do not follow from its raw output: the output holds ` +
-      `${reading.findings.map(row => row.code).join(", ") || "no findings"}, its rows say ` +
-      `${(checkAot.findings as CheckFinding[]).map(row => row.code).join(", ") || "none"}`);
+  const recordedRows = checkAot.findings as CheckFinding[];
+  const regenerate = "regenerate the record's classification from its raw output before merging";
+  if (recordedRows.length !== reading.findings.length) {
+    throw new Error(`${name} checkAot lists ${String(recordedRows.length)} finding(s) where its raw output holds ` +
+      `${String(reading.findings.length)} (${reading.findings.map(row => row.code).join(", ") || "no findings"}); ${regenerate}`);
   }
+  recordedRows.forEach((row, index) => {
+    const derived = reading.findings[index]!;
+    if (row.code !== derived.code) {
+      throw new Error(`${name} checkAot row ${String(index + 1)} is ${row.code} where its raw output holds ` +
+        `${derived.code}; ${regenerate}`);
+    }
+    for (const field of ["severity", "count", "class", "example", "files"] as const) {
+      const claimed = JSON.stringify(row[field]), actual = JSON.stringify(derived[field]);
+      if (claimed !== actual) {
+        throw new Error(`${name} checkAot finding ${row.code} records ${field} ${claimed} where its raw output holds ` +
+          `${actual}; ${regenerate}`);
+      }
+    }
+  });
   if (checkAot.totalLines !== reading.totalLines) {
     throw new Error(`${name} checkAot totalLines is ${String(checkAot.totalLines)} but its raw output has ${reading.totalLines} lines`);
   }
@@ -241,12 +277,13 @@ export function evidenceOf(name: string, record: Record<string, unknown>): boole
     const entry = build?.[arm] as Record<string, unknown> | undefined;
     if (!object(entry) || entry.status !== 0 || !finite(entry.bytes)) throw new Error(`${name} carries no successful ${arm} build`);
   }
-  // AC8: a receipt names the vault it measured, so a note count without the fixture that produced it is not evidence.
+  // AC8: a receipt names the vault it measured, so a note count without the fixture that produced it is not evidence,
+  // and neither is a vault of no notes: timings taken on an empty fixture would publish a gate nothing was measured on.
   const fixture = record.fixture;
   if (!object(fixture) || typeof fixture.kind !== "string" || !Number.isSafeInteger(fixture.notes) ||
-    (fixture.notes as number) < 0 || typeof fixture.generator !== "string" || fixture.generator === "" ||
+    (fixture.notes as number) <= 0 || typeof fixture.generator !== "string" || fixture.generator === "" ||
     typeof fixture.bodiesPrivate !== "boolean") {
-    throw new Error(`${name} carries no fixture evidence: a synthetic vault with a note count and the generator that made it`);
+    throw new Error(`${name} carries no fixture evidence: a synthetic vault with a positive note count and the generator that made it`);
   }
   const probes = record.probes as Record<string, unknown> | undefined;
   for (const arm of ARMS) probeEvidence(name, arm, probes?.[arm]);
@@ -263,12 +300,18 @@ export function evidenceOf(name: string, record: Record<string, unknown>): boole
     throw new Error(`${name} carries assumption rows ${assumptionIds.join(", ")} instead of the six #453 names: ${ASSUMPTION_IDS.join(", ")}`);
   }
   // AC8: each outcome is re-decided from the record's own probes with the function the run used, so a row that claims
-  // an outcome its probes do not give, or carries probes that are not the record's, is refused.
+  // an outcome its probes do not give, or carries probes that are not the record's, is refused. The decision is only
+  // as good as its reference: a JIT probe that did nothing would let a broken arm match it, so it is required first.
   const { jit, plain, asset } = probes as Record<typeof ARMS[number], Probes>;
   for (const row of assumptions as Record<string, unknown>[]) {
     const id = row.id as string;
     if (JSON.stringify(row.plain) !== JSON.stringify(plain) || JSON.stringify(row.asset) !== JSON.stringify(asset)) {
       throw new Error(`${name} assumption ${id} carries probes that are not the record's own plain and asset probes`);
+    }
+    const reference = REFERENCE_PROBES[id];
+    if (!reference) throw new Error(`${name} assumption ${id} has no reference probe rule`);
+    if (!reference.pass(jit)) {
+      throw new Error(`${name} assumption ${id} has no outcome to compare against: ${reference.needs}`);
     }
     const follows = assumptionOutcome(id, jit, plain, asset);
     if (row.outcome !== follows) {

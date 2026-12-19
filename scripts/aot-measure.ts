@@ -19,7 +19,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlink
 import { arch, cpus, platform, release, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { ASSUMPTION_IDS, EQUIVALENCE_CALLS, GATED_OPS, GATE_VERDICT_OPS, MCP_CALLS, MCP_WARMUP, MIN_RUNS,
-  TIMED_OPS, assumptionOutcome, classifyCheck, derive, mergeRecords, pct, readPlatformRecord,
+  TIMED_OPS, assumptionOutcome, blankCheckOutput, classifyCheck, derive, mergeRecords, pct, readPlatformRecord,
   type PlatformRecord, type Probes, type Sample } from "./aot-record.ts";
 
 const USAGE = ["usage:", "  bun scripts/aot-measure.ts [--runs N] [--warmup N] [--out FILE.json] [--keep-stage]",
@@ -113,13 +113,24 @@ function readCheck() {
   // The checker splits across both streams: the located TS diagnostics arrive on stdout and the `AOT:` operand lines on
   // stderr, so the text a record stores is the concatenation and every count is a count of lines in it.
   const output = result.stdout + result.stderr;
+  if (blankCheckOutput(output)) {
+    // A checker that printed nothing and a lost transcript read the same, and evidenceOf refuses both, so the run stops
+    // here rather than writing a record its own merge would refuse.
+    const detail = { status: result.status, totalLines: 0 };
+    if (CHECK) throw new Error(`bun check --aot printed nothing, so there is no classification to record`);
+    fail("check-aot", detail, `bun check --aot printed nothing on either stream; there is no classification to record`);
+  }
   const { findings, totalLines } = classifyCheck(output);
   // AC1 classes every finding, so a diagnostic this table does not know stops the run instead of shipping as
   // "unclassified": a receipt that named neither class would answer a different question.
   const unclassified = findings.filter(finding => finding.class === "unclassified");
   if (unclassified.length) {
-    fail("check-aot", { findings }, `bun check --aot reported ${unclassified.map(finding => finding.code).join(", ")}, which has no class; ` +
-      "class it as fixable in source, needing a build flag or blocking before the run can record evidence");
+    const message = `bun check --aot reported ${unclassified.map(finding => finding.code).join(", ")}, which has no class; ` +
+      "class it as fixable in source, needing a build flag or blocking before the run can record evidence";
+    // --check keeps this reading in its own receipt and names the row in its table, so it throws and lets that receipt be
+    // written around it; the measurement records the failure in the receipt it writes before stopping.
+    if (CHECK) throw new Error(message);
+    fail("check-aot", { findings }, message);
   }
   // The class "blocks" is measured, not judged: the build below fails or it does not.
   return { status: result.status, exit: result.status === 0 ? 0 : 1, findings,
@@ -589,15 +600,21 @@ async function mcpToolsList(variant: Variant, fx: Fixture): Promise<{ status: nu
   const stderrText = new Response(proc.stderr).text();
   const reader = proc.stdout.getReader(), decoder = new TextDecoder();
   let buffer = "";
+  type Message = { id?: number; result?: Record<string, unknown>; error?: unknown };
   // The answers arrive in the order they were asked for and nothing else does, so one reader hands them back in turn.
-  const answer = async (method: string): Promise<{ result?: { tools?: unknown[] }; error?: unknown }> => {
+  // Each one is matched to the id it was asked under: a server that answered another request would otherwise pass the
+  // comparison with a table it was never asked for.
+  const answer = async (method: string, id: number): Promise<Message> => {
     for (;;) {
       const newline = buffer.indexOf("\n");
       if (newline >= 0) {
         const line = buffer.slice(0, newline); buffer = buffer.slice(newline + 1);
         if (!line.trim()) continue;
-        const message = JSON.parse(line) as { id?: number; result?: { tools?: unknown[] }; error?: unknown };
-        if (typeof message.id === "number") return message;
+        const message = JSON.parse(line) as Message;
+        if (typeof message.id === "number") {
+          if (message.id !== id) throw new Error(`vmem mcp (${variant}) answered id ${String(message.id)} while ${method} was pending as id ${String(id)}`);
+          return message;
+        }
         continue;
       }
       const { value, done } = await reader.read();
@@ -614,11 +631,13 @@ async function mcpToolsList(variant: Variant, fx: Fixture): Promise<{ status: nu
     const listed = await Promise.race([(async () => {
       send({ jsonrpc: "2.0", id: 1, method: "initialize",
         params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "aot-check", version: "1" } } });
-      const ready = await answer("initialize");
-      if (ready.error !== undefined) throw new Error(`vmem mcp (${variant}) refused initialize: ${JSON.stringify(ready.error).slice(0, 300)}`);
+      const ready = await answer("initialize", 1);
+      if (ready.error !== undefined || typeof ready.result?.protocolVersion !== "string") {
+        throw new Error(`vmem mcp (${variant}) refused initialize: ${JSON.stringify(ready).slice(0, 300)}`);
+      }
       send({ jsonrpc: "2.0", method: "notifications/initialized" });
       send({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
-      const table = await answer("tools/list");
+      const table = await answer("tools/list", 2);
       if (table.error !== undefined || !Array.isArray(table.result?.tools)) {
         throw new Error(`vmem mcp (${variant}) listed no tools: ${JSON.stringify(table).slice(0, 300)}`);
       }
@@ -641,99 +660,154 @@ interface Check { operation: string; same: boolean; detail?: string }
 // and on the spec gitlink scan the compiled entry answers by re-spawning itself. It times nothing, so the whole
 // comparison fits a CI job, and it exits nonzero naming every operation that differed.
 async function checkMode(): Promise<void> {
-  const built = buildExecutable("check", ["--asset", "skills"], ["--aot"]);
-  AOT_EXE = built.exe;
-  const pairs = { jit: fixture("jit", true), aot: fixture("aot", true) };
   const checks: Check[] = [];
   const verdict = (operation: string, same: boolean, detail = ""): void => {
     checks.push({ operation, same, ...(same ? {} : { detail }) });
   };
-  // The measurement's equivalence core without its probe: one call per arm in the same order, on two fixtures built
-  // identically, comparing exit status, masked stdout and stderr, and the vault and state files the call wrote.
-  const observe = (variant: Variant, args: string[]): Observation => {
-    const fx = pairs[variant], before = snapshot(fx);
-    const result = sh([...command(variant), ...args], fx.work, fx.env);
-    return { status: result.status, stdout: dropVolatile(mask(result.stdout, fx)), stderr: mask(result.stderr, fx),
-      written: changes(before, snapshot(fx)) };
-  };
-  for (const args of EQUIVALENCE_CALLS) {
-    const jit = observe("jit", args), aot = observe("aot", args);
-    verdict(args.join(" "), differences(jit, aot).length === 0, describeDifference(jit, aot));
-  }
-  // `skills export` is compared on unmasked bytes file by file: the mask absorbs fixture paths and times, and a file
-  // whose bytes the mask would hide is exactly the difference this step exists to find.
-  const exported = (variant: Variant) => {
-    const fx = pairs[variant], dir = join(fx.root, "skills-export"), files = new Map<string, string>();
-    const result = sh([...command(variant), "skills", "export", dir, "--json"], fx.work, fx.env);
-    const walk = (base: string) => {
-      for (const entry of readdirSync(base, { withFileTypes: true })) {
-        const path = join(base, entry.name);
-        if (entry.isDirectory()) walk(path);
-        else if (entry.isFile()) files.set(path.slice(dir.length + 1), createHash("sha256").update(readFileSync(path)).digest("hex"));
+  let built: { bytes: number; exe: string } | undefined;
+  try {
+    // AC7: the checker's reading is the record's evidence in a measurement, so the release check takes it too and puts
+    // it in its one receipt, classified from both streams, instead of timing a build nobody diagnosed.
+    const checked = readCheck();
+    checkAot = checked;
+    // A diagnostic `bun check --aot` refuses to build on is exactly what this job must not call a passing build.
+    verdict("bun check --aot classes every finding and exits 0", checked.status === 0,
+      `bun check exited ${String(checked.status)}`);
+    built = buildExecutable("check", ["--asset", "skills"], ["--aot"]);
+    AOT_EXE = built.exe;
+    const pairs = { jit: fixture("jit", true), aot: fixture("aot", true) };
+    // The measurement's equivalence core without its probe: one call per arm in the same order, on two fixtures built
+    // identically, comparing exit status, masked stdout and stderr, and the vault and state files the call wrote.
+    const observe = (variant: Variant, args: string[]): Observation => {
+      const fx = pairs[variant], before = snapshot(fx);
+      const result = sh([...command(variant), ...args], fx.work, fx.env);
+      return { status: result.status, stdout: dropVolatile(mask(result.stdout, fx)), stderr: mask(result.stderr, fx),
+        written: changes(before, snapshot(fx)) };
+    };
+    const observed = new Map<string, Record<Variant, Observation>>();
+    for (const args of EQUIVALENCE_CALLS) {
+      const jit = observe("jit", args), aot = observe("aot", args);
+      observed.set(args.join(" "), { jit, aot });
+      verdict(args.join(" "), differences(jit, aot).length === 0, describeDifference(jit, aot));
+    }
+    // The list holds exactly one write, and two arms that both refused it would compare equal and prove nothing: each
+    // arm's own receipt must say the patch applied to the note the call names, and the fixture must show that note changed.
+    const patchArgs = EQUIVALENCE_CALLS.find(args => args[0] === "patch")!;
+    const note = patchArgs[2]!;
+    const wrote = (variant: Variant): string | undefined => {
+      const observation = observed.get(patchArgs.join(" "))![variant];
+      if (observation.status !== 0) return `${variant} exited ${String(observation.status)}: ${observation.stderr.slice(0, 200)}`;
+      let receipt: { ok?: unknown; applied?: unknown; changes?: { path?: unknown; beforeSha?: unknown; sha256?: unknown }[] };
+      try {
+        receipt = JSON.parse(observation.stdout) as typeof receipt;
+      } catch { return `${variant} printed no patch receipt`; }
+      // A change row carries `applied` only when a file's write was partial, so the per-file evidence of an applied
+      // patch is its own pair of hashes: an update records where the note was and where it now is.
+      const edited = (Array.isArray(receipt.changes) ? receipt.changes : [])
+        .find(change => typeof change.path === "string" && change.path.endsWith(`/${note}.md`));
+      if (receipt.ok !== true || receipt.applied !== true || typeof edited?.beforeSha !== "string" ||
+        typeof edited.sha256 !== "string" || edited.beforeSha === edited.sha256) {
+        return `${variant} did not apply the patch: ${observation.stdout.slice(0, 200)}`;
       }
+      if (!observation.written.some(row => row.includes(`/${note}.md=`))) return `${variant} changed no file for ${note}`;
+      return undefined;
     };
-    if (existsSync(dir)) walk(dir);
-    return { status: result.status, installed: countActions(mask(result.stdout, fx), "change").install, files };
-  };
-  const skills = { jit: exported("jit"), aot: exported("aot") };
-  const skillDiff = [
-    ...[...skills.jit.files.keys()].filter(name => skills.aot.files.get(name) !== skills.jit.files.get(name)).map(name => `${name} differs or is missing`),
-    ...[...skills.aot.files.keys()].filter(name => !skills.jit.files.has(name)).map(name => `${name} is not in the JIT export`),
-  ];
-  verdict("skills export", skills.jit.status === skills.aot.status && skillDiff.length === 0,
-    [`exit ${String(skills.jit.status)} vs ${String(skills.aot.status)}`, ...skillDiff.slice(0, 3)].join("; "));
-  // An export both entries refuse would compare equal and prove nothing, so the install count is checked as well.
-  verdict("skills export installs the same skills from both entries",
-    skills.jit.installed > 0 && skills.jit.installed === skills.aot.installed,
-    `jit installed ${String(skills.jit.installed)}, aot installed ${String(skills.aot.installed)}`);
-  const tools = { jit: await mcpToolsList("jit", pairs.jit), aot: await mcpToolsList("aot", pairs.aot) };
-  verdict("mcp tools/list",
-    tools.jit.status === tools.aot.status && tools.jit.tools === tools.aot.tools && tools.jit.stderr === tools.aot.stderr,
-    [`exit ${String(tools.jit.status)} vs ${String(tools.aot.status)}`, tools.jit.tools === tools.aot.tools ? "" : "the tool tables differ",
-      tools.jit.stderr === tools.aot.stderr ? "" : "stderr differs"].filter(part => part !== "").join("; "));
-  // The gitlink scan: `sub` becomes a submodule gitlink in the fixture repository, so a spec created beneath it must be
-  // refused by the guard the compiled entry re-spawns itself for, while one created beside it must be written. Each arm
-  // must show that shape, and the two arms must agree on everything the calls printed and wrote.
-  const scan = (variant: Variant) => {
-    const fx = pairs[variant], before = snapshot(fx);
-    const git = (...args: string[]) => sh(["git", ...args], fx.repo, fx.env);
-    const added = git("update-index", "--add", "--cacheinfo", "160000", git("rev-parse", "HEAD").stdout.trim(), "sub");
-    if (added.status !== 0) throw new Error(`${variant} fixture could not gain a gitlink: ${added.stderr}`);
-    const create = (path: string, id: string) => sh([...command(variant), "spec", "create", path, "--id", id, "--type", "goal",
-      "--title", "Gitlink check", "--source", "fixture", "--json"], fx.work, fx.env);
-    const crossed = create("sub/check.md", "subcheck"), allowed = create("local/check.md", "localcheck");
-    // Each entry reaches its worker its own way: the compiled build re-executes itself with a flag (bin/vmem.js:8),
-    // the JIT entry re-executes the module by path (src/spec-gitlinks.ts:63, whose import.meta.main runs the worker).
-    const worker = variant === "aot" ? [...command(variant), "--vmem-spec-gitlinks", fx.repo]
-      : [BUN, join(ROOT, "src", "spec-gitlinks.ts"), fx.repo];
-    const respawn = spawnSync(worker,
-      { cwd: fx.work, env: fx.env, stdin: Buffer.from("not JSON"), stdout: "pipe", stderr: "pipe" });
-    const observation: Observation = { status: crossed.status, stdout: mask(crossed.stdout + crossed.stderr, fx),
-      stderr: `allowed ${String(allowed.status)} ${mask(allowed.stdout + allowed.stderr, fx)}; ` +
-        `respawn ${String(respawn.exitCode)} ${mask(respawn.stdout.toString() + respawn.stderr.toString(), fx)}`,
-      written: changes(before, snapshot(fx)) };
-    return {
-      refused: crossed.status === 1 && /crosses or aliases a submodule gitlink/.test(crossed.stdout + crossed.stderr),
-      written: allowed.status === 0 && pick(mask(allowed.stdout, fx), "changed") === true,
-      respawn: respawn.exitCode === 1 && pick(mask(respawn.stdout.toString(), fx), "code") === "IO",
-      observation,
+    const refusals = VARIANTS.map(wrote).filter((reason): reason is string => reason !== undefined);
+    verdict(`patch applies to ${note} in both entries`, refusals.length === 0, refusals.join("; "));
+    // `skills export` is compared on unmasked bytes file by file: the mask absorbs fixture paths and times, and a file
+    // whose bytes the mask would hide is exactly the difference this step exists to find.
+    const exported = (variant: Variant) => {
+      const fx = pairs[variant], dir = join(fx.root, "skills-export"), files = new Map<string, string>();
+      const result = sh([...command(variant), "skills", "export", dir, "--json"], fx.work, fx.env);
+      const walk = (base: string) => {
+        for (const entry of readdirSync(base, { withFileTypes: true })) {
+          const path = join(base, entry.name);
+          if (entry.isDirectory()) walk(path);
+          else if (entry.isFile()) files.set(path.slice(dir.length + 1), createHash("sha256").update(readFileSync(path)).digest("hex"));
+        }
+      };
+      if (existsSync(dir)) walk(dir);
+      return { status: result.status, installed: countActions(mask(result.stdout, fx), "change").install, files };
     };
-  };
-  const scans = { jit: scan("jit"), aot: scan("aot") };
-  const both = (one: (arm: typeof scans.jit) => boolean) => one(scans.jit) && one(scans.aot);
-  verdict("a spec beneath a gitlink is refused by both entries", both(arm => arm.refused),
-    `jit ${String(scans.jit.refused)}, aot ${String(scans.aot.refused)}`);
-  verdict("a spec beside a gitlink is written by both entries", both(arm => arm.written),
-    `jit ${String(scans.jit.written)}, aot ${String(scans.aot.written)}`);
-  verdict("the gitlink scan worker refuses malformed input in both entries", both(arm => arm.respawn),
-    `jit ${String(scans.jit.respawn)}, aot ${String(scans.aot.respawn)}`);
-  verdict("spec gitlink scan", differences(scans.jit.observation, scans.aot.observation).length === 0,
-    describeDifference(scans.jit.observation, scans.aot.observation));
+    const skills = { jit: exported("jit"), aot: exported("aot") };
+    const skillDiff = [
+      ...[...skills.jit.files.keys()].filter(name => skills.aot.files.get(name) !== skills.jit.files.get(name)).map(name => `${name} differs or is missing`),
+      ...[...skills.aot.files.keys()].filter(name => !skills.jit.files.has(name)).map(name => `${name} is not in the JIT export`),
+    ];
+    verdict("skills export", skills.jit.status === skills.aot.status && skillDiff.length === 0,
+      [`exit ${String(skills.jit.status)} vs ${String(skills.aot.status)}`, ...skillDiff.slice(0, 3)].join("; "));
+    // An export both entries refuse would compare equal and prove nothing, so the install count is checked as well.
+    verdict("skills export installs the same skills from both entries",
+      skills.jit.installed > 0 && skills.jit.installed === skills.aot.installed,
+      `jit installed ${String(skills.jit.installed)}, aot installed ${String(skills.aot.installed)}`);
+    const tools = { jit: await mcpToolsList("jit", pairs.jit), aot: await mcpToolsList("aot", pairs.aot) };
+    verdict("mcp tools/list",
+      tools.jit.status === tools.aot.status && tools.jit.tools === tools.aot.tools && tools.jit.stderr === tools.aot.stderr,
+      [`exit ${String(tools.jit.status)} vs ${String(tools.aot.status)}`, tools.jit.tools === tools.aot.tools ? "" : "the tool tables differ",
+        tools.jit.stderr === tools.aot.stderr ? "" : "stderr differs"].filter(part => part !== "").join("; "));
+    // The gitlink scan: `sub` becomes a submodule gitlink in the fixture repository, so a spec created beneath it must be
+    // refused by the guard the compiled entry re-spawns itself for, while one created beside it must be written. Each arm
+    // must show that shape, and the two arms must agree on everything the calls printed and wrote. The refusal is the
+    // guard's word, so the worktree is read too: whatever the call printed, nothing may have landed under the gitlink.
+    const leaked = (repo: string): string[] => {
+      const dir = join(repo, "sub");
+      if (!existsSync(dir)) return [];
+      return readdirSync(dir, { recursive: true }).map(name => `sub/${String(name)}`);
+    };
+    const scan = (variant: Variant) => {
+      const fx = pairs[variant], before = snapshot(fx);
+      const git = (...args: string[]) => sh(["git", ...args], fx.repo, fx.env);
+      const added = git("update-index", "--add", "--cacheinfo", "160000", git("rev-parse", "HEAD").stdout.trim(), "sub");
+      if (added.status !== 0) throw new Error(`${variant} fixture could not gain a gitlink: ${added.stderr}`);
+      const create = (path: string, id: string) => sh([...command(variant), "spec", "create", path, "--id", id, "--type", "goal",
+        "--title", "Gitlink check", "--source", "fixture", "--json"], fx.work, fx.env);
+      const crossed = create("sub/check.md", "subcheck");
+      const underGitlink = leaked(fx.repo);
+      const allowed = create("local/check.md", "localcheck");
+      // Each entry reaches its worker its own way: the compiled build re-executes itself with a flag (bin/vmem.js:8),
+      // the JIT entry re-executes the module by path (src/spec-gitlinks.ts:63, whose import.meta.main runs the worker).
+      const worker = variant === "aot" ? [...command(variant), "--vmem-spec-gitlinks", fx.repo]
+        : [BUN, join(ROOT, "src", "spec-gitlinks.ts"), fx.repo];
+      const respawn = spawnSync(worker,
+        { cwd: fx.work, env: fx.env, stdin: Buffer.from("not JSON"), stdout: "pipe", stderr: "pipe" });
+      const observation: Observation = { status: crossed.status, stdout: mask(crossed.stdout + crossed.stderr, fx),
+        stderr: `allowed ${String(allowed.status)} ${mask(allowed.stdout + allowed.stderr, fx)}; ` +
+          `respawn ${String(respawn.exitCode)} ${mask(respawn.stdout.toString() + respawn.stderr.toString(), fx)}`,
+        written: changes(before, snapshot(fx)) };
+      return {
+        refused: crossed.status === 1 && /crosses or aliases a submodule gitlink/.test(crossed.stdout + crossed.stderr),
+        written: allowed.status === 0 && pick(mask(allowed.stdout, fx), "changed") === true,
+        respawn: respawn.exitCode === 1 && pick(mask(respawn.stdout.toString(), fx), "code") === "IO",
+        underGitlink,
+        observation,
+      };
+    };
+    const scans = { jit: scan("jit"), aot: scan("aot") };
+    const both = (one: (arm: typeof scans.jit) => boolean) => one(scans.jit) && one(scans.aot);
+    verdict("a spec beneath a gitlink is refused by both entries", both(arm => arm.refused),
+      `jit ${String(scans.jit.refused)}, aot ${String(scans.aot.refused)}`);
+    verdict("nothing is written beneath a gitlink in both entries", both(arm => arm.underGitlink.length === 0),
+      `jit wrote ${scans.jit.underGitlink.join(", ") || "nothing"}, aot wrote ${scans.aot.underGitlink.join(", ") || "nothing"}`);
+    verdict("a spec beside a gitlink is written by both entries", both(arm => arm.written),
+      `jit ${String(scans.jit.written)}, aot ${String(scans.aot.written)}`);
+    verdict("the gitlink scan worker refuses malformed input in both entries", both(arm => arm.respawn),
+      `jit ${String(scans.jit.respawn)}, aot ${String(scans.aot.respawn)}`);
+    verdict("spec gitlink scan", differences(scans.jit.observation, scans.aot.observation).length === 0,
+      describeDifference(scans.jit.observation, scans.aot.observation));
+  } catch (error) {
+    // A probe that threw would otherwise take every comparison already made and the receipt carrying them with it, so the
+    // error becomes one more failing row and the receipt is written around it.
+    verdict("the check ran to completion", false, error instanceof Error ? error.message : String(error));
+  }
   const failures = checks.filter(check => !check.same);
   writeReceipt(OUT, { schema: 1, issue: 455, checkedAt: new Date().toISOString(), platform: platform(), arch: arch(),
-    commit, version: pkg.version, bun: bunVersion, build: { flags: ["--aot", "--asset", "skills"], bytes: built.bytes }, checks });
+    commit, version: pkg.version, bun: bunVersion,
+    build: { flags: ["--aot", "--asset", "skills"], ...(built ? { bytes: built.bytes } : {}) }, checkAot, checks });
+  // AC7 asks the receipt and this table to show the stderr rows classified, not only counted, so each finding is a row
+  // of its own beneath the comparisons with the class it was given.
   console.log([`AOT --check on ${platform()} ${arch()}: ${checks.length - failures.length} of ${checks.length} comparisons same`,
-    ...checks.map(check => `${check.same ? "same   " : "DIFFERS"} ${check.operation}${check.same ? "" : `: ${check.detail}`}`)].join("\n"));
+    ...checks.map(check => `${check.same ? "same   " : "DIFFERS"} ${check.operation}${check.same ? "" : `: ${check.detail}`}`),
+    ...(checkAot?.findings ?? []).map(row => `check    ${row.code} ${row.class} x${String(row.count)} ${row.files.join(", ") || "no file"}`)].join("\n"));
   if (existsSync(join(ROOT, "vmem"))) throw new Error("a compiled executable appeared in the package root");
   if (failures.length) {
     throw new Error(`--check found ${failures.length} difference(s) between the AOT build and the JIT entry:\n` +

@@ -33,8 +33,8 @@ const samples = (base: number): Sample[] =>
 const sessions = (base: number, idle: number): SessionMetric[] => Array.from({ length: MIN_RUNS }, (_, index) => ({
   startMs: base + index, idleRssMb: idle + index, peakRssMb: idle * 2 + index,
   searchMs: Array.from({ length: MCP_CALLS }, (_, call) => 40 + call + index) }));
-const mcpRow = (session: SessionMetric, index: number) => ({ ...session, status: 0, toolsHash: `tools ${index}`,
-  transcriptHash: `transcript ${index}`, stderr: "", written: ["notes/finding-0000.md"] });
+const mcpRow = (session: SessionMetric) => ({ ...session, status: 0, toolsHash: "tools",
+  transcriptHash: "transcript", stderr: "", written: ["notes/finding-0000.md"] });
 
 // A record every check accepts: its gate and summary are the ones derive() computes from its own samples and sessions,
 // its findings are a reading of its own raw output, and its outcomes are the ones its own probes decide.
@@ -78,7 +78,36 @@ test("a record whose AOT findings were dropped is refused", () => {
     checkAot.findings = checkAot.findings.filter(row => row.code !== "AOT");
   });
   expect(() => readPlatformRecord(save("dropped-aot.json", copy)))
-    .toThrow(/checkAot findings do not follow from its raw output: the output holds TS100058, TS100098, TS100175, AOT/);
+    .toThrow(/checkAot lists 3 finding\(s\) where its raw output holds 4 \(TS100058, TS100098, TS100175, AOT\)/);
+});
+
+test("a record whose raw check output was dropped is refused, because a check nobody can read is no evidence", () => {
+  const copy = tamper(build(), record => { (record.checkAot as { output: string }).output = ""; });
+  expect(() => readPlatformRecord(save("blank-check.json", copy)))
+    .toThrow(/carries no successful bun check --aot result with its raw output/);
+});
+
+test("a record that folds one finding's file list into a joined string is refused", () => {
+  const copy = tamper(build(), record => {
+    const checkAot = record.checkAot as { findings: CheckFinding[] };
+    checkAot.findings.find(row => row.code === "TS100175")!.files = ["src/amem/seam.ts,src/other.ts"];
+  });
+  expect(() => readPlatformRecord(save("joined-files.json", copy)))
+    .toThrow(/checkAot finding TS100175 records files \["src\/amem\/seam\.ts,src\/other\.ts"\] where its raw output holds \["src\/amem\/seam\.ts"\]/);
+});
+
+test("a record whose JIT reference did nothing for an assumption is refused", () => {
+  const copy = tamper(build(), record => {
+    (record.probes as { jit: Probes }).jit.setup.consoleChange = false;
+  });
+  expect(() => readPlatformRecord(save("dead-reference.json", copy)))
+    .toThrow(/assumption own-root-console has no outcome to compare against: a JIT setup write that registers the console entry/);
+});
+
+test("a record measured on a vault of no notes is refused", () => {
+  const copy = tamper(build(), record => { (record.fixture as { notes: number }).notes = 0; });
+  expect(() => readPlatformRecord(save("empty-fixture.json", copy)))
+    .toThrow(/carries no fixture evidence: a synthetic vault with a positive note count/);
 });
 
 test("a record whose assumption outcome does not follow from its probes is refused", () => {
