@@ -18,8 +18,8 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlink
   statSync, symlinkSync, writeFileSync } from "node:fs";
 import { arch, cpus, platform, release, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { ASSUMPTION_IDS, EQUIVALENCE_CALLS, GATED_OPS, GATE_VERDICT_OPS, MCP_CALLS, MCP_WARMUP, MIN_RUNS,
-  TIMED_OPS, assumptionOutcome, blankCheckOutput, classifyCheck, derive, mergeRecords, pct, readPlatformRecord,
+import { ASSUMPTION_IDS, EQUIVALENCE_CALLS, GATED_OPS, GATE_VERDICT_OPS, MCP_CALLS, MCP_SEARCH_LIMIT, MCP_WARMUP,
+  MIN_RUNS, TIMED_OPS, assumptionOutcome, blankCheckOutput, classifyCheck, derive, mergeRecords, pct, readPlatformRecord,
   type CheckFinding, type PlatformRecord, type Probes, type Sample } from "./aot-record.ts";
 
 const USAGE = ["usage:", "  bun scripts/aot-measure.ts [--runs N] [--warmup N] [--out FILE.json] [--keep-stage]",
@@ -105,9 +105,11 @@ function sh(command: string[], cwd: string, env: Record<string, string> = proces
   return { status: result.exitCode, signal: result.signalCode ?? null, deadline,
     stdout: result.stdout.toString(), stderr: result.stderr.toString() };
 }
+// --check builds two fixtures, and its first work is their git, `vaults add`, `rebuild` and `specs add` calls, so those
+// take the same call deadline as its probes: a wedged one becomes a named failure instead of a job that never reaches a build.
 function must(command: string[], cwd: string, env?: Record<string, string>): string {
-  const result = sh(command, cwd, env);
-  if (result.status !== 0) throw new Error(`${command.join(" ")} exited ${result.status}: ${result.stderr}`);
+  const result = sh(command, cwd, env, CHECK ? CALL_DEADLINE_MS : undefined);
+  if (result.status !== 0) throw new Error(`${command.join(" ")} ${howEnded(result)}: ${result.stderr}`);
   return result.stdout;
 }
 function hostGit(): string {
@@ -203,10 +205,12 @@ try {
 function buildInboxProbe(name: string, assets: string[]): string {
   const buildDir = join(stage, `build-inbox-${name}`), runDir = join(stage, `run-inbox-${name}`);
   mkdirSync(buildDir); mkdirSync(runDir);
-  const result = sh([BUN, "compile", inboxProbe, ...assets, "--outfile", join(buildDir, "inbox-probe")], ROOT);
+  const result = sh([BUN, "compile", inboxProbe, ...assets, "--outfile", join(buildDir, "inbox-probe")], ROOT,
+    undefined, CHECK ? BUILD_DEADLINE_MS : undefined);
   if (result.status !== 0) {
     const output = (result.stdout + result.stderr).split(ROOT).join("<ROOT>");
-    fail("build-inbox", { name, assets, status: result.status, output }, `bun compile (inbox ${name}) failed:\n${output}`);
+    fail("build-inbox", { name, assets, status: result.status, output },
+      `bun compile (inbox ${name}) ${howEnded(result)}:\n${output}`);
   }
   const exe = join(runDir, "inbox-probe");
   renameSync(join(buildDir, "inbox-probe"), exe);
@@ -360,6 +364,16 @@ interface McpSession {
   toolsHash: string; tools: string; transcriptHash: string; transcript: string; stderr: string; written: string[];
 }
 
+// A server past its own deadline is killed outright, and the reaping is bounded too: SIGTERM is a request that a wedged
+// child never answers, so awaiting `exited` on it is how a check hangs after the row it was about to fail.
+async function reap(proc: { exitCode: number | null; kill: (signal?: "SIGKILL") => unknown; exited: Promise<unknown> }) {
+  if (proc.exitCode !== null) return;
+  proc.kill("SIGKILL");
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([proc.exited, new Promise<void>(done => { timer = setTimeout(done, 10_000); })])
+    .finally(() => clearTimeout(timer));
+}
+
 // MCP over stdio: start, initialize, tools/list; idle RSS; then warm `vmem_search` calls and timed ones.
 async function runMcp(variant: Variant, fx: Fixture): Promise<McpSession> {
   const before = snapshot(fx);
@@ -414,7 +428,10 @@ async function runMcp(variant: Variant, fx: Fixture): Promise<McpSession> {
     const searchMs: number[] = [], hits: number[] = [];
     for (let index = 0; index < MCP_WARMUP + MCP_CALLS; index++) {
       const callStart = performance.now();
-      const answer = ok(await request(10 + index, "tools/call", { name: "vmem_search", arguments: { vault: "bench", query: "marker0007", limit: 10 } }), "vmem_search");
+      // The limit is imported rather than written here: a record reads its hit count against the number the run asked for,
+      // so the two must be one value.
+      const answer = ok(await request(10 + index, "tools/call",
+        { name: "vmem_search", arguments: { vault: "bench", query: "marker0007", limit: MCP_SEARCH_LIMIT } }), "vmem_search");
       const elapsed = performance.now() - callStart;
       const payload = JSON.parse(((answer as { result: { content: { text: string }[] } }).result.content[0]!).text) as { hits?: unknown[] };
       if (!payload.hits?.length) throw new Error(`vmem mcp (${variant}) search returned no hit`);
@@ -436,7 +453,7 @@ async function runMcp(variant: Variant, fx: Fixture): Promise<McpSession> {
       transcript: transcript.join("\n"), transcriptHash: createHash("sha256").update(transcript.join("\n")).digest("hex").slice(0, 16),
       stderr: mask(await stderrText, fx), written: changes(before, snapshot(fx)) };
   } finally {
-    if (proc.exitCode === null) { proc.kill(); await proc.exited; }
+    await reap(proc);
   }
 }
 
@@ -486,7 +503,11 @@ function probesOf(executable: string[], inboxArgv: string[], fx: Fixture, suffix
   const issues = pick(mask(spec.stdout, fx), "issues");
   return {
     statusCall: { status: statusCall.status, agentMem: pick(mask(statusCall.stdout, fx), "agentMem", "version") },
-    setup: { status: setup.status, entryCommand: pick(setupText, "entry", "command"), entryArgs: pick(setupText, "entry", "args"),
+    // `setup <host> --json` is a dry run, so `actions[0].change` is the write it planned for the host target and not a
+    // registration it made: recording it is what keeps a refused plan from reading as a successful one, because the run
+    // constructs the entry before that plan can refuse it.
+    setup: { status: setup.status, hostChange: pick(setupText, "actions", "0", "change"),
+      entryCommand: pick(setupText, "entry", "command"), entryArgs: pick(setupText, "entry", "args"),
       consoleModule: pick(setupText, "console", "module"), consoleChange: pick(setupText, "console", "change"),
       skills: countActions(mask(JSON.stringify(pick(setupText, "skills", "0", "report") ?? {}), fx), "change") },
     skills: { status: skills.status, ...countActions(mask(skills.stdout, fx), "change") },
@@ -680,7 +701,7 @@ async function mcpToolsList(variant: Variant, fx: Fixture): Promise<{ status: nu
     })]).finally(() => clearTimeout(exitTimer));
     return { status, tools: listed, stderr: mask(await stderrText, fx) };
   } finally {
-    if (proc.exitCode === null) { proc.kill(); await proc.exited; }
+    await reap(proc);
   }
 }
 
@@ -861,26 +882,46 @@ async function checkMode(): Promise<void> {
       let report: { root?: unknown; actions?: { name?: unknown; change?: unknown }[] } = {};
       try { report = JSON.parse(result.stdout) as typeof report; } catch { /* the rows below report no report */ }
       const actions = Array.isArray(report.actions) ? report.actions : [];
-      return { status: result.status, ended: howEnded(result), installed: countActions(mask(result.stdout, fx), "change").install,
-        report: actions.length > 0, root: typeof report.root === "string" ? report.root : undefined,
+      const counted = countActions(mask(result.stdout, fx), "change");
+      return { status: result.status, ended: howEnded(result), installed: counted.install, refused: counted.refused,
+        first: counted.first, report: actions.length > 0, root: typeof report.root === "string" ? report.root : undefined,
         // The report says which skills it installed, so the file set can be held to the skills the run claims it wrote.
         names: actions.filter(action => action.change === "install" || action.change === "replace").map(action => String(action.name)),
-        stderr: mask(result.stderr, fx), files };
+        // Paths are masked, so the two arms' reports are comparable word for word; the unmasked bytes stay in `files`.
+        output: mask(result.stdout, fx), stderr: mask(result.stderr, fx), files };
     };
     const skills = { jit: exported("jit"), aot: exported("aot") };
     const skillDiff = [
       ...[...skills.jit.files.keys()].filter(name => skills.aot.files.get(name) !== skills.jit.files.get(name)).map(name => `${name} differs or is missing`),
       ...[...skills.aot.files.keys()].filter(name => !skills.jit.files.has(name)).map(name => `${name} is not in the JIT export`),
     ];
-    // Both exports must have succeeded: a refusal that wrote nothing compares equal to another refusal that wrote
-    // nothing, so each arm's own exit and stderr are part of the row.
+    // The first line of the two masked reports that differs, so a failing row names where the arms part instead of only
+    // that they did.
+    const reportDiff = (() => {
+      const jitLines = skills.jit.output.split("\n"), aotLines = skills.aot.output.split("\n");
+      for (let index = 0; index < Math.max(jitLines.length, aotLines.length); index++) {
+        if (jitLines[index] !== aotLines[index]) {
+          return `reports differ at line ${String(index + 1)}: ${JSON.stringify(jitLines[index] ?? "<end>")} on jit, ` +
+            `${JSON.stringify(aotLines[index] ?? "<end>")} on aot`;
+        }
+      }
+      return "";
+    })();
+    // Both exports must have succeeded with nothing refused and nothing on stderr, and their masked reports must agree:
+    // `skills export` exits 0 on a partial export, so a refused action or a warning only one arm printed would otherwise
+    // pass beside identical file bytes.
     verdict("skills export",
-      skills.jit.status === 0 && skills.aot.status === 0 && skills.jit.report && skills.aot.report && skillDiff.length === 0,
+      skills.jit.status === 0 && skills.aot.status === 0 && skills.jit.report && skills.aot.report &&
+      skills.jit.stderr === "" && skills.aot.stderr === "" && skills.jit.refused === 0 && skills.aot.refused === 0 &&
+      reportDiff === "" && skillDiff.length === 0,
       [skills.jit.status === 0 ? "" : `jit ${skills.jit.ended}`,
         skills.aot.status === 0 ? "" : `aot ${skills.aot.ended}`,
         skills.jit.stderr === "" ? "" : `jit wrote to stderr: ${skills.jit.stderr.slice(0, 200)}`,
         skills.aot.stderr === "" ? "" : `aot wrote to stderr: ${skills.aot.stderr.slice(0, 200)}`,
+        skills.jit.refused === 0 ? "" : `jit refused ${String(skills.jit.refused)} skill(s): ${skills.jit.first ?? ""}`,
+        skills.aot.refused === 0 ? "" : `aot refused ${String(skills.aot.refused)} skill(s): ${skills.aot.first ?? ""}`,
         skills.jit.report && skills.aot.report ? "" : "no install report on stdout",
+        reportDiff,
         ...skillDiff.slice(0, 3)].filter(part => part !== "").join("; "));
     // An export both entries refuse would compare equal and prove nothing, so each report must name the same nonempty
     // set of skills, its root must be the directory that was walked, and every named skill must have written files there.

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  ASSUMPTION_IDS, EQUIVALENCE_NAMES, MCP_CALLS, MCP_WARMUP, MIN_RUNS, TIMED_OPS, assumptionOutcome,
+  ASSUMPTION_IDS, EQUIVALENCE_NAMES, MCP_CALLS, MCP_SEARCH_LIMIT, MCP_WARMUP, MIN_RUNS, TIMED_OPS, assumptionOutcome,
   classifyCheck, derive, mergeRecords, readPlatformRecord, searchBasis,
   type CheckFinding, type Probes, type Sample, type SessionMetric,
 } from "../scripts/aot-record.ts";
@@ -18,35 +18,52 @@ const CHECK_OUTPUT = ["src/commands/search.ts(41,12): warning TS100058: RegExp l
   "AOT: GetTypedArrayElement, operand 1: OperandTypeMismatch: it is undefined|i32, and number is taken", ""].join("\n");
 
 // One probe set per arm. The JIT reference is the on-disk package: it installs an entry whose command runs the module
-// and asks for `mcp`, and it adds the console plugin. The compiled arms name themselves and refuse the console plugin,
-// which is the one row a clean measurement reports as needing a code change.
+// and asks for `mcp`, and it adds the console plugin. The compiled arms name themselves, refuse the console plugin and
+// name the module inside their own `$bunfs`, which no host can read; the plain build ships no skill assets and refuses
+// all 14, while the `--asset skills` build installs them. So the clean measurement reports three rows needing a code
+// change and one that works with a named flag.
 const jitProbes = (): Probes => ({
   statusCall: { status: 0, agentMem: "0.19.0" },
-  setup: { status: 0, entryCommand: "/opt/homebrew/bin/bun", entryArgs: ["--smol", "/opt/vmem/bin/vmem.js", "mcp"],
-    consoleModule: "/opt/vmem/src/ui/plugin.ts", consoleChange: "add", skills: { install: 14, refused: 0, first: "vault-use" } },
+  setup: { status: 0, entryCommand: "/opt/homebrew/bin/bun", entryArgs: ["--smol", "<ROOT>/bin/vmem.js", "mcp"],
+    consoleModule: "<ROOT>/src/ui/plugin.ts", consoleChange: "add", hostChange: "add",
+    skills: { install: 14, refused: 0, first: "vault-use" } },
   skills: { status: 0, install: 14, refused: 0, first: "vault-use" },
   spec: { status: 0, ok: true, codes: [] },
   inbox: { status: 0, started: true, rows: 0, more: 0, control: "invalid JSON is refused", error: "" },
 });
-const compiledProbes = (): Probes => ({ ...jitProbes(),
-  setup: { status: 0, entryCommand: "/opt/vmem/bin/vmem", entryArgs: ["mcp"], consoleModule: "/opt/vmem/bin/vmem",
-    consoleChange: "refused", skills: { install: 14, refused: 0, first: "vault-use" } } });
+const refused = { install: 0, refused: 14, first: "packaged skill vault-connect is unavailable or invalid; reinstall a complete vmem package" };
+const compiledProbes = (variant: "plain" | "asset"): Probes => {
+  const module = variant === "plain" ? "/$bunfs/_.._/_.._/bin/vmem.js" : "/$bunfs/root/bin/vmem.js";
+  return { ...jitProbes(),
+    setup: { status: 0, entryCommand: `<STAGE>/run-${variant}/vmem`, entryArgs: ["--smol", module, "mcp"], hostChange: "add",
+      consoleModule: module.replace(/bin\/vmem\.js$/, "src/ui/plugin.ts"), consoleChange: "refused",
+      skills: variant === "plain" ? { ...refused } : { install: 14, refused: 0, first: "vault-use" } },
+    skills: variant === "plain" ? { status: 1, ...refused } : { status: 0, install: 14, refused: 0, first: "vault-use" },
+    spec: { status: 1, ok: false, codes: ["IO"] } };
+};
+// The entry a build would write once it stopped naming its embedded module: the executable runs itself, so a host loads
+// a server and the entry row is the one the JIT reference has.
+const selfLaunched = (): Probes => {
+  const probes = compiledProbes("asset");
+  return { ...probes, setup: { ...probes.setup, entryArgs: ["mcp"] } };
+};
 
 const samples = (base: number): Sample[] =>
   Array.from({ length: MIN_RUNS }, (_, index) => ({ wallMs: base + index, cpuMs: base / 2 + index, rssMb: 80 + index }));
 const sessions = (base: number, idle: number): SessionMetric[] => Array.from({ length: MIN_RUNS }, (_, index) => ({
   startMs: base + index, idleRssMb: idle + index, peakRssMb: idle * 2 + index,
   searchMs: Array.from({ length: MCP_CALLS }, (_, call) => 40 + call + index) }));
-const mcpRow = (session: SessionMetric) => ({ ...session, status: 0, toolsHash: "tools",
-  transcriptHash: "transcript", stderr: "", hits: Array.from({ length: MCP_CALLS }, () => 5000), written: [] as string[] });
+const mcpRow = (session: SessionMetric) => ({ ...session, status: 0, toolsHash: "dce018b06952a1ed",
+  transcriptHash: "86d3e84ccb8c992a", stderr: "", hits: Array.from({ length: MCP_CALLS }, () => 2), written: [] as string[] });
 
 // A record every check accepts: its gate and summary are the ones derive() computes from its own samples and sessions,
 // its findings are a reading of its own raw output, and its outcomes are the ones its own probes decide.
-function build(platform = "darwin", arch = "arm64"): Record<string, unknown> {
+function build(platform = "darwin", arch = "arm64",
+  arms: { plain: Probes; asset: Probes } = { plain: compiledProbes("plain"), asset: compiledProbes("asset") }): Record<string, unknown> {
   const sampleRows = Object.fromEntries(TIMED_OPS.map(op => [op, { jit: samples(100), aot: samples(70) }]));
   const sessionRows = { jit: sessions(500, 60), aot: sessions(350, 45) };
   const { gate, summary } = derive(sampleRows, sessionRows);
-  const jit = jitProbes(), plain = compiledProbes(), asset = compiledProbes();
+  const jit = jitProbes(), { plain, asset } = arms;
   const reading = classifyCheck(CHECK_OUTPUT);
   const rows = ASSUMPTION_IDS.map(id => ({ id, plain, asset, outcome: assumptionOutcome(id, jit, plain, asset) }));
   return {
@@ -119,7 +136,7 @@ test("a record whose JIT entry installs no `mcp` subcommand is refused as a dead
     (record.probes as { jit: Probes }).jit.setup.entryArgs = ["--smol", "/opt/vmem/bin/vmem.js"];
   });
   expect(() => readPlatformRecord(save("no-mcp-entry.json", copy)))
-    .toThrow(/assumption own-root-entry has no outcome to compare against: a JIT setup write that exits 0 and installs the `mcp` entry as/);
+    .toThrow(/assumption own-root-entry has no outcome to compare against: a JIT setup write that exits 0, registers its host action and installs the `mcp` entry as/);
 });
 
 test("a record measured on a vault of no notes is refused", () => {
@@ -164,11 +181,11 @@ test("a record whose MCP sessions wrote a file while reporting no drift is refus
 test("a record whose MCP sessions change together from run to run is refused", () => {
   const copy = tamper(build(), record => {
     const sessions = record.mcpSessions as { jit: { toolsHash: string }[]; aot: { toolsHash: string }[] };
-    sessions.jit[1]!.toolsHash = "other";
-    sessions.aot[1]!.toolsHash = "other";
+    sessions.jit[1]!.toolsHash = "0123456789abcdef";
+    sessions.aot[1]!.toolsHash = "0123456789abcdef";
   });
   expect(() => readPlatformRecord(save("round-drift.json", copy)))
-    .toThrow(/MCP jit run 1 has toolsHash "other" where run 0 has "tools"/);
+    .toThrow(/MCP jit run 1 has toolsHash "0123456789abcdef" where run 0 has "dce018b06952a1ed", and its mcpDrift does not name that run/);
 });
 
 test("a record whose MCP session exited nonzero is refused, because it never ran the calls it timed", () => {
@@ -194,10 +211,45 @@ test("a record whose timed MCP search returned no hit is refused, because the ta
 test("a record whose MCP arms search a different fixture on one run is refused", () => {
   const copy = tamper(build(), record => {
     const sessions = record.mcpSessions as { aot: { hits: number[] }[] };
-    sessions.aot[2]!.hits[5] = 4999;
+    sessions.aot[2]!.hits[5] = 3;
   });
   expect(() => readPlatformRecord(save("mcp-arm-hits.json", copy)))
-    .toThrow(/MCP run 2 has hits/);
+    .toThrow(/MCP run 2 has hits \[2,2,2,2,2,2,2,2,2,2\] on jit and \[2,2,2,2,2,3,2,2,2,2\] on aot; rerun `/);
+});
+
+test("a hit count that is a fraction or above the limit answers a call the session did not make", () => {
+  for (const hits of [1.5, MCP_SEARCH_LIMIT + 1]) {
+    const copy = tamper(build(), record => {
+      const sessions = record.mcpSessions as { jit: { hits: number[] }[]; aot: { hits: number[] }[] };
+      for (const row of [...sessions.jit, ...sessions.aot]) row.hits[3] = hits;
+    });
+    expect(() => readPlatformRecord(save(`hit-shape-${String(hits)}.json`, copy)))
+      .toThrow(new RegExp(`a whole count of 1 to ${String(MCP_SEARCH_LIMIT)}, the limit it asked for`));
+  }
+});
+
+test("a record whose session hash is a word instead of 16 hex digits is refused", () => {
+  const copy = tamper(build(), record => {
+    const sessions = record.mcpSessions as { jit: { transcriptHash: string }[]; aot: { transcriptHash: string }[] };
+    sessions.jit[0]!.transcriptHash = "transcript";
+    sessions.aot[0]!.transcriptHash = "transcript";
+  });
+  expect(() => readPlatformRecord(save("word-hash.json", copy)))
+    .toThrow(/its two 16-hex hashes/);
+});
+
+test("a drift the record names in mcpDrift is a failed verdict, not a record contradicting itself", () => {
+  const copy = tamper(build(), record => {
+    const sessions = record.mcpSessions as { jit: { transcriptHash: string; written: string[] }[]; aot: { transcriptHash: string; written: string[] }[] };
+    for (const row of [sessions.jit[1]!, sessions.aot[1]!]) {
+      row.transcriptHash = "0011223344556677";
+      row.written = ["notes/finding-0000.md"];
+    }
+    record.mcpDrift = ["mcp jit run 1 drifted", "mcp aot run 1 drifted"];
+    record.equivalenceHolds = false;
+  });
+  const saved = readPlatformRecord(save("recorded-drift.json", copy));
+  expect(saved.equivalenceHolds).toBe(false);
 });
 
 test("a record without fixture evidence is refused, and two records of different fixtures do not merge", () => {
@@ -246,4 +298,103 @@ test("classifyCheck reads findings from both streams and counts the lines it was
     "TS100175 warning 1 needs a build flag", "AOT note 2 informational"]);
   expect(reading.findings[0]!.files).toEqual(["src/commands/search.ts"]);
   expect(classifyCheck("src/x.ts(1,1): error TS199999: no rule for this one").findings[0]!.class).toBe("unclassified");
+});
+
+test("classifyCheck reads an entry point the checker cannot find, which names no file or position", () => {
+  // Bun prints this shape rather than a located line: `error TS100160: Entry point "nope.ts" was not found`. Reading
+  // only the located shape dropped it, so the transcript classified as a clean check.
+  const reading = classifyCheck('error TS100160: Entry point "nope.ts" was not found\n');
+  expect(reading.findings.map(row => `${row.code} ${row.severity} ${String(row.count)} ${row.class} ${String(row.files.length)} ${row.example}`))
+    .toEqual(['TS100160 error 1 unclassified 0 Entry point "nope.ts" was not found']);
+});
+
+test("a record whose raw check output holds an error beside a successful status is refused", () => {
+  const output = `${CHECK_OUTPUT}\nerror TS100160: Entry point "nope.ts" was not found`;
+  const copy = tamper(build(), record => {
+    const reading = classifyCheck(output), checkAot = record.checkAot as Record<string, unknown>;
+    checkAot.output = output;
+    checkAot.findings = reading.findings;
+    checkAot.totalLines = reading.totalLines;
+  });
+  expect(() => readPlatformRecord(save("check-error.json", copy)))
+    .toThrow(/records TS100160 as an error in its bun check --aot output beside a successful status; run `bun check --aot bin\/vmem\.js` by hand/);
+});
+
+test("a record whose build carries a zero-byte executable is refused", () => {
+  const copy = tamper(build(), record => { (record.build as { plain: { bytes: number } }).plain.bytes = 0; });
+  expect(() => readPlatformRecord(save("empty-build.json", copy)))
+    .toThrow(/carries no successful plain build with a positive executable size/);
+});
+
+test("an asset arm that installs the skills but refuses one needs a code change, not the named flag", () => {
+  const copy = tamper(build(), record => {
+    const probes = record.probes as { asset: Probes };
+    probes.asset.skills = { status: 0, install: 14, refused: 1, first: "vault-use" };
+    for (const row of record.assumptions as { asset: Probes }[]) row.asset = probes.asset;
+  });
+  expect(() => readPlatformRecord(save("asset-refused.json", copy)))
+    .toThrow(/assumption package-root-skills says works with a named flag but its probes give needs a code change/);
+});
+
+test("a JIT skills export that refused one skill is not the reference the row is decided against", () => {
+  const copy = tamper(build(), record => {
+    (record.probes as { jit: Probes }).jit.skills = { status: 0, install: 14, refused: 1, first: "vault-use" };
+  });
+  expect(() => readPlatformRecord(save("refused-reference.json", copy)))
+    .toThrow(/assumption package-root-skills has no outcome to compare against: a JIT skills export that installs a skill and refuses none/);
+});
+
+test("the entry the measured builds write names a module no host can load, and one that runs itself is the JIT entry", () => {
+  // Both compiled arms name the module inside their own `$bunfs`: the command and the subcommand look right, but a host
+  // that spawns the executable cannot read that path, so the row states the code change rather than an accepted entry.
+  expect(assumptionOutcome("own-root-entry", jitProbes(), compiledProbes("plain"), compiledProbes("asset")))
+    .toBe("needs a code change");
+  // An executable that runs itself starts the server, so with that entry in both arms the row is the JIT outcome, and
+  // the record those probes produce is one the merge reads.
+  expect(assumptionOutcome("own-root-entry", jitProbes(), selfLaunched(), selfLaunched())).toBe("works unchanged");
+  const saved = readPlatformRecord(save("self-launched.json", build("darwin", "arm64", { plain: selfLaunched(), asset: selfLaunched() })));
+  const rows = saved.assumptions as { id: string; outcome: string }[];
+  expect(rows.find(row => row.id === "own-root-entry")!.outcome).toBe("works unchanged");
+  expect(rows.find(row => row.id === "package-root-skills")!.outcome).toBe("works unchanged");
+});
+
+test("a host action the setup dry run could not have planned is refused", () => {
+  // src/setup.ts types a planned write with seven actions, and the probe records the one the dry run planned for the host
+  // target. A value outside that table names no write, so it is refused instead of read as a registration.
+  const copy = tamper(build(), record => { (record.probes as { plain: Probes }).plain.setup.hostChange = "wrote"; });
+  expect(() => readPlatformRecord(save("host-action.json", copy)))
+    .toThrow(/records a plain host action of "wrote"; record the action the setup dry run plans, one of add, replace, unchanged, restore, remove, refused, none/);
+});
+
+test("a host registration the dry run plans to refuse is not evidence of an entry", () => {
+  // `setup codex --json` is a dry run, so `actions[0].change` is the write it planned and the entry was built before that
+  // plan could refuse it: `refused` means the host would have registered nothing, whatever the entry beside it says.
+  const selfArms = { plain: selfLaunched(), asset: selfLaunched() };
+  const refusing = (probes: Probes): Probes => ({ ...probes, setup: { ...probes.setup, hostChange: "refused" } });
+  expect(assumptionOutcome("own-root-entry", jitProbes(), refusing(selfArms.plain), refusing(selfArms.asset)))
+    .toBe("needs a code change");
+  const copy = tamper(build("darwin", "arm64", selfArms), record => {
+    const probes = record.probes as { plain: Probes; asset: Probes };
+    probes.plain = refusing(probes.plain); probes.asset = refusing(probes.asset);
+    for (const row of record.assumptions as { plain: Probes; asset: Probes }[]) { row.plain = probes.plain; row.asset = probes.asset; }
+  });
+  expect(() => readPlatformRecord(save("refused-host.json", copy)))
+    .toThrow(/assumption own-root-entry says works unchanged but its probes give needs a code change/);
+  // The JIT arm is the reference the row is decided against, so a JIT plan that refused the write leaves no outcome to
+  // compare an arm against.
+  const jitRefused = tamper(build("darwin", "arm64", selfArms), record => {
+    (record.probes as { jit: Probes }).jit.setup.hostChange = "refused";
+  });
+  expect(() => readPlatformRecord(save("refused-jit-host.json", jitRefused)))
+    .toThrow(/assumption own-root-entry has no outcome to compare against: a JIT setup write that exits 0, registers its host action/);
+});
+
+test("the six rows the measured builds produce are the ones the receipt cites", () => {
+  const saved = readPlatformRecord(save("measured-rows.json", build()));
+  const outcomes = Object.fromEntries((saved.assumptions as { id: string; outcome: string }[]).map(row => [row.id, row.outcome]));
+  expect(outcomes).toEqual({
+    "amem-version": "works unchanged", "own-root-entry": "needs a code change",
+    "own-root-console": "needs a code change", "package-root-skills": "works with a named flag",
+    "inbox-worker": "works unchanged", "spec-gitlink-worker": "needs a code change",
+  });
 });

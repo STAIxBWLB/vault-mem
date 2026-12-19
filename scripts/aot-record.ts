@@ -42,6 +42,9 @@ export const ARMS = ["jit", "plain", "asset"] as const;
 // The MCP table prints how many calls it excluded as warm-up, so the count is one constant the record, the printed
 // table and the merge all read (#455 AC8).
 export const MCP_WARMUP = 5, MCP_CALLS = 10;
+// Every timed session asks the server for this many hits per call, so a recorded hit count is read against the number
+// the run asked for: the reader below and the run's own request take the limit from here.
+export const MCP_SEARCH_LIMIT = 10;
 // One script produces every section of a record, so a record whose evidence is missing, malformed or contradicts itself
 // can only be replaced by measuring that platform again. Every refusal names that step (REVIEW.md).
 const revisit = "rerun `bun scripts/aot-measure.ts` on this platform with the current script, then merge again";
@@ -62,7 +65,7 @@ export interface PlatformRecord {
 export interface Probes {
   statusCall: { status: number | null; agentMem: unknown };
   setup: { status: number | null; entryCommand: unknown; entryArgs: unknown; consoleModule: unknown; consoleChange: unknown;
-    skills: { install: number; refused: number; first: string | undefined } };
+    hostChange?: unknown; skills: { install: number; refused: number; first: string | undefined } };
   skills: { status: number | null; install: number; refused: number; first: string | undefined };
   spec: { status: number | null; ok: unknown; codes: string[] };
   inbox: { status: number | null; started: boolean; rows: number | null; more: number | null; control: string; error: string };
@@ -74,6 +77,13 @@ const finite = (value: unknown) => typeof value === "number" && Number.isFinite(
 // trivial call, so it is held to nonnegative only.
 const positive = (value: unknown) => finite(value) && (value as number) > 0;
 const nonnegative = (value: unknown) => finite(value) && (value as number) >= 0;
+// A session's tool list and transcript are recorded as the first 16 hex digits of their SHA-256, so an empty string or a
+// word is not a hash a run wrote and proves nothing about what the session printed.
+const digest16 = (value: unknown): boolean => typeof value === "string" && /^[0-9a-f]{16}$/.test(value);
+// One call asks for at most MCP_SEARCH_LIMIT hits, so the count it reported is a whole number inside that request; a
+// fraction or a count above the limit answers a call the session did not make.
+const hitCount = (value: unknown): boolean =>
+  Number.isSafeInteger(value) && (value as number) >= 1 && (value as number) <= MCP_SEARCH_LIMIT;
 const object = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 const strings = (value: unknown) => Array.isArray(value) && value.every(item => typeof item === "string");
@@ -85,22 +95,55 @@ const misplaced = (listed: readonly string[], expected: readonly string[]): bool
 // so a probe is an action only when it names one of the writes a dry run may plan.
 export const CONSOLE_ACTIONS = ["add", "replace", "unchanged"];
 const consoleAction = (value: unknown) => typeof value === "string" && CONSOLE_ACTIONS.includes(value);
+// The whole table src/setup.ts types a planned write with, `refused` and `none` included: the host action a dry run plans
+// may be any of them, and the ones CONSOLE_ACTIONS does not hold are exactly the writes that registered nothing.
+const SETUP_ACTIONS = [...CONSOLE_ACTIONS, "restore", "remove", "refused", "none"];
 // A path the running install can read: masked paths stay, a path inside the embedded `$bunfs` does not.
 const onDisk = (value: unknown): value is string =>
   typeof value === "string" && value.trim() !== "" && !value.includes("$bunfs") && !/\s/.test(value);
-// An MCP entry a host can load, in the shape its own arm records: the compiled build names itself and the subcommand
-// (`<root>/vmem` `mcp`), while the on-disk package names the module its launcher runs (`<bun>` `--smol`
-// `<root>/bin/vmem.js` `mcp`, src/setup.ts defaultEntry). `mcp` at the end of another command line -- `vmem status mcp`
-// -- launches something other than the server, so the subcommand alone is not this evidence.
-const launchesMcp = (setup: Probes["setup"], shape: "module" | "compiled"): boolean => {
-  const { entryCommand, entryArgs } = setup;
-  if (!onDisk(entryCommand) || !strings(entryArgs) || entryArgs.at(-1) !== "mcp") return false;
-  const head = entryArgs.slice(0, -1);
-  if (!head.every(onDisk)) return false;
-  return shape === "compiled" ? head.length === 0 : head.length > 0 &&
-    head.every(arg => arg.startsWith("-") || /\.js$/.test(arg)) && head.filter(arg => !arg.startsWith("-")).length === 1 &&
-    /\.js$/.test(head.at(-1)!);
+// A path-shaped argument: it may sit inside the embedded `$bunfs`, which a compiled build names and no host can read.
+const pathShaped = (value: unknown): value is string =>
+  typeof value === "string" && value.trim() !== "" && !/\s/.test(value);
+const basename = (path: string): string => path.slice(path.lastIndexOf("/") + 1);
+// The launcher an entry names, per arm: the on-disk package's entry runs Bun (masked to `<BUN>` where a measurement reads
+// it, src/setup.ts defaultEntry), and a compiled arm's entry runs the executable the build step moved.
+const bunLauncher = (value: unknown): boolean =>
+  value === "<BUN>" || (onDisk(value) && /^bun(?:\.exe)?$/.test(basename(value)));
+const vmemExecutable = (value: unknown): boolean => onDisk(value) && basename(value) === "vmem";
+// `<root>/bin/vmem.js`: the module Bun runs for the on-disk package.
+const packageModule = (value: string): boolean =>
+  basename(value) === "vmem.js" && basename(value.slice(0, value.lastIndexOf("/"))) === "bin";
+// What an entry runs, after its launcher's own flags: the last word must be the subcommand and at most one argument is
+// left, the thing it runs. `vmem status mcp` passes the word to a subcommand, so it leaves two and is not this shape.
+const launched = (entryArgs: unknown): string[] | undefined => {
+  if (!strings(entryArgs) || entryArgs.at(-1) !== "mcp") return undefined;
+  const target = entryArgs.slice(0, -1).filter(arg => !arg.startsWith("-"));
+  return target.length <= 1 && target.every(pathShaped) ? target : undefined;
 };
+// An MCP entry a host can load, in the shape its own arm records: the on-disk package runs its module under the same
+// `--smol` its shebang names (`<bun> --smol <root>/bin/vmem.js mcp`), and a compiled build either runs itself
+// (`<root>/vmem mcp`) or names the module beside it. The launcher and the module are both part of the entry, so a
+// command that is none of these -- `/bin/false` with the right words after it -- launches nothing and is not this
+// evidence. A module inside the build's own `$bunfs` resolves for the code embedded in the executable and for nothing a
+// host spawns, so an entry naming it starts no server: that is the shape the measured plain build writes, and the row
+// reports the code change it needs.
+const launchesMcp = (setup: Probes["setup"], shape: "module" | "compiled"): boolean => {
+  const target = launched(setup.entryArgs);
+  if (target === undefined) return false;
+  const module = target[0];
+  if (module !== undefined && !(packageModule(module) && onDisk(module))) return false;
+  if (shape === "module") {
+    return bunLauncher(setup.entryCommand) && Array.isArray(setup.entryArgs) && setup.entryArgs.includes("--smol") &&
+      module !== undefined;
+  }
+  return vmemExecutable(setup.entryCommand);
+};
+// The host registration behind that entry: `setup codex --json` builds the entry before it plans the write, and it exits
+// 0 while skill installation can still make progress, so a well-shaped entry can sit beside an action that installed
+// nothing. An action that wrote nothing (refused, removed, none) is therefore not this evidence; a record measured
+// before the probe recorded the action has no value here and is held to the entry alone.
+const hostRegistered = (setup: Probes["setup"]): boolean =>
+  setup.hostChange === undefined || consoleAction(setup.hostChange);
 
 // AC1: what `bun check --aot` says about the entry point. The classes are the three the issue asks for.
 export const CHECK_CLASS: Record<string, { kind: string; because: string }> = {
@@ -117,6 +160,10 @@ export const CHECK_CLASS: Record<string, { kind: string; because: string }> = {
 //
 // A text of nothing is not that evidence: a checker that printed nothing and a record whose output was dropped read
 // the same, so both are refused. A transcript that carried the checker's own lines and no diagnostics is the clean case.
+//
+// Bun prints two shapes. A located diagnostic names its file and position -- `src/x.ts(41,12): warning TS100058: ...` --
+// and an entry point it cannot find has no file to name: `error TS100160: Entry point "nope.ts" was not found`. Reading
+// only the located shape dropped that error, so a transcript holding it classified as clean and merged under status 0.
 export const blankCheckOutput = (output: string): boolean => output.trim() === "";
 export function classifyCheck(output: string): { findings: CheckFinding[]; totalLines: number } {
   const lines = output.split("\n");
@@ -129,8 +176,10 @@ export function classifyCheck(output: string): { findings: CheckFinding[]; total
   };
   for (const line of lines) {
     const located = /^(.+?)\(\d+,\d+\): (warning|error) (TS\d+): (.*)$/.exec(line);
-    if (located) add(located[3]!, located[2]!, located[1]!, located[4]!);
-    else if (line.startsWith("AOT: ")) add("AOT", "note", "", line);
+    if (located) { add(located[3]!, located[2]!, located[1]!, located[4]!); continue; }
+    const bare = /^(warning|error) (TS\d+): (.*)$/.exec(line);
+    if (bare) { add(bare[2]!, bare[1]!, "", bare[3]!); continue; }
+    if (line.startsWith("AOT: ")) add("AOT", "note", "", line);
   }
   const findings = [...groups.values()].map(group => ({ ...group,
     class: CHECK_CLASS[group.code]?.kind ?? "unclassified", because: CHECK_CLASS[group.code]?.because ?? "" }));
@@ -148,12 +197,15 @@ export function assumptionOutcome(id: string, jit: Probes, plain: Probes, asset:
     // A compiled arm's entry is its own command, and a setup write that exited nonzero registered nothing: the same
     // accepted command line with no successful write behind it would otherwise read as the entry the JIT reference has.
     case "own-root-entry":
-      return decide(p => p.setup.status === 0 && p.setup.status === jit.setup.status && launchesMcp(p.setup, "compiled"));
+      return decide(p => p.setup.status === 0 && p.setup.status === jit.setup.status && hostRegistered(p.setup) &&
+        launchesMcp(p.setup, "compiled"));
     case "own-root-console":
       return decide(p => p.setup.status === 0 && onDisk(p.setup.consoleModule) && consoleAction(p.setup.consoleChange) &&
         p.setup.consoleChange === jit.setup.consoleChange);
+    // `skills export` exits 0 when one skill installed and another was refused, so the count of refusals is part of what
+    // an arm tells: an arm that installed as many skills as the JIT arm and refused the rest is not working the same way.
     case "package-root-skills":
-      return decide(p => p.skills.status === jit.skills.status && p.skills.install === jit.skills.install);
+      return decide(p => p.skills.status === jit.skills.status && p.skills.install === jit.skills.install && p.skills.refused === 0);
     case "inbox-worker":
       return decide(p => p.inbox.status === 0 && p.inbox.started && p.inbox.control.includes("invalid JSON") &&
         p.inbox.rows === jit.inbox.rows && p.inbox.more === jit.inbox.more);
@@ -169,12 +221,12 @@ export function assumptionOutcome(id: string, jit: Probes, plain: Probes, asset:
 export const REFERENCE_PROBES: Record<string, { pass: (jit: Probes) => boolean; needs: string }> = {
   "amem-version": { pass: jit => jit.statusCall.status === 0 && typeof jit.statusCall.agentMem === "string" && jit.statusCall.agentMem !== "",
     needs: "a JIT status call that exits 0 and names an agent-mem version" },
-  "own-root-entry": { pass: jit => jit.setup.status === 0 && launchesMcp(jit.setup, "module"),
-    needs: "a JIT setup write that exits 0 and installs the `mcp` entry as `<bun> --smol <root>/bin/vmem.js mcp`" },
+  "own-root-entry": { pass: jit => jit.setup.status === 0 && hostRegistered(jit.setup) && launchesMcp(jit.setup, "module"),
+    needs: "a JIT setup write that exits 0, registers its host action and installs the `mcp` entry as `<bun> --smol <root>/bin/vmem.js mcp`" },
   "own-root-console": { pass: jit => jit.setup.status === 0 && onDisk(jit.setup.consoleModule) && consoleAction(jit.setup.consoleChange),
     needs: "a JIT setup write that registers the console entry (`add`, `replace` or `unchanged`) with an on-disk module" },
-  "package-root-skills": { pass: jit => jit.skills.status === 0 && jit.skills.install > 0,
-    needs: "a JIT skills export that installs a skill" },
+  "package-root-skills": { pass: jit => jit.skills.status === 0 && jit.skills.install > 0 && jit.skills.refused === 0,
+    needs: "a JIT skills export that installs a skill and refuses none" },
   "inbox-worker": { pass: jit => jit.inbox.status === 0 && jit.inbox.started && jit.inbox.control.includes("invalid JSON"),
     needs: "a JIT inbox worker that starts and refuses a malformed config" },
   "spec-gitlink-worker": { pass: jit => jit.spec.status === 0 && jit.spec.ok === true,
@@ -251,6 +303,13 @@ function probeEvidence(name: string, arm: string, value: unknown): void {
   if (!object(setup) || !["status", "entryArgs", "entryCommand", "consoleModule", "consoleChange"].every(key => key in setup)) {
     throw missing("setup");
   }
+  // The planned host action is optional -- a record measured before the probe recorded it reads on the entry alone -- but a
+  // value the action table does not name reports nothing about whether the write would have registered.
+  if (setup.hostChange !== undefined &&
+    !(typeof setup.hostChange === "string" && SETUP_ACTIONS.includes(setup.hostChange))) {
+    throw new Error(`${name} records a ${arm} host action of ${JSON.stringify(setup.hostChange)}; record the action the ` +
+      `setup dry run plans, one of ${SETUP_ACTIONS.join(", ")}, then measure again`);
+  }
   if (!object(skills) || !("status" in skills) || !finite(skills.install) || !finite(skills.refused)) throw missing("skills");
   if (!object(spec) || !("status" in spec) || !("ok" in spec)) throw missing("spec");
   if (!object(inbox) || !("status" in inbox) || !("rows" in inbox) || !("more" in inbox) ||
@@ -272,6 +331,17 @@ export function evidenceOf(name: string, record: Record<string, unknown>): boole
     typeof checkAot.output !== "string" || blankCheckOutput(checkAot.output)) {
     throw new Error(`${name} carries no successful bun check --aot result with its raw output; ${rerun}`);
   }
+  // `bun check --aot` exits nonzero on an error, so a successful status beside an error line is a transcript whose exit
+  // and text disagree: the checker found the entry unusable and reported success around it. The severity is read from the
+  // raw output rather than the findings, so editing the findings cannot hide it, and it is read before the classes below:
+  // an entry point the checker cannot find has no file and no class, so the class rule would otherwise report it as an
+  // unclassified finding and never name the entry to fix.
+  const reading = classifyCheck(checkAot.output);
+  const failed = reading.findings.filter(row => row.severity === "error");
+  if (failed.length > 0) {
+    throw new Error(`${name} records ${failed.map(row => row.code).join(", ")} as an error in its bun check ` +
+      "--aot output beside a successful status; run `bun check --aot bin/vmem.js` by hand, fix the entry it names, then measure again");
+  }
   for (const row of checkAot.findings) {
     if (!object(row) || typeof row.code !== "string" || typeof row.severity !== "string" ||
       !Number.isSafeInteger(row.count) || !strings(row.files) || typeof row.example !== "string" ||
@@ -284,7 +354,6 @@ export function evidenceOf(name: string, record: Record<string, unknown>): boole
   // contradicts the text it claims to summarise, is refused here and cannot travel to a published receipt. The rows are
   // compared as typed rows, field by field, with the file list element by element: a joined string would let a dropped
   // row survive folded into another row's example, or a comma inside a file name answer for two files.
-  const reading = classifyCheck(checkAot.output);
   const recordedRows = checkAot.findings as CheckFinding[];
   if (recordedRows.length !== reading.findings.length) {
     throw new Error(`${name} checkAot lists ${String(recordedRows.length)} finding(s) where its raw output holds ` +
@@ -309,10 +378,12 @@ export function evidenceOf(name: string, record: Record<string, unknown>): boole
       `${reading.totalLines} lines; ${regenerate}`);
   }
   const build = record.build as Record<string, unknown> | undefined;
+  // A zero-byte executable is a build that failed at its last step, so the size is held to a positive integer beside
+  // the status: a receipt quoting either alone would say the arm was built.
   for (const arm of ["plain", "asset"] as const) {
     const entry = build?.[arm] as Record<string, unknown> | undefined;
-    if (!object(entry) || entry.status !== 0 || !finite(entry.bytes)) {
-      throw new Error(`${name} carries no successful ${arm} build; ${revisit}`);
+    if (!object(entry) || entry.status !== 0 || !Number.isSafeInteger(entry.bytes) || (entry.bytes as number) <= 0) {
+      throw new Error(`${name} carries no successful ${arm} build with a positive executable size; ${revisit}`);
     }
   }
   // AC8: a receipt names the vault it measured, so a note count without the fixture that produced it is not evidence,
@@ -442,13 +513,13 @@ export function readPlatformRecord(name: string): PlatformRecord {
       // A session that exited nonzero never ran the calls it reports timings for, and a timed search that returned no
       // hit is not the search the table measures: both are held to the successful shape the run writes.
       if (!session || typeof session !== "object" || !positive(session.startMs) || !positive(session.idleRssMb) ||
-        !positive(session.peakRssMb) || session.status !== 0 || typeof session.toolsHash !== "string" ||
-        typeof session.transcriptHash !== "string" || typeof session.stderr !== "string" || !strings(session.written) ||
+        !positive(session.peakRssMb) || session.status !== 0 || !digest16(session.toolsHash) ||
+        !digest16(session.transcriptHash) || typeof session.stderr !== "string" || !strings(session.written) ||
         !Array.isArray(session.searchMs) || session.searchMs.length !== MCP_CALLS || !session.searchMs.every(positive) ||
-        !Array.isArray(session.hits) || session.hits.length !== MCP_CALLS || !session.hits.every(positive)) {
+        !Array.isArray(session.hits) || session.hits.length !== MCP_CALLS || !session.hits.every(hitCount)) {
         throw new Error(`${name} has an MCP ${arm} session that did not exit 0, or without a positive startMs, ` +
-          `idleRssMb, peakRssMb, the fixture's notes found in each of its ${String(MCP_CALLS)} vmem_search calls, ` +
-          `and its two hashes; ${revisit}`);
+          `idleRssMb, peakRssMb, the fixture's notes found in each of its ${String(MCP_CALLS)} vmem_search calls (a ` +
+          `whole count of 1 to ${String(MCP_SEARCH_LIMIT)}, the limit it asked for), and its two 16-hex hashes; ${revisit}`);
       }
     }
   }
@@ -458,27 +529,31 @@ export function readPlatformRecord(name: string): PlatformRecord {
     for (const field of ["status", "transcriptHash", "toolsHash", "stderr", "hits", "written"] as const) {
       const jit = (sessions.jit[index] as Record<string, unknown>)[field], aot = (sessions.aot[index] as Record<string, unknown>)[field];
       if (JSON.stringify(jit) !== JSON.stringify(aot)) {
-        throw new Error(`${name} MCP run ${index} has ${field} ${JSON.stringify(jit)} on jit and ${JSON.stringify(aot)} on aot`);
+        throw new Error(`${name} MCP run ${index} has ${field} ${JSON.stringify(jit)} on jit and ${JSON.stringify(aot)} on aot; ${revisit}`);
       }
     }
   }
   // The arms agreeing is not enough: a record whose sessions wrote a file still calls that drift in `mcpDrift`, so a
   // write with an empty list is a record contradicting its own verdict. And two runs of one arm are one measurement
-  // repeated, so the fields a run reproduces are held to run 0 in both arms: a list that changes run to run measured a
-  // moving target, and comparing two such lists proves nothing.
-  const drift = record.mcpDrift;
+  // repeated, so the fields a run reproduces are held to run 0 in both arms. A difference the record names in mcpDrift is
+  // accounted for: the run saw the session change, wrote the change down and published equivalenceHolds false, which is
+  // a receipt documenting a failed gate rather than a record contradicting itself.
+  const drift = strings(record.mcpDrift) ? record.mcpDrift as string[] : [];
+  const accounted = (arm: string, index: number): boolean =>
+    drift.some(line => line.startsWith(`mcp ${arm} run ${String(index)} `));
   for (const arm of ["jit", "aot"] as const) {
     const rows = sessions[arm]!.map(row => row as Record<string, unknown>), first = rows[0]!;
     rows.forEach((row, index) => {
       const written = row.written as string[];
-      if (written.length > 0 && Array.isArray(drift) && drift.length === 0) {
+      if (written.length > 0 && drift.length === 0) {
         throw new Error(`${name} records mcp ${arm} run ${String(index)} wrote ${written.join(", ")} but its mcpDrift is empty; ` +
           "rerun the measurement so the session list and mcpDrift describe the same run");
       }
       for (const field of ["status", "transcriptHash", "toolsHash", "stderr", "hits", "written"] as const) {
-        if (JSON.stringify(row[field]) !== JSON.stringify(first[field])) {
+        if (JSON.stringify(row[field]) !== JSON.stringify(first[field]) && !accounted(arm, index)) {
           throw new Error(`${name} MCP ${arm} run ${String(index)} has ${field} ${JSON.stringify(row[field])} where run 0 has ` +
-            `${JSON.stringify(first[field])}; rerun the measurement so every run reports the same observation`);
+            `${JSON.stringify(first[field])}, and its mcpDrift does not name that run; ` +
+            "rerun the measurement so every run reports the same observation, or keep the run that recorded the drift");
         }
       }
     });
