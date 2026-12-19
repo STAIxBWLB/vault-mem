@@ -1,5 +1,5 @@
 import { runtimeEnv, runtimeCwd } from "./runtime.ts";
-import { applyEntry, EntryRefusal, planEntry, resolveHostPaths, undoEntry } from "@staix/agent-hosts";
+import { applyEntry, createJsonMcpCodec, EntryRefusal, HOSTS, planEntry, readEntryReceipt, resolveHostPaths, undoEntry, type EntryReceipt, type HostFormat } from "@staix/agent-hosts";
 import { chmodSync, closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
@@ -104,6 +104,26 @@ function retireLegacyReceipt(action: SetupAction, file: string): void {
   }
 }
 
+/** Undo operates on the recorded host file even when OpenCode routing blocks a fresh apply plan. */
+function installedPlugin(host: SetupTarget, receipt: EntryReceipt): string | undefined {
+  const format: HostFormat = HOSTS[host].format;
+  let entry: unknown;
+  if (format.kind === "json") {
+    entry = createJsonMcpCodec({ canonicalKey: format.key, aliases: format.aliases, entryName: SERVER_NAME, label: receipt.file }).read(receipt.after);
+  } else {
+    if (!receipt.after.bytes) return;
+    entry = Bun.TOML.parse(Buffer.from(receipt.after.bytes, "base64").toString("utf8"));
+    for (const key of [...format.table, SERVER_NAME]) entry = (entry as Record<string, unknown>)?.[key];
+  }
+  if (!entry || typeof entry !== "object") return;
+  const { command, args } = entry as Record<string, unknown>;
+  const argv = Array.isArray(command) ? command.slice(1) : args;
+  if (Array.isArray(argv) && argv.length === 3 && argv[0] === "--smol" && argv[2] === "mcp" &&
+      typeof argv[1] === "string" && isAbsolute(argv[1]) && argv[1].endsWith("/bin/vmem.js")) {
+    return join(dirname(dirname(argv[1])), "src", "ui", "plugin.ts");
+  }
+}
+
 /**
  * Plan, apply or undo vmem MCP registration. Dry-run writes nothing. Apply is idempotent, edits only
  * the `vmem` server entry and records the prior value. Undo restores that prior value only while the
@@ -140,19 +160,11 @@ export function runSetup(target: string, mode: SetupMode, options: { home: strin
         throw new EntryRefusal(plan.code, plan.reason, { file: plan.file });
       }
       if (mode === "undo") {
-        // Bind the prior JIT plugin path to the entry actually undone, even if the host changed after preview.
-        const current = compiled && !root && plan.change === "remove" ? plan.current : undefined;
-        const installed = current && typeof current === "object" && !Array.isArray(current)
-          ? planEntry({ ...selection, entry: current as Record<string, unknown> }) : undefined;
+        const installed = compiled && !root ? readEntryReceipt({ ...selection, receiptDir }) : undefined;
+        const plugin = installed && installedPlugin(name, installed);
         const undone = undoEntry({ ...selection, receiptDir });
-        if (undone.change !== "unchanged" && installed?.change === "unchanged" && installed.intent === undone.intent && installed.entry) {
-          const { command, args } = installed.entry;
-          const argv = Array.isArray(command) ? command.slice(1) : args;
-          if (Array.isArray(argv) && argv.length === 3 && argv[0] === "--smol" && argv[2] === "mcp" &&
-              typeof argv[1] === "string" && isAbsolute(argv[1]) && argv[1].endsWith("/bin/vmem.js")) {
-            undonePlugins.add(join(dirname(dirname(argv[1])), "src", "ui", "plugin.ts"));
-          }
-        }
+        // An already absent entry can still have a matching receipt and a live console manifest.
+        if (plugin && installed?.intent === undone.intent) undonePlugins.add(plugin);
         action.file = undone.file;
         action.change = undone.change === "restored" ? "restore" : undone.change === "removed" ? "remove" : "none";
         if (undone.code) {
@@ -204,14 +216,21 @@ export function runSetup(target: string, mode: SetupMode, options: { home: strin
       report.skills!.push({ target: name, report: skills });
     } catch (error) { report.skills!.push({ target: name, refused: true, reason: error instanceof Error ? error.message : "skill setup failed; inspect the host configuration" }); }
   }
-  if (suiteManaged.size === 0) report.console = consoleManifest(mode, env, root?.path, compiled, undonePlugins);
+  if (suiteManaged.size === 0) {
+    const undo = compiled && !root && mode === "undo" ? {
+      plugins: undonePlugins,
+      retry: join(receiptDir, "console-undo-" + createHash("sha256").update(JSON.stringify(report.actions.map(a => [a.target, a.file]))).digest("hex")),
+    } : undefined;
+    report.console = consoleManifest(mode, env, root?.path, compiled, undo);
+  }
   else report.notes[1] = "Leaves the shared acon console manifest to asuite; run asuite sync --tools vmem --apply to refresh it.";
   report.applied = mode !== "dry-run" && ([...report.actions, report.console].some(a => a && !["none", "unchanged", "refused"].includes(a.change)) || report.skills!.some(s => s.report?.actions.some(a => ["install", "replace", "remove"].includes(a.change))));
   return report;
 }
 
 /** The acon plugin manifest: `{api, tool, module, sha256}` in the family home, dir 0700 and file 0600 as acon requires. */
-export function consoleManifest(mode: SetupMode, env: NodeJS.ProcessEnv = runtimeEnv(), root: string = OWN_ROOT, compiled = compiledBuild, undonePlugins?: ReadonlySet<string>): ConsoleAction {
+export function consoleManifest(mode: SetupMode, env: NodeJS.ProcessEnv = runtimeEnv(), root: string = OWN_ROOT, compiled = compiledBuild,
+  undo?: { plugins: ReadonlySet<string>; retry: string }): ConsoleAction {
   const family = env.AGENTHUB_HOME?.trim() ? resolve(env.AGENTHUB_HOME) : join(env.HOME?.trim() || homedir(), ".agenthub");
   const dir = join(family, "console", "plugins"), file = join(dir, "vmem.json");
   const module = join(root, "src", "ui", "plugin.ts");
@@ -232,8 +251,26 @@ export function consoleManifest(mode: SetupMode, env: NodeJS.ProcessEnv = runtim
     const current = text === null ? undefined : JSON.parse(text) as Record<string, unknown>;
     if (mode === "undo") {
       if (!current) { action.reason = "no manifest"; return action; }
-      if (compiled && current.api === 1 && current.tool === SERVER_NAME && typeof current.module === "string" && undonePlugins?.has(current.module)) {
+      // Host undo consumes its receipt. If unlink fails, only this exact manifest may be retried.
+      if (undo) {
+        const { dev, ino, ctimeNs } = lstatSync(file, { bigint: true });
+        const stamp = createHash("sha256").update(JSON.stringify([file, String(dev), String(ino), String(ctimeNs), text])).digest("hex");
+        const retrying = readText(undo.retry, 64) === stamp;
+        if (current.api !== 1 || current.tool !== SERVER_NAME || typeof current.module !== "string" || (!retrying && !undo.plugins.has(current.module))) {
+          return { ...action, change: "refused", reason: "manifest points at another vmem install; use that install to undo it" };
+        }
         action.module = current.module;
+        try { unlinkSync(file); }
+        catch (error) {
+          if (!retrying) atomicWrite(undo.retry, stamp);
+          throw new Error(`console manifest removal failed (${(error as NodeJS.ErrnoException).code}); check plugin directory permissions and retry the same setup undo`);
+        }
+        action.change = "remove";
+        if (retrying) {
+          try { unlinkSync(undo.retry); }
+          catch { action.reason = `manifest removed; delete the unused retry record at ${undo.retry}`; }
+        }
+        return action;
       }
       if (current.module !== action.module) { action.change = "refused"; action.reason = "manifest points at another vmem install; left as is"; return action; }
       unlinkSync(file); action.change = "remove"; return action;

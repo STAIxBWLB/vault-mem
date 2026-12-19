@@ -163,7 +163,7 @@ test("compiled setup starts itself and can undo without a plugin on disk", () =>
   expect(existsSync(foreign.file)).toBe(true);
 });
 
-test.each(["jcode", "opencode"])("compiled undo matches only the JIT installation removed from %s", host => {
+test.each(["jcode", "codex", "opencode"])("compiled undo matches only the JIT installation removed from %s", host => {
   const f = fixture(), pkg = join(f.root, "release"), options = { home: f.state, env: f.env };
   mkdirSync(join(pkg, "bin"), { recursive: true });
   mkdirSync(join(pkg, "src/ui"), { recursive: true });
@@ -173,15 +173,37 @@ test.each(["jcode", "opencode"])("compiled undo matches only the JIT installatio
   const apply = () => runSetup(host, "apply", { ...options, root: pkg });
   const installed = apply();
   expect(installed.console?.change).toBe("add");
-  const undo = () => runSetup(host, "undo", options, true);
+  const undo = () => runSetup(host, "undo", host === "opencode"
+    ? { ...options, env: { ...f.env, OPENCODE_CONFIG: join(f.root, "routed.json") } } : options, true);
   expect(undo()).toMatchObject({ actions: [{ change: "remove" }], console: { change: "remove", module: installed.console!.module } });
   expect(existsSync(installed.console!.file)).toBe(false);
+  const reapplied = apply();
+  rmSync(reapplied.actions[0]!.file);
+  expect(undo()).toMatchObject({ actions: [{ change: "none" }], console: { change: "remove" } });
   apply();
   const file = installed.console!.file;
   const foreign = { ...JSON.parse(readFileSync(file, "utf8")), module: join(f.root, "other/src/ui/plugin.ts") };
   writeFileSync(file, JSON.stringify(foreign));
   expect(undo().console?.change).toBe("refused");
   expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(foreign);
+});
+
+test.each([false, true])("compiled undo retries a failed unlink only for the same manifest (replaced: %s)", replaced => {
+  const f = fixture(), options = { home: f.state, env: f.env };
+  const installed = runSetup("jcode", "apply", options);
+  const file = installed.console!.file, original = readFileSync(file);
+  const unlink = fs.unlinkSync;
+  const blocked = spyOn(fs, "unlinkSync").mockImplementation(path => {
+    if (path === file) throw Object.assign(new Error("denied"), { code: "EACCES" });
+    unlink(path);
+  });
+  const undo = () => runSetup("jcode", "undo", options, true);
+  try {
+    expect(undo()).toMatchObject({ actions: [{ change: "remove" }], console: { change: "refused", reason: expect.stringContaining("retry") } });
+  } finally { blocked.mockRestore(); }
+  if (replaced) { fs.unlinkSync(file); writeFileSync(file, original); }
+  expect(undo().console?.change).toBe(replaced ? "refused" : "remove");
+  expect(existsSync(file)).toBe(replaced);
 });
 
 test("all covers user hosts, malformed and linked configs are refused without writes", () => {
