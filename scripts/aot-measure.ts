@@ -8,22 +8,28 @@
 //   bun scripts/aot-measure.ts [--runs N] [--warmup N] [--out FILE.json] [--keep-stage]
 //   bun scripts/aot-measure.ts --probes --out FILE.json
 //   bun scripts/aot-measure.ts --merge MACOS.json LINUX.json --out RECEIPT.json
+//   bun scripts/aot-measure.ts --check [--out FILE.json] [--keep-stage]
 //
-// Prints the receipt tables as Markdown on stdout; --out also writes the raw samples as JSON.
+// Prints the receipt tables as Markdown on stdout; --out also writes the raw samples as JSON. --check times nothing:
+// it builds one AOT executable and exits nonzero on any difference from the JIT entry, naming the operation.
 import { spawn, spawnSync } from "bun";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync,
   statSync, symlinkSync, writeFileSync } from "node:fs";
 import { arch, cpus, platform, release, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { ASSUMPTION_IDS, EQUIVALENCE_CALLS, GATED_OPS, GATE_VERDICT_OPS, MCP_CALLS, MCP_WARMUP, MIN_RUNS,
+  TIMED_OPS, assumptionOutcome, classifyCheck, derive, mergeRecords, pct, readPlatformRecord,
+  type PlatformRecord, type Probes, type Sample } from "./aot-record.ts";
 
 const USAGE = ["usage:", "  bun scripts/aot-measure.ts [--runs N] [--warmup N] [--out FILE.json] [--keep-stage]",
   "  bun scripts/aot-measure.ts --probes --out FILE.json",
-  "  bun scripts/aot-measure.ts --merge MACOS.json LINUX.json --out RECEIPT.json"].join("\n");
+  "  bun scripts/aot-measure.ts --merge MACOS.json LINUX.json --out RECEIPT.json",
+  "  bun scripts/aot-measure.ts --check [--out FILE.json] [--keep-stage]"].join("\n");
 // Every option refusal prints the usage, so a rejected command says what it may do and not only what it may not.
 function refuse(message: string): never { throw new Error(`${message}\n${USAGE}`); }
 const VALUED = new Map([["--runs", 1], ["--warmup", 1], ["--out", 1], ["--merge", 2]]);
-const BARE = new Set(["--keep-stage", "--probes"]);
+const BARE = new Set(["--keep-stage", "--probes", "--check"]);
 const argv = process.argv.slice(2), values = new Map<string, string[]>();
 for (let index = 0; index < argv.length; index++) {
   const arg = argv[index]!;
@@ -39,9 +45,6 @@ for (let index = 0; index < argv.length; index++) {
 }
 const value = (name: string, fallback: string) => values.get(name)?.[0] ?? fallback;
 const integer = (text: string) => /^\d+$/.test(text) ? Number(text) : Number.NaN;
-// #453's Design sets the floor: at least 15 timed runs per operation, so a receipt carries a distribution and not one
-// call. --merge holds a record to the same floor, so a short run cannot be published beside a compliant one.
-const MIN_RUNS = 15;
 const RUNS = integer(value("--runs", String(MIN_RUNS))), WARMUP = integer(value("--warmup", "2"));
 if (!Number.isSafeInteger(RUNS) || RUNS < MIN_RUNS || !Number.isSafeInteger(WARMUP) || WARMUP < 0) {
   refuse(`--runs takes an integer of at least ${MIN_RUNS}, the floor #453 sets, and --warmup a non-negative integer`);
@@ -49,12 +52,17 @@ if (!Number.isSafeInteger(RUNS) || RUNS < MIN_RUNS || !Number.isSafeInteger(WARM
 const OUT = values.has("--out") ? resolve(value("--out", "")) : undefined;
 const KEEP = values.has("--keep-stage");
 const PROBES = values.has("--probes");
+const CHECK = values.has("--check");
+// A check compares one build against the JIT entry and times nothing, so the measurement's flags are refused with it
+// instead of being silently ignored.
+if (CHECK && (PROBES || values.has("--runs") || values.has("--warmup") || values.has("--merge"))) {
+  refuse("--check runs alone: it takes --out and --keep-stage only");
+}
 const ROOT = resolve(import.meta.dir, "..");
 const BUN = process.execPath;
 const SYSTEM_PATH = "/usr/bin:/bin";
 const FIXED_DATE = "2026-01-01T00:00:00Z";
 const NOTES = 5000;
-const MCP_WARMUP = 5, MCP_CALLS = 10;
 
 function writeReceipt(file: string | undefined, body: unknown): void {
   if (!file) return;
@@ -62,247 +70,16 @@ function writeReceipt(file: string | undefined, body: unknown): void {
   writeFileSync(file, JSON.stringify(body, null, 2) + "\n");
 }
 
-// --merge joins one record per platform into the single receipt the docs cite. Both files are read through a bound and
-// checked before anything is combined: merging two records of one platform, or of two commits, would produce an
-// authoritative-looking receipt that measured one platform or mixed heads.
-// The operations #453 names. --merge checks a record carries every one of them, so a partial or hand-edited record
-// cannot become an authoritative receipt; the OPS table below asserts that it times exactly this list.
-const TIMED_OPS = ["--version", "search --json", "show", "stats --json", "patch --json"];
-const GATE_OPS = [...TIMED_OPS, "mcp start to tools/list"];
-// The gate is 25% lower p50 wall on the CLI read path and on MCP start to tools/list; nothing else is gated.
-const GATE_THRESHOLD_PCT = -25;
-const GATED_OPS = ["search --json", "show"];
-// The verdict is read from these three only: --version, stats and patch carry `met: null`, so counting them would
-// report the gate unmet however well the gated operations do.
-const GATE_VERDICT_OPS = [...GATED_OPS, "mcp start to tools/list"];
-// AC4 compares both arms on every call #453 names. The loop and --merge share this one list, so a record cannot drop
-// a row and still merge.
-const EQUIVALENCE_CALLS = [
-  ["--version"], ["--help"], ["manifest", "--json"], ["status", "--json"], ["vaults", "list", "--json"],
-  ["search", "bench", "marker0007", "--limit", "10", "--json"], ["show", "bench", "finding-0001"],
-  ["stats", "bench", "--json"], ["specs", "list", "--json"],
-  ["patch", "bench", "finding-4998", "--old", "Revision 0.", "--new", "Revision 1.", "--json"],
-];
-const EQUIVALENCE_NAMES = EQUIVALENCE_CALLS.map(args => args.join(" "));
-// #453 asks for these two platforms; a record of any other pair answers a different question.
-const EXPECTED_PLATFORMS = ["darwin arm64", "linux x64"];
-const MAX_RECORD_BYTES = 8 * 1024 * 1024;
-interface GateEntry { jitP50: number; aotP50: number; changePct: number; thresholdPct: number; met: boolean | null }
-interface SessionMetric { startMs: number; idleRssMb: number; peakRssMb: number; searchMs: number[] }
-interface PlatformRecord {
-  [field: string]: unknown;
-  schema: unknown; issue: unknown; platform: string; arch: string; commit: string; bun: string; runs: number; warmup: number;
-  fixture: unknown; samples: Record<string, { jit: Record<string, unknown>[]; aot: Record<string, unknown>[] }>;
-  mcpSessions: { jit: unknown[]; aot: unknown[] }; gate: Record<string, GateEntry>; summary: unknown;
-  equivalenceHolds: boolean;
-}
-const finite = (value: unknown) => typeof value === "number" && Number.isFinite(value);
-// A duration and an RSS are quantities a real call cannot report as zero or negative; a CPU time can round to 0 ms on a
-// trivial call, so it is held to nonnegative only.
-const positive = (value: unknown) => finite(value) && (value as number) > 0;
-const nonnegative = (value: unknown) => finite(value) && (value as number) >= 0;
-const OUTCOMES = ["works unchanged", "works with a named flag", "needs a code change"];
-// AC2 asks for an outcome on every source assumption, so --merge holds a record to exactly the rows a run produces.
-const ASSUMPTION_IDS = ["amem-version", "own-root-entry", "own-root-console", "package-root-skills", "inbox-worker", "spec-gitlink-worker"];
-// AC1's classes, plus the informational AOT line; "unclassified" is not a class a record may carry.
-const FINDING_CLASSES = ["fixable in source", "needs a build flag", "informational"];
-const ARMS = ["jit", "plain", "asset"] as const;
-const object = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === "object" && !Array.isArray(value);
-const strings = (value: unknown) => Array.isArray(value) && value.every(item => typeof item === "string");
-// AC1, AC2 and AC4 each leave something in a record beyond timings; a merge that took only samples would publish a
-// receipt whose evidence sections are missing. The equivalence verdict is recomputed here, so a record cannot claim
-// that both arms agreed while its own rows say otherwise.
-function evidenceOf(name: string, record: Record<string, unknown>): boolean {
-  const checkAot = record.checkAot as Record<string, unknown> | undefined;
-  // AC1 asks what `bun check --aot` reported, so a record whose checker failed, or whose raw output was dropped, is not
-  // evidence of anything: merging it would publish a receipt with a passing gate behind a broken check.
-  if (!checkAot || !object(checkAot) || !Array.isArray(checkAot.findings) || checkAot.status !== 0 ||
-    typeof checkAot.output !== "string") {
-    throw new Error(`${name} carries no successful bun check --aot result with its raw output`);
-  }
-  for (const row of checkAot.findings) {
-    if (!object(row) || typeof row.code !== "string" || !FINDING_CLASSES.includes(String(row.class))) {
-      throw new Error(`${name} has a bun check --aot finding without a code and one of the classes ${FINDING_CLASSES.join(", ")}`);
-    }
-  }
-  const build = record.build as Record<string, unknown> | undefined;
-  for (const arm of ["plain", "asset"] as const) {
-    const entry = build?.[arm] as Record<string, unknown> | undefined;
-    if (!object(entry) || entry.status !== 0 || !finite(entry.bytes)) throw new Error(`${name} carries no successful ${arm} build`);
-  }
-  const assumptions = record.assumptions;
-  if (!Array.isArray(assumptions) || assumptions.length === 0) throw new Error(`${name} carries no assumption rows`);
-  for (const row of assumptions) {
-    if (!object(row) || typeof (row as Record<string, unknown>).id !== "string" ||
-      !OUTCOMES.includes(String((row as Record<string, unknown>).outcome))) {
-      throw new Error(`${name} has an assumption row without an id and one of the three outcomes ${OUTCOMES.join(", ")}`);
-    }
-  }
-  const assumptionIds = (assumptions as { id: string }[]).map(row => row.id);
-  if (assumptionIds.join("\n") !== ASSUMPTION_IDS.join("\n")) {
-    throw new Error(`${name} carries assumption rows ${assumptionIds.join(", ")} instead of the six #453 names: ${ASSUMPTION_IDS.join(", ")}`);
-  }
-  const probes = record.probes as Record<string, unknown> | undefined;
-  for (const arm of ARMS) if (!object(probes?.[arm])) throw new Error(`${name} carries no ${arm} probes`);
-  const equivalence = record.equivalence;
-  if (!Array.isArray(equivalence) || equivalence.length === 0 || !equivalence.every(row => {
-    const entry = row as Record<string, unknown>;
-    return object(row) && typeof entry.call === "string" && typeof entry.same === "boolean";
-  })) throw new Error(`${name} carries no equivalence rows with a call and a verdict`);
-  const calls = (equivalence as { call: string }[]).map(row => row.call);
-  if (calls.join("\n") !== EQUIVALENCE_NAMES.join("\n")) {
-    throw new Error(`${name} compares ${calls.join(", ")} instead of the calls #453 names: ${EQUIVALENCE_NAMES.join(", ")}`);
-  }
-  if (!strings(record.drift) || !strings(record.mcpDrift)) throw new Error(`${name} carries no drift and mcpDrift lists`);
-  return (equivalence as { same: boolean }[]).every(row => row.same) &&
-    (record.drift as string[]).length === 0 && (record.mcpDrift as string[]).length === 0;
-}
-function readPlatformRecord(name: string): PlatformRecord {
-  const file = resolve(name);
-  if (!existsSync(file) || !statSync(file).isFile()) throw new Error(`${name} is not a file`);
-  const size = statSync(file).size;
-  if (size > MAX_RECORD_BYTES) throw new Error(`${name} is ${size} bytes, above the ${MAX_RECORD_BYTES}-byte bound for one record`);
-  const text = readFileSync(file, "utf8");
-  let parsed: unknown;
-  try { parsed = JSON.parse(text); } catch (error) {
-    throw new Error(`${name} is not JSON: ${error instanceof Error ? error.message : String(error)}`);
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(`${name} is not a JSON object`);
-  const record = parsed as Record<string, unknown>;
-  if (record.schema !== 1 || record.issue !== 453) throw new Error(`${name} is not a schema 1 record for issue 453`);
-  for (const field of ["platform", "arch", "commit", "bun"]) {
-    if (typeof record[field] !== "string" || record[field] === "") throw new Error(`${name} has no ${field}`);
-  }
-  for (const field of ["runs", "warmup"]) {
-    if (!Number.isSafeInteger(record[field]) || (record[field] as number) < 0) throw new Error(`${name} has no ${field}`);
-  }
-  if ((record.runs as number) < MIN_RUNS) {
-    throw new Error(`${name} holds ${String(record.runs)} runs; #453's Design needs at least ${MIN_RUNS} timed runs per operation`);
-  }
-  const runs = record.runs as number, samples = record.samples;
-  if (!samples || typeof samples !== "object" || Array.isArray(samples)) throw new Error(`${name} has no samples`);
-  const timed = Object.keys(samples as Record<string, unknown>);
-  if (timed.join("\n") !== TIMED_OPS.join("\n")) {
-    throw new Error(`${name} samples hold ${timed.join(", ")} instead of the timed operations ${TIMED_OPS.join(", ")}`);
-  }
-  for (const [op, arms] of Object.entries(samples as Record<string, unknown>)) {
-    for (const arm of ["jit", "aot"] as const) {
-      const rows = (arms as Record<string, unknown> | undefined)?.[arm];
-      if (!Array.isArray(rows) || rows.length !== runs) {
-        throw new Error(`${name} ${op} ${arm} holds ${Array.isArray(rows) ? rows.length : "no"} samples, not ${String(runs)}`);
-      }
-      for (const row of rows) {
-        const sample = row as Record<string, unknown>;
-        if (!positive(sample.wallMs) || !nonnegative(sample.cpuMs) || !positive(sample.rssMb)) {
-          throw new Error(`${name} ${op} ${arm} has a sample without a positive wallMs and rssMb and a nonnegative cpuMs`);
-        }
-      }
-    }
-  }
-  const sessions = record.mcpSessions as { jit?: unknown[]; aot?: unknown[] } | undefined;
-  if (!Array.isArray(sessions?.jit) || !Array.isArray(sessions.aot) || sessions.jit.length !== runs || sessions.aot.length !== runs) {
-    throw new Error(`${name} has no MCP sessions for ${String(runs)} runs`);
-  }
-  for (const arm of ["jit", "aot"] as const) {
-    for (const row of sessions[arm]!) {
-      const session = row as Record<string, unknown> | null;
-      if (!session || typeof session !== "object" || !positive(session.startMs) || !positive(session.idleRssMb) ||
-        !positive(session.peakRssMb) || !finite(session.status) || typeof session.toolsHash !== "string" ||
-        typeof session.transcriptHash !== "string" || typeof session.stderr !== "string" || !strings(session.written) ||
-        !Array.isArray(session.searchMs) || session.searchMs.length !== MCP_CALLS || !session.searchMs.every(positive)) {
-        throw new Error(`${name} has an MCP ${arm} session without a positive startMs, idleRssMb, peakRssMb and ${String(MCP_CALLS)} vmem_search timings, and its two hashes`);
-      }
-    }
-  }
-  // AC4 compares the arms, so a record must agree with itself: the jit and aot session of one run carry the same
-  // return code, transcript, tool list, stderr and written files, or its equivalence rows mean nothing.
-  for (const index of sessions.jit.keys()) {
-    for (const field of ["status", "transcriptHash", "toolsHash", "stderr", "written"] as const) {
-      const jit = (sessions.jit[index] as Record<string, unknown>)[field], aot = (sessions.aot[index] as Record<string, unknown>)[field];
-      if (JSON.stringify(jit) !== JSON.stringify(aot)) {
-        throw new Error(`${name} MCP run ${index} has ${field} ${JSON.stringify(jit)} on jit and ${JSON.stringify(aot)} on aot`);
-      }
-    }
-  }
-  if (!record.gate || typeof record.gate !== "object" || Array.isArray(record.gate)) throw new Error(`${name} has no gate`);
-  const gate = record.gate as Record<string, unknown>;
-  const gated = Object.keys(gate);
-  if (gated.join("\n") !== GATE_OPS.join("\n")) {
-    throw new Error(`${name} gate holds ${gated.join(", ")} instead of the gated operations ${GATE_OPS.join(", ")}`);
-  }
-  for (const op of GATE_OPS) {
-    const entry = gate[op] as Record<string, unknown> | undefined;
-    if (!entry || typeof entry !== "object" || !finite(entry.jitP50) || !finite(entry.aotP50) || !finite(entry.changePct) ||
-      !finite(entry.thresholdPct) || !(entry.met === null || typeof entry.met === "boolean")) {
-      throw new Error(`${name} gate has no p50 pair, change, threshold and boolean-or-null met for ${op}`);
-    }
-  }
-  if (!record.summary || typeof record.summary !== "object" || Array.isArray(record.summary)) throw new Error(`${name} has no summary`);
-  const summary = record.summary as { cli?: Record<string, unknown>; mcp?: Record<string, unknown> };
-  for (const op of TIMED_OPS) {
-    if (!summary.cli?.[op] || typeof summary.cli[op] !== "object") throw new Error(`${name} summary has no statistics for ${op}`);
-  }
-  for (const field of ["sessions", "startMs", "idleRssMb", "peakRssMb", "searchMs"]) {
-    if (!summary.mcp?.[field] || typeof summary.mcp[field] !== "object") throw new Error(`${name} summary.mcp has no ${field}`);
-  }
-  const holds = evidenceOf(name, record);
-  if (record.equivalenceHolds !== holds) {
-    throw new Error(`${name} claims equivalenceHolds ${String(record.equivalenceHolds)} but its own rows and drift give ${String(holds)}`);
-  }
-  return record as unknown as PlatformRecord;
-}
+// --merge joins one record per platform into the single receipt the docs cite; the record core reads and checks both,
+// so a record of one platform, of two commits, or one missing an evidence section is refused before anything is combined.
 if (values.has("--merge")) {
   const inputs = values.get("--merge")! as [string, string];
   if (!OUT) refuse("--merge needs --out");
-  const [first, second] = inputs.map(readPlatformRecord) as [PlatformRecord, PlatformRecord];
-  const id = (part: PlatformRecord) => `${part.platform} ${part.arch}`;
-  if (id(first) === id(second)) throw new Error(`both records are ${id(first)}; --merge needs one record per platform`);
-  const pair = [id(first), id(second)];
-  for (const expected of EXPECTED_PLATFORMS) {
-    if (!pair.includes(expected)) throw new Error(`--merge needs a ${expected} record; it was given ${pair.join(" and ")}`);
-  }
-  for (const field of ["commit", "bun", "runs", "warmup"] as const) {
-    if (first[field] !== second[field]) {
-      throw new Error(`${field} differs between ${id(first)} (${String(first[field])}) and ${id(second)} (${String(second[field])})`);
-    }
-  }
-  if (JSON.stringify(first.fixture) !== JSON.stringify(second.fixture)) throw new Error(`the fixture differs between ${id(first)} and ${id(second)}`);
-  // Every number the receipt reports is recomputed from the raw samples with the function a run itself uses, and must
-  // reproduce what the record claims: a record whose samples and totals disagree is refused, not published.
-  const derived = [first, second].map(part => {
-    const { gate, summary } = derive(
-      part.samples as unknown as Record<string, { jit: Sample[]; aot: Sample[] }>,
-      part.mcpSessions as unknown as { jit: SessionMetric[]; aot: SessionMetric[] });
-    for (const op of GATE_OPS) {
-      const claimed = part.gate[op]!, computed = gate[op]!;
-      for (const field of ["jitP50", "aotP50", "changePct", "thresholdPct", "met"] as const) {
-        if (claimed[field] !== computed[field]) {
-          throw new Error(`${id(part)} gate ${op} claims ${field} ${String(claimed[field])} but its samples give ${String(computed[field])}`);
-        }
-      }
-    }
-    agree(part.summary, summary, "summary", id(part));
-    return { ...part, gate, summary };
-  });
-  const parts = derived as [PlatformRecord, PlatformRecord];
-  // #453's Decisions define the gate as performance plus equivalence, so each platform's entry is its timing verdict
-  // held to that platform's own equivalence rows; an operation the gate does not cover keeps null.
-  const mergedGate = Object.fromEntries(GATE_OPS.map(op => [op, parts.map(part => {
-    const timed = part.gate[op]!.met;
-    return { platform: id(part), met: timed === null ? null : timed && part.equivalenceHolds };
-  })]));
-  const holds = parts.every(part => part.equivalenceHolds);
-  writeReceipt(OUT, { schema: 1, issue: 453, measuredAt: new Date().toISOString(), commit: first.commit,
-    bun: first.bun, runs: first.runs, warmup: first.warmup, fixture: first.fixture,
-    gateBasis: "p50 wall on the gated operations and MCP start to tools/list, plus equivalence on both platforms",
-    gate: mergedGate,
-    gateMetEverywhere: Object.fromEntries(GATE_VERDICT_OPS.map(op => [op, mergedGate[op]!.every(entry => entry.met === true)])),
-    equivalenceHolds: holds, summary: Object.fromEntries(parts.map(part => [id(part), part.summary])), platforms: parts });
+  const parts = inputs.map(readPlatformRecord) as [PlatformRecord, PlatformRecord];
+  writeReceipt(OUT, mergeRecords(parts, new Date().toISOString()));
   console.log(`merged ${inputs.join(" + ")} into ${OUT}`);
   process.exit(0);
 }
-
 // The stage must sit outside the package, so no executable, fixture or build artifact can land under `files`.
 const tempRoot = realpathSync(tmpdir());
 if (tempRoot === realpathSync(ROOT) || tempRoot.startsWith(realpathSync(ROOT) + "/")) {
@@ -329,32 +106,14 @@ function hostGit(): string {
   return found;
 }
 
-// AC1: what `bun check --aot` says about the entry point. The classes are the three the issue asks for.
-const CHECK_CLASS: Record<string, { kind: string; because: string }> = {
-  TS100058: { kind: "fixable in source", because: "build the pattern from a constant, or precompile it; the run-time RegExp constructor works and does not block the build" },
-  TS100098: { kind: "needs a build flag", because: "`--asset skills` embeds the read paths; measured: `skills export` installs 14 skills from that build and 0 from the plain one" },
-  TS100173: { kind: "fixable in source", because: "in @staix/agent-mem, not here: its hooks worker must ship beside the executable and be found through process.execPath; it is not on the measured paths" },
-  TS100175: { kind: "needs a build flag", because: "`--asset node_modules/.bun/@staix+agent-mem@<version>/node_modules/@staix/agent-mem` embeds the folder agent-mem lists at run time; a dependency finding, reached only on the amem paths" },
-  AOT: { kind: "informational", because: "the compiler reports an operand type with no file or line and no build effect" },
-};
+// AC1 asks what `bun check --aot` says about the entry point, and AC7 asks the record to keep the output that says it.
+// Both readings live in scripts/aot-record.ts, so this run, --merge and the tests classify one text with one table.
 function readCheck() {
   const result = sh([BUN, "check", "--aot", "--no-pretty", "bin/vmem.js"], ROOT);
-  const groups = new Map<string, { code: string; severity: string; count: number; files: string[]; example: string }>();
-  const add = (code: string, severity: string, file: string, example: string) => {
-    const group = groups.get(code) ?? { code, severity, count: 0, files: [], example };
-    group.count++;
-    if (file && !group.files.includes(file)) group.files.push(file);
-    groups.set(code, group);
-  };
-  for (const line of result.stdout.split("\n")) {
-    const located = /^(.+?)\(\d+,\d+\): (warning|error) (TS\d+): (.*)$/.exec(line);
-    if (located) add(located[3]!, located[2]!, located[1]!, located[4]!);
-    else if (line.startsWith("AOT: ")) add("AOT", "note", "", line);
-  }
-  const findings = [...groups.values()].map(group => ({
-    code: group.code, severity: group.severity, count: group.count, files: group.files, example: group.example,
-    class: CHECK_CLASS[group.code]?.kind ?? "unclassified", because: CHECK_CLASS[group.code]?.because ?? "",
-  }));
+  // The checker splits across both streams: the located TS diagnostics arrive on stdout and the `AOT:` operand lines on
+  // stderr, so the text a record stores is the concatenation and every count is a count of lines in it.
+  const output = result.stdout + result.stderr;
+  const { findings, totalLines } = classifyCheck(output);
   // AC1 classes every finding, so a diagnostic this table does not know stops the run instead of shipping as
   // "unclassified": a receipt that named neither class would answer a different question.
   const unclassified = findings.filter(finding => finding.class === "unclassified");
@@ -364,20 +123,22 @@ function readCheck() {
   }
   // The class "blocks" is measured, not judged: the build below fails or it does not.
   return { status: result.status, exit: result.status === 0 ? 0 : 1, findings,
-    output: (result.stdout + result.stderr).split(ROOT).join("<ROOT>"), totalLines: result.stdout.trim().split("\n").length };
+    output: output.split(ROOT).join("<ROOT>"), totalLines };
 }
 
 // T2: build in the stage, then move the executable away from its build tree. Two builds: the plain one the timing
 // uses, and one with the asset flag AC1 names.
-function buildExecutable(name: string, assets: string[]): { name: string; exe: string; bytes: number; ms: number; status: number | null; output: string } {
+// A failed build writes its receipt before the run's own check has been read only in --check, which builds first.
+let checkAot: ReturnType<typeof readCheck> | undefined;
+function buildExecutable(name: string, assets: string[], flags: string[] = []): { name: string; exe: string; bytes: number; ms: number; status: number | null; output: string } {
   const buildDir = join(stage, `build-${name}`), runDir = join(stage, `run-${name}`);
   mkdirSync(buildDir); mkdirSync(runDir);
   const start = performance.now();
-  const result = sh([BUN, "compile", "bin/vmem.js", ...assets, "--outfile", join(buildDir, "vmem")], ROOT);
+  const result = sh([BUN, "compile", "bin/vmem.js", ...flags, ...assets, "--outfile", join(buildDir, "vmem")], ROOT);
   const ms = performance.now() - start;
   const output = (result.stdout + result.stderr).split(ROOT).join("<ROOT>").split(stage).join("<STAGE>");
   if (result.status !== 0) {
-    fail("build", { name, assets, command: `${BUN} compile bin/vmem.js ${assets.join(" ")}`, status: result.status, output, checkAot: check },
+    fail("build", { name, assets, flags, command: `${BUN} compile bin/vmem.js ${[...flags, ...assets].join(" ")}`, status: result.status, output, checkAot },
       `bun compile (${name}) failed:\n${output}`);
   }
   const exe = join(runDir, "vmem");
@@ -418,7 +179,6 @@ function buildInboxProbe(name: string, assets: string[]): string {
 type Variant = "jit" | "aot";
 const VARIANTS: readonly Variant[] = ["jit", "aot"];
 
-interface Sample { wallMs: number; cpuMs: number; rssMb: number }
 interface Observation { status: number | null; stdout: string; stderr: string; written: string[] }
 interface Fixture { root: string; work: string; vault: string; state: string; repo: string; bin: string; env: Record<string, string> }
 
@@ -639,56 +399,7 @@ async function runMcp(variant: Variant, fx: Fixture): Promise<McpSession> {
   }
 }
 
-function pct(values: number[], p: number): number {
-  const sorted = [...values].sort((a, b) => a - b);
-  return sorted[Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1)]!;
-}
 const f1 = (value: number) => value.toFixed(1);
-
-// The gate and the summary come from this one function, used by a run writing its own record and by --merge
-// recomputing a record it is given, so a receipt's totals are reproducible from its samples.
-function derive(samples: Record<string, { jit: Sample[]; aot: Sample[] }>, sessions: { jit: SessionMetric[]; aot: SessionMetric[] }) {
-  const pair = (values: number[]) => ({ p50: pct(values, 50), p95: pct(values, 95) });
-  const gate: Record<string, GateEntry> = {}, cli: Record<string, unknown> = {};
-  for (const name of TIMED_OPS) {
-    const rows = samples[name]!;
-    const jitP50 = pct(rows.jit.map(sample => sample.wallMs), 50), aotP50 = pct(rows.aot.map(sample => sample.wallMs), 50);
-    const changePct = (aotP50 - jitP50) / jitP50 * 100, gated = GATED_OPS.includes(name);
-    gate[name] = { jitP50, aotP50, changePct, thresholdPct: GATE_THRESHOLD_PCT, met: gated ? changePct <= GATE_THRESHOLD_PCT : null };
-    // Peak RSS is reported as a distribution and as the maximum reached, because the issue asks for p50 and p95 while
-    // the docs quote the worst call.
-    const arm = (list: Sample[]) => ({ runs: list.length, wallMs: pair(list.map(sample => sample.wallMs)),
-      cpuMs: pair(list.map(sample => sample.cpuMs)),
-      rssMb: { ...pair(list.map(sample => sample.rssMb)), peak: Math.max(...list.map(sample => sample.rssMb)) } });
-    cli[name] = { gated, met: gate[name]!.met, changePct, jit: arm(rows.jit), aot: arm(rows.aot) };
-  }
-  const startJit = sessions.jit.map(session => session.startMs), startAot = sessions.aot.map(session => session.startMs);
-  const startChange = (pct(startAot, 50) - pct(startJit, 50)) / pct(startJit, 50) * 100;
-  gate["mcp start to tools/list"] = { jitP50: pct(startJit, 50), aotP50: pct(startAot, 50), changePct: startChange,
-    thresholdPct: GATE_THRESHOLD_PCT, met: startChange <= GATE_THRESHOLD_PCT };
-  const summary = { cli, mcp: {
-    sessions: { jit: sessions.jit.length, aot: sessions.aot.length },
-    startMs: { jit: pair(startJit), aot: pair(startAot), changePct: startChange, met: gate["mcp start to tools/list"]!.met },
-    idleRssMb: { jit: pair(sessions.jit.map(session => session.idleRssMb)), aot: pair(sessions.aot.map(session => session.idleRssMb)) },
-    peakRssMb: { jit: pair(sessions.jit.map(session => session.peakRssMb)), aot: pair(sessions.aot.map(session => session.peakRssMb)) },
-    searchMs: { basis: "each session's p50 over its 10 vmem_search calls, then p50 and p95 across sessions",
-      jit: pair(sessions.jit.map(session => pct(session.searchMs, 50))), aot: pair(sessions.aot.map(session => pct(session.searchMs, 50))) },
-  } };
-  return { gate, summary };
-}
-
-// A record may predate a leaf a later derivation adds, so the check walks the leaves the record claims and requires
-// each claimed number to be the one its samples produce.
-function agree(claimed: unknown, computed: unknown, path: string, who: string): void {
-  if (claimed === null || typeof claimed !== "object") {
-    if (claimed !== computed) {
-      throw new Error(`${who} ${path} claims ${JSON.stringify(claimed)} but its samples give ${JSON.stringify(computed)}`);
-    }
-    return;
-  }
-  if (Array.isArray(claimed) || computed === null || typeof computed !== "object") throw new Error(`${who} ${path} is not an object`);
-  for (const [key, value] of Object.entries(claimed)) agree(value, (computed as Record<string, unknown>)[key], `${path}.${key}`, who);
-}
 
 function pick(text: string, ...path: string[]): unknown {
   try {
@@ -709,15 +420,6 @@ function countActions(text: string, field: "change"): { install: number; refused
     else if (action[field] === "refused") { refused++; first ??= String(action.reason ?? "").slice(0, 200); }
   }
   return { install, refused, first };
-}
-
-interface Probes {
-  statusCall: { status: number | null; agentMem: unknown };
-  setup: { status: number | null; entryCommand: unknown; entryArgs: unknown; consoleModule: unknown; consoleChange: unknown;
-    skills: { install: number; refused: number; first: string | undefined } };
-  skills: { status: number | null; install: number; refused: number; first: string | undefined };
-  spec: { status: number | null; ok: unknown; codes: string[] };
-  inbox: { status: number | null; started: boolean; rows: number | null; more: number | null; control: string; error: string };
 }
 
 // AC2: run each source-assumption item through the built executable, in the stage, away from the build tree.
@@ -756,36 +458,28 @@ function probesOf(executable: string[], inboxArgv: string[], fx: Fixture, suffix
   };
 }
 
-type Outcome = "works unchanged" | "works with a named flag" | "needs a code change";
-function classify(pass: (probes: Probes) => boolean, plain: Probes, asset: Probes): Outcome {
-  if (pass(plain)) return "works unchanged";
-  if (pass(asset)) return "works with a named flag";
-  return "needs a code change";
-}
-const resolvedOnDisk = (value: unknown) => Array.isArray(value) && !JSON.stringify(value).includes("$bunfs");
-
+// AC2's outcome of each source assumption is decided by scripts/aot-record.ts, where --merge re-decides every row from
+// the record's own probes, so a run and a merge cannot disagree about what a probe meant.
 function assumptionRows(jit: Probes, plain: Probes, asset: Probes) {
-  const onDisk = (value: unknown) => typeof value === "string" && value.length > 0 && !value.includes("$bunfs");
   const rows = [
     { id: "amem-version", item: "agent-mem resolved at load: src/platform.ts:4 -> createRequire(import.meta.url).resolve(\"@staix/agent-mem/platform\") (src/amem/host-api.ts:18)",
       plain, asset, signal: "status --json agentMem.version",
-      outcome: classify(p => p.statusCall.status === 0 && p.statusCall.agentMem === jit.statusCall.agentMem, plain, asset) },
+      outcome: assumptionOutcome("amem-version", jit, plain, asset) },
     { id: "own-root-entry", item: "OWN_ROOT from import.meta.url: src/setup.ts:62 OWN_ROOT, :69 defaultEntry() writes the MCP entry",
       plain, asset, signal: "setup codex --json entry.args",
-      outcome: classify(p => resolvedOnDisk(p.setup.entryArgs) && p.setup.status === jit.setup.status, plain, asset) },
+      outcome: assumptionOutcome("own-root-entry", jit, plain, asset) },
     { id: "own-root-console", item: "OWN_ROOT from import.meta.url: src/setup.ts:193 consoleManifest(), :203 plugin module path, hashed from disk",
       plain, asset, signal: "setup codex --json console.module",
-      outcome: classify(p => onDisk(p.setup.consoleModule) && p.setup.consoleChange === jit.setup.consoleChange, plain, asset) },
+      outcome: assumptionOutcome("own-root-console", jit, plain, asset) },
     { id: "package-root-skills", item: "PACKAGE_ROOT from import.meta.url: src/skills-install.ts:13 reads skills/ from disk",
       plain, asset, signal: "skills export --json actions",
-      outcome: classify(p => p.skills.status === jit.skills.status && p.skills.install === jit.skills.install, plain, asset) },
+      outcome: assumptionOutcome("package-root-skills", jit, plain, asset) },
     { id: "inbox-worker", item: "Worker URL from import.meta.url: src/ui/inbox.ts:55 starts inbox-worker.ts",
       plain, asset, signal: "compiled entry calling runInboxSource, plus a bad-config control answered inside the worker",
-      outcome: classify(p => p.inbox.started && p.inbox.control.includes("invalid JSON") && p.inbox.rows === jit.inbox.rows
-        && p.inbox.more === jit.inbox.more, plain, asset) },
+      outcome: assumptionOutcome("inbox-worker", jit, plain, asset) },
     { id: "spec-gitlink-worker", item: "self re-spawn with process.execPath and its own .ts path: src/spec-gitlinks.ts:63, reached by vmem spec create",
       plain, asset, signal: "spec create --json ok",
-      outcome: classify(p => p.spec.status === jit.spec.status && p.spec.ok === jit.spec.ok, plain, asset) },
+      outcome: assumptionOutcome("spec-gitlink-worker", jit, plain, asset) },
   ];
   // evidenceOf holds a merged record to ASSUMPTION_IDS, so a row added or dropped here stops the run rather than
   // producing a record the merge would refuse later with a message about ids instead of about the run.
@@ -812,7 +506,13 @@ function fail(stage: string, detail: Record<string, unknown>, message: string): 
   throw new Error(message);
 }
 
+// The dispatch comes before the measurement's own steps, so --check never runs the checker or the timing loop.
+if (CHECK) {
+  await checkMode();
+  process.exit(0);
+}
 const check = readCheck();
+checkAot = check;
 const plain = buildExecutable("plain", []);
 const asset = buildExecutable("asset", ["--asset", "skills"]);
 AOT_EXE = plain.exe;
@@ -880,6 +580,167 @@ function describeDifference(jit: Observation, aot: Observation): string {
   const line = pair ? firstDifferingLine(pair[0]!, pair[1]!) : "";
   return [...parts, ...(line ? [line] : [])].join("; ");
 }
+
+// --check's one MCP claim is the tool table the release advertises, read straight off the server: initialize,
+// `tools/list`, then stdin closed. Nothing here is timed, so the measurement's session -- with its warm-up calls and
+// its RSS sampling -- stays the only place a session is measured.
+async function mcpToolsList(variant: Variant, fx: Fixture): Promise<{ status: number | null; tools: string; stderr: string }> {
+  const proc = spawn([...command(variant), "mcp"], { cwd: fx.work, env: fx.env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+  const stderrText = new Response(proc.stderr).text();
+  const reader = proc.stdout.getReader(), decoder = new TextDecoder();
+  let buffer = "";
+  // The answers arrive in the order they were asked for and nothing else does, so one reader hands them back in turn.
+  const answer = async (method: string): Promise<{ result?: { tools?: unknown[] }; error?: unknown }> => {
+    for (;;) {
+      const newline = buffer.indexOf("\n");
+      if (newline >= 0) {
+        const line = buffer.slice(0, newline); buffer = buffer.slice(newline + 1);
+        if (!line.trim()) continue;
+        const message = JSON.parse(line) as { id?: number; result?: { tools?: unknown[] }; error?: unknown };
+        if (typeof message.id === "number") return message;
+        continue;
+      }
+      const { value, done } = await reader.read();
+      if (done) throw new Error(`vmem mcp (${variant}) closed stdout before answering ${method}`);
+      buffer += decoder.decode(value);
+    }
+  };
+  const send = (message: object) => { proc.stdin.write(JSON.stringify(message) + "\n"); proc.stdin.flush(); };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stall = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => { proc.kill(); reject(new Error(`vmem mcp (${variant}) answered no tools/list in 30 s`)); }, 30_000);
+  });
+  try {
+    const listed = await Promise.race([(async () => {
+      send({ jsonrpc: "2.0", id: 1, method: "initialize",
+        params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "aot-check", version: "1" } } });
+      const ready = await answer("initialize");
+      if (ready.error !== undefined) throw new Error(`vmem mcp (${variant}) refused initialize: ${JSON.stringify(ready.error).slice(0, 300)}`);
+      send({ jsonrpc: "2.0", method: "notifications/initialized" });
+      send({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
+      const table = await answer("tools/list");
+      if (table.error !== undefined || !Array.isArray(table.result?.tools)) {
+        throw new Error(`vmem mcp (${variant}) listed no tools: ${JSON.stringify(table).slice(0, 300)}`);
+      }
+      return JSON.stringify(table.result.tools);
+    })(), stall]).finally(() => clearTimeout(timer));
+    proc.stdin.end();
+    let exitTimer: ReturnType<typeof setTimeout> | undefined;
+    const status = await Promise.race([proc.exited, new Promise<never>((_, reject) => {
+      exitTimer = setTimeout(() => reject(new Error(`vmem mcp (${variant}) did not exit within 10 s of stdin closing`)), 10_000);
+    })]).finally(() => clearTimeout(exitTimer));
+    return { status, tools: listed, stderr: mask(await stderrText, fx) };
+  } finally {
+    if (proc.exitCode === null) { proc.kill(); await proc.exited; }
+  }
+}
+
+interface Check { operation: string; same: boolean; detail?: string }
+// --check is the release job's equivalence gate: one build with the flags the release ships, moved out of its build
+// tree, compared with the JIT entry on the calls #453 names, on `skills export` file by file and on the MCP tool table,
+// and on the spec gitlink scan the compiled entry answers by re-spawning itself. It times nothing, so the whole
+// comparison fits a CI job, and it exits nonzero naming every operation that differed.
+async function checkMode(): Promise<void> {
+  const built = buildExecutable("check", ["--asset", "skills"], ["--aot"]);
+  AOT_EXE = built.exe;
+  const pairs = { jit: fixture("jit", true), aot: fixture("aot", true) };
+  const checks: Check[] = [];
+  const verdict = (operation: string, same: boolean, detail = ""): void => {
+    checks.push({ operation, same, ...(same ? {} : { detail }) });
+  };
+  // The measurement's equivalence core without its probe: one call per arm in the same order, on two fixtures built
+  // identically, comparing exit status, masked stdout and stderr, and the vault and state files the call wrote.
+  const observe = (variant: Variant, args: string[]): Observation => {
+    const fx = pairs[variant], before = snapshot(fx);
+    const result = sh([...command(variant), ...args], fx.work, fx.env);
+    return { status: result.status, stdout: dropVolatile(mask(result.stdout, fx)), stderr: mask(result.stderr, fx),
+      written: changes(before, snapshot(fx)) };
+  };
+  for (const args of EQUIVALENCE_CALLS) {
+    const jit = observe("jit", args), aot = observe("aot", args);
+    verdict(args.join(" "), differences(jit, aot).length === 0, describeDifference(jit, aot));
+  }
+  // `skills export` is compared on unmasked bytes file by file: the mask absorbs fixture paths and times, and a file
+  // whose bytes the mask would hide is exactly the difference this step exists to find.
+  const exported = (variant: Variant) => {
+    const fx = pairs[variant], dir = join(fx.root, "skills-export"), files = new Map<string, string>();
+    const result = sh([...command(variant), "skills", "export", dir, "--json"], fx.work, fx.env);
+    const walk = (base: string) => {
+      for (const entry of readdirSync(base, { withFileTypes: true })) {
+        const path = join(base, entry.name);
+        if (entry.isDirectory()) walk(path);
+        else if (entry.isFile()) files.set(path.slice(dir.length + 1), createHash("sha256").update(readFileSync(path)).digest("hex"));
+      }
+    };
+    if (existsSync(dir)) walk(dir);
+    return { status: result.status, installed: countActions(mask(result.stdout, fx), "change").install, files };
+  };
+  const skills = { jit: exported("jit"), aot: exported("aot") };
+  const skillDiff = [
+    ...[...skills.jit.files.keys()].filter(name => skills.aot.files.get(name) !== skills.jit.files.get(name)).map(name => `${name} differs or is missing`),
+    ...[...skills.aot.files.keys()].filter(name => !skills.jit.files.has(name)).map(name => `${name} is not in the JIT export`),
+  ];
+  verdict("skills export", skills.jit.status === skills.aot.status && skillDiff.length === 0,
+    [`exit ${String(skills.jit.status)} vs ${String(skills.aot.status)}`, ...skillDiff.slice(0, 3)].join("; "));
+  // An export both entries refuse would compare equal and prove nothing, so the install count is checked as well.
+  verdict("skills export installs the same skills from both entries",
+    skills.jit.installed > 0 && skills.jit.installed === skills.aot.installed,
+    `jit installed ${String(skills.jit.installed)}, aot installed ${String(skills.aot.installed)}`);
+  const tools = { jit: await mcpToolsList("jit", pairs.jit), aot: await mcpToolsList("aot", pairs.aot) };
+  verdict("mcp tools/list",
+    tools.jit.status === tools.aot.status && tools.jit.tools === tools.aot.tools && tools.jit.stderr === tools.aot.stderr,
+    [`exit ${String(tools.jit.status)} vs ${String(tools.aot.status)}`, tools.jit.tools === tools.aot.tools ? "" : "the tool tables differ",
+      tools.jit.stderr === tools.aot.stderr ? "" : "stderr differs"].filter(part => part !== "").join("; "));
+  // The gitlink scan: `sub` becomes a submodule gitlink in the fixture repository, so a spec created beneath it must be
+  // refused by the guard the compiled entry re-spawns itself for, while one created beside it must be written. Each arm
+  // must show that shape, and the two arms must agree on everything the calls printed and wrote.
+  const scan = (variant: Variant) => {
+    const fx = pairs[variant], before = snapshot(fx);
+    const git = (...args: string[]) => sh(["git", ...args], fx.repo, fx.env);
+    const added = git("update-index", "--add", "--cacheinfo", "160000", git("rev-parse", "HEAD").stdout.trim(), "sub");
+    if (added.status !== 0) throw new Error(`${variant} fixture could not gain a gitlink: ${added.stderr}`);
+    const create = (path: string, id: string) => sh([...command(variant), "spec", "create", path, "--id", id, "--type", "goal",
+      "--title", "Gitlink check", "--source", "fixture", "--json"], fx.work, fx.env);
+    const crossed = create("sub/check.md", "subcheck"), allowed = create("local/check.md", "localcheck");
+    // Each entry reaches its worker its own way: the compiled build re-executes itself with a flag (bin/vmem.js:8),
+    // the JIT entry re-executes the module by path (src/spec-gitlinks.ts:63, whose import.meta.main runs the worker).
+    const worker = variant === "aot" ? [...command(variant), "--vmem-spec-gitlinks", fx.repo]
+      : [BUN, join(ROOT, "src", "spec-gitlinks.ts"), fx.repo];
+    const respawn = spawnSync(worker,
+      { cwd: fx.work, env: fx.env, stdin: Buffer.from("not JSON"), stdout: "pipe", stderr: "pipe" });
+    const observation: Observation = { status: crossed.status, stdout: mask(crossed.stdout + crossed.stderr, fx),
+      stderr: `allowed ${String(allowed.status)} ${mask(allowed.stdout + allowed.stderr, fx)}; ` +
+        `respawn ${String(respawn.exitCode)} ${mask(respawn.stdout.toString() + respawn.stderr.toString(), fx)}`,
+      written: changes(before, snapshot(fx)) };
+    return {
+      refused: crossed.status === 1 && /crosses or aliases a submodule gitlink/.test(crossed.stdout + crossed.stderr),
+      written: allowed.status === 0 && pick(mask(allowed.stdout, fx), "changed") === true,
+      respawn: respawn.exitCode === 1 && pick(mask(respawn.stdout.toString(), fx), "code") === "IO",
+      observation,
+    };
+  };
+  const scans = { jit: scan("jit"), aot: scan("aot") };
+  const both = (one: (arm: typeof scans.jit) => boolean) => one(scans.jit) && one(scans.aot);
+  verdict("a spec beneath a gitlink is refused by both entries", both(arm => arm.refused),
+    `jit ${String(scans.jit.refused)}, aot ${String(scans.aot.refused)}`);
+  verdict("a spec beside a gitlink is written by both entries", both(arm => arm.written),
+    `jit ${String(scans.jit.written)}, aot ${String(scans.aot.written)}`);
+  verdict("the gitlink scan worker refuses malformed input in both entries", both(arm => arm.respawn),
+    `jit ${String(scans.jit.respawn)}, aot ${String(scans.aot.respawn)}`);
+  verdict("spec gitlink scan", differences(scans.jit.observation, scans.aot.observation).length === 0,
+    describeDifference(scans.jit.observation, scans.aot.observation));
+  const failures = checks.filter(check => !check.same);
+  writeReceipt(OUT, { schema: 1, issue: 455, checkedAt: new Date().toISOString(), platform: platform(), arch: arch(),
+    commit, version: pkg.version, bun: bunVersion, build: { flags: ["--aot", "--asset", "skills"], bytes: built.bytes }, checks });
+  console.log([`AOT --check on ${platform()} ${arch()}: ${checks.length - failures.length} of ${checks.length} comparisons same`,
+    ...checks.map(check => `${check.same ? "same   " : "DIFFERS"} ${check.operation}${check.same ? "" : `: ${check.detail}`}`)].join("\n"));
+  if (existsSync(join(ROOT, "vmem"))) throw new Error("a compiled executable appeared in the package root");
+  if (failures.length) {
+    throw new Error(`--check found ${failures.length} difference(s) between the AOT build and the JIT entry:\n` +
+      failures.map(check => `- ${check.operation}: ${check.detail}`).join("\n"));
+  }
+}
+
 const equivalence: { call: string; same: boolean; detail?: string }[] = [];
 for (const args of EQUIVALENCE_CALLS) {
   const jit = measure("jit", fixtures.jit, args).obs, aot = measure("aot", fixtures.aot, args).obs;
@@ -987,7 +848,7 @@ report.push("", "| MCP over stdio | JIT p50 / p95 | AOT p50 / p95 |", "|---|---|
   mcpRow("start to `tools/list` ms", session => session.startMs),
   mcpRow("idle RSS MiB (300 ms after `tools/list`)", session => session.idleRssMb),
   mcpRow("peak RSS MiB over the session", session => session.peakRssMb),
-  mcpRow("`vmem_search` ms (first call excluded, 10 per session)", session => pct(session.searchMs, 50)),
+  mcpRow(`\`vmem_search\` ms (first ${MCP_WARMUP} calls excluded, ${MCP_CALLS} per session)`, session => pct(session.searchMs, 50)),
   "", `MCP start to \`tools/list\` p50 change ${startChange.toFixed(0)}%: ${gate["mcp start to tools/list"]!.met ? "met" : "not met"}.`,
   `Gate as #453's Decisions define it (p50 wall on the gated operations and MCP start, plus equivalence): ${gateVerdict ? "met" : "not met"}.`);
 report.push("", "Equivalence (exit status, masked stdout and stderr, vault and state files written):", "");
