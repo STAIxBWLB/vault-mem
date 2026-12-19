@@ -98,9 +98,19 @@ const consoleAction = (value: unknown) => typeof value === "string" && CONSOLE_A
 // The whole table src/setup.ts types a planned write with, `refused` and `none` included: the host action a dry run plans
 // may be any of them, and the ones CONSOLE_ACTIONS does not hold are exactly the writes that registered nothing.
 const SETUP_ACTIONS = [...CONSOLE_ACTIONS, "restore", "remove", "refused", "none"];
-// A path the running install can read: masked paths stay, a path inside the embedded `$bunfs` does not.
+// A path a running install can read: masked paths stay, a path inside the embedded `$bunfs` does not.
 const onDisk = (value: unknown): value is string =>
   typeof value === "string" && value.trim() !== "" && !value.includes("$bunfs") && !/\s/.test(value);
+// The acon plugin module src/setup.ts registers: it builds `join(root, "src", "ui", "plugin.ts")`, and the record masks
+// that root, so the module is the same suffix under an absolute path or under one of the markers the mask writes. A bare
+// word, a relative path or a module with another suffix is one the loader in src/plugins.ts would refuse, so a probe
+// reporting it installed nothing and a record naming it proves nothing about the console entry.
+const CONSOLE_MODULE = "/src/ui/plugin.ts";
+const consoleModule = (value: unknown): boolean => {
+  if (!onDisk(value)) return false;
+  if (/^<(?:ROOT|FX|STAGE)>\/src\/ui\/plugin\.ts$/.test(value)) return true;
+  return value.startsWith("/") && value.endsWith(CONSOLE_MODULE) && value.length > CONSOLE_MODULE.length;
+};
 // A path-shaped argument: it may sit inside the embedded `$bunfs`, which a compiled build names and no host can read.
 const pathShaped = (value: unknown): value is string =>
   typeof value === "string" && value.trim() !== "" && !/\s/.test(value);
@@ -200,7 +210,7 @@ export function assumptionOutcome(id: string, jit: Probes, plain: Probes, asset:
       return decide(p => p.setup.status === 0 && p.setup.status === jit.setup.status && hostRegistered(p.setup) &&
         launchesMcp(p.setup, "compiled"));
     case "own-root-console":
-      return decide(p => p.setup.status === 0 && onDisk(p.setup.consoleModule) && consoleAction(p.setup.consoleChange) &&
+      return decide(p => p.setup.status === 0 && consoleModule(p.setup.consoleModule) && consoleAction(p.setup.consoleChange) &&
         p.setup.consoleChange === jit.setup.consoleChange);
     // `skills export` exits 0 when one skill installed and another was refused, so the count of refusals is part of what
     // an arm tells: an arm that installed as many skills as the JIT arm and refused the rest is not working the same way.
@@ -223,8 +233,8 @@ export const REFERENCE_PROBES: Record<string, { pass: (jit: Probes) => boolean; 
     needs: "a JIT status call that exits 0 and names an agent-mem version" },
   "own-root-entry": { pass: jit => jit.setup.status === 0 && hostRegistered(jit.setup) && launchesMcp(jit.setup, "module"),
     needs: "a JIT setup write that exits 0, registers its host action and installs the `mcp` entry as `<bun> --smol <root>/bin/vmem.js mcp`" },
-  "own-root-console": { pass: jit => jit.setup.status === 0 && onDisk(jit.setup.consoleModule) && consoleAction(jit.setup.consoleChange),
-    needs: "a JIT setup write that registers the console entry (`add`, `replace` or `unchanged`) with an on-disk module" },
+  "own-root-console": { pass: jit => jit.setup.status === 0 && consoleModule(jit.setup.consoleModule) && consoleAction(jit.setup.consoleChange),
+    needs: "a JIT setup write that registers the console entry (`add`, `replace` or `unchanged`) with the module src/setup.ts builds, `<root>/src/ui/plugin.ts`" },
   "package-root-skills": { pass: jit => jit.skills.status === 0 && jit.skills.install > 0 && jit.skills.refused === 0,
     needs: "a JIT skills export that installs a skill and refuses none" },
   "inbox-worker": { pass: jit => jit.inbox.status === 0 && jit.inbox.started && jit.inbox.control.includes("invalid JSON"),
@@ -337,6 +347,21 @@ export function evidenceOf(name: string, record: Record<string, unknown>): boole
   // an entry point the checker cannot find has no file and no class, so the class rule would otherwise report it as an
   // unclassified finding and never name the entry to fix.
   const reading = classifyCheck(checkAot.output);
+  // The findings are re-derived below, and the three summary fields beside them are a reading of the same text: a record
+  // whose `exit`, `blank` or `unclassified` contradicts its status and raw output claims a check that ran differently
+  // from the one it recorded. Each field is optional, because a record written before that field existed carries none of
+  // them, and each one present is held to what the status and the output say.
+  const derivedExit = checkAot.status === 0 ? 0 : 1, derivedBlank = blankCheckOutput(checkAot.output);
+  const derivedUnclassified = reading.findings.filter(row => row.class === "unclassified").map(row => row.code);
+  const contradiction = (field: string, claimed: unknown, actual: unknown) =>
+    new Error(`${name} checkAot records ${field} ${JSON.stringify(claimed)} where its status and raw output give ` +
+      `${JSON.stringify(actual)}; ${regenerate}`);
+  if (checkAot.exit !== undefined && checkAot.exit !== derivedExit) throw contradiction("exit", checkAot.exit, derivedExit);
+  if (checkAot.blank !== undefined && checkAot.blank !== derivedBlank) throw contradiction("blank", checkAot.blank, derivedBlank);
+  if (checkAot.unclassified !== undefined &&
+    (!strings(checkAot.unclassified) || misplaced(checkAot.unclassified as string[], derivedUnclassified))) {
+    throw contradiction("unclassified", checkAot.unclassified, derivedUnclassified);
+  }
   const failed = reading.findings.filter(row => row.severity === "error");
   if (failed.length > 0) {
     throw new Error(`${name} records ${failed.map(row => row.code).join(", ")} as an error in its bun check ` +

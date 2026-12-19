@@ -69,7 +69,8 @@ function build(platform = "darwin", arch = "arm64",
   return {
     schema: 1, issue: 453, platform, arch, commit: "4828c42cb2f3350c12e3ee4cb7bafce832e3903f", bun: "1.5.0",
     runs: MIN_RUNS, warmup: 3,
-    checkAot: { status: 0, output: CHECK_OUTPUT, totalLines: reading.totalLines, findings: reading.findings },
+    checkAot: { status: 0, exit: 0, blank: false, unclassified: [], output: CHECK_OUTPUT, totalLines: reading.totalLines,
+      findings: reading.findings },
     build: { plain: { status: 0, bytes: 1 }, asset: { status: 0, bytes: 2 } },
     fixture: { kind: "synthetic", notes: 5000, generator: "scripts/aot-measure.ts", bodiesPrivate: true },
     probes: { jit, plain, asset }, assumptions: rows,
@@ -315,6 +316,8 @@ test("a record whose raw check output holds an error beside a successful status 
     checkAot.output = output;
     checkAot.findings = reading.findings;
     checkAot.totalLines = reading.totalLines;
+    // The summary the producer writes for this output, so the contradiction rule is not what answers here.
+    checkAot.unclassified = reading.findings.filter(row => row.class === "unclassified").map(row => row.code);
   });
   expect(() => readPlatformRecord(save("check-error.json", copy)))
     .toThrow(/records TS100160 as an error in its bun check --aot output beside a successful status; run `bun check --aot bin\/vmem\.js` by hand/);
@@ -387,6 +390,35 @@ test("a host registration the dry run plans to refuse is not evidence of an entr
   });
   expect(() => readPlatformRecord(save("refused-jit-host.json", jitRefused)))
     .toThrow(/assumption own-root-entry has no outcome to compare against: a JIT setup write that exits 0, registers its host action/);
+});
+
+test("a console module that is not the plugin src/setup.ts builds is not the console entry", () => {
+  // src/setup.ts builds `join(root, "src", "ui", "plugin.ts")`, and the acon loader takes an absolute path with that
+  // suffix. A bare word is not that module, so an arm claiming it installed the console entry reads as the code change
+  // it needs, and a JIT reference carrying one leaves no outcome to decide an arm against.
+  const bare = (probes: Probes): Probes => ({ ...probes, setup: { ...probes.setup, consoleModule: "plugin", consoleChange: "add" } });
+  expect(assumptionOutcome("own-root-console", jitProbes(), bare(selfLaunched()), bare(selfLaunched())))
+    .toBe("needs a code change");
+  const copy = tamper(build("darwin", "arm64", { plain: selfLaunched(), asset: selfLaunched() }), record => {
+    (record.probes as { jit: Probes }).jit.setup.consoleModule = "plugin";
+  });
+  expect(() => readPlatformRecord(save("console-word.json", copy)))
+    .toThrow(/assumption own-root-console has no outcome to compare against: a JIT setup write that registers the console entry .* `<root>\/src\/ui\/plugin\.ts`/);
+});
+
+test("a record whose checker summary contradicts its own status and output is refused", () => {
+  // The findings are re-derived from the raw output, and `exit`, `blank` and `unclassified` summarise the same text, so a
+  // record whose summary says the check ran differently from the one it recorded is refused rather than merged.
+  const cases: [string, (checkAot: Record<string, unknown>) => void, RegExp][] = [
+    ["exit", checkAot => { checkAot.exit = 1; }, /checkAot records exit 1 where its status and raw output give 0/],
+    ["blank", checkAot => { checkAot.blank = true; }, /checkAot records blank true where its status and raw output give false/],
+    ["unclassified", checkAot => { checkAot.unclassified = ["TS100058"]; },
+      /checkAot records unclassified \["TS100058"\] where its status and raw output give \[\]/],
+  ];
+  for (const [name, change, refusal] of cases) {
+    const copy = tamper(build(), record => change(record.checkAot as Record<string, unknown>));
+    expect(() => readPlatformRecord(save(`contradiction-${name}.json`, copy))).toThrow(refusal);
+  }
 });
 
 test("the six rows the measured builds produce are the ones the receipt cites", () => {

@@ -14,8 +14,8 @@
 // it builds one AOT executable and exits nonzero on any difference from the JIT entry, naming the operation.
 import { spawn, spawnSync } from "bun";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync,
-  statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync,
+  rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { arch, cpus, platform, release, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { ASSUMPTION_IDS, EQUIVALENCE_CALLS, GATED_OPS, GATE_VERDICT_OPS, MCP_CALLS, MCP_SEARCH_LIMIT, MCP_WARMUP,
@@ -318,9 +318,13 @@ function snapshot(fx: Fixture): Map<string, string> {
         walk(path);
       } else if (entry.isSymbolicLink()) files.set(mask(path, fx), "link:" + mask(readlinkSync(path), fx));
       else if (entry.isFile()) {
+        // Past 4 MiB a file is hashed by its bytes instead of being masked, because masking megabytes of text is what
+        // the bound keeps out of every snapshot. It used to record the size alone, and a rewrite that kept the length read
+        // as unchanged; an unmasked hash can report a difference the mask would have absorbed, but it cannot hide one.
         const info = statSync(path);
-        const body = info.size > 4 * 1024 * 1024 ? `size:${info.size}` : mask(readFileSync(path, "utf8"), fx);
-        files.set(mask(path, fx), createHash("sha256").update(body).digest("hex").slice(0, 16));
+        const body = info.size > 4 * 1024 * 1024 ? undefined : mask(readFileSync(path, "utf8"), fx);
+        const digest = createHash("sha256").update(body ?? readFileSync(path)).digest("hex").slice(0, 16);
+        files.set(mask(path, fx), body === undefined ? `unmasked:${digest}` : digest);
       }
     }
   };
@@ -479,15 +483,23 @@ function pick(text: string, ...path: string[]): unknown {
     return value;
   } catch { return undefined; }
 }
-function countActions(text: string, field: "change"): { install: number; refused: number; first: string | undefined } {
+// A fresh export writes every skill its report names, so a write is the only successful change there: `foreign` and
+// `modified` name a target the run left alone, and `absent` or `unchanged` one it reported without writing. `skills
+// export` exits 0 as soon as one action changed something (`failed && !changed` in src/cli.ts), so a partial export is a
+// successful exit; every action is read, and each one that wrote nothing is kept with the reason it gave. The probes
+// record the refusal count and its first reason, so those stay beside the new list.
+function countActions(text: string): { install: number; refused: number; first: string | undefined; unwritten: string[] } {
   const actions = pick(text, "actions");
-  if (!Array.isArray(actions)) return { install: 0, refused: 0, first: undefined };
+  if (!Array.isArray(actions)) return { install: 0, refused: 0, first: undefined, unwritten: [] };
   let install = 0, refused = 0, first: string | undefined;
+  const unwritten: string[] = [];
   for (const action of actions as Record<string, unknown>[]) {
-    if (action[field] === "install") install++;
-    else if (action[field] === "refused") { refused++; first ??= String(action.reason ?? "").slice(0, 200); }
+    const change = String(action.change);
+    if (change === "install" || change === "replace") { install++; continue; }
+    if (change === "refused") { refused++; first ??= String(action.reason ?? "").slice(0, 200); }
+    unwritten.push(`${String(action.name)}: ${change}${action.reason === undefined ? "" : `; ${String(action.reason).slice(0, 200)}`}`);
   }
-  return { install, refused, first };
+  return { install, refused, first, unwritten };
 }
 
 // AC2: run each source-assumption item through the built executable, in the stage, away from the build tree.
@@ -511,6 +523,10 @@ function probesOf(executable: string[], inboxArgv: string[], fx: Fixture, suffix
   try { controlAnswer = JSON.parse(control.stdout) as typeof controlAnswer; } catch { controlAnswer = undefined; }
   const setupText = mask(setup.stdout, fx);
   const issues = pick(mask(spec.stdout, fx), "issues");
+  // The record keeps the three fields its rows are decided on, so the list of actions that wrote nothing stays on the
+  // --check surface, which is where a completely written export is the claim.
+  const setupSkills = countActions(mask(JSON.stringify(pick(setupText, "skills", "0", "report") ?? {}), fx));
+  const exported = countActions(mask(skills.stdout, fx));
   return {
     statusCall: { status: statusCall.status, agentMem: pick(mask(statusCall.stdout, fx), "agentMem", "version") },
     // `setup <host> --json` is a dry run, so `actions[0].change` is the write it planned for the host target and not a
@@ -519,8 +535,8 @@ function probesOf(executable: string[], inboxArgv: string[], fx: Fixture, suffix
     setup: { status: setup.status, hostChange: pick(setupText, "actions", "0", "change"),
       entryCommand: pick(setupText, "entry", "command"), entryArgs: pick(setupText, "entry", "args"),
       consoleModule: pick(setupText, "console", "module"), consoleChange: pick(setupText, "console", "change"),
-      skills: countActions(mask(JSON.stringify(pick(setupText, "skills", "0", "report") ?? {}), fx), "change") },
-    skills: { status: skills.status, ...countActions(mask(skills.stdout, fx), "change") },
+      skills: { install: setupSkills.install, refused: setupSkills.refused, first: setupSkills.first } },
+    skills: { status: skills.status, install: exported.install, refused: exported.refused, first: exported.first },
     spec: { status: spec.status, ok: pick(mask(spec.stdout, fx), "ok"),
       codes: Array.isArray(issues) ? (issues as Record<string, unknown>[]).map(issue => String(issue.code)) : [] },
     inbox: { status: inbox.status, started, rows: typeof answer?.rows === "number" ? answer.rows : null,
@@ -659,18 +675,29 @@ function describeDifference(jit: Observation, aot: Observation): string {
   return [...parts, ...(line ? [line] : [])].join("; ");
 }
 
-// --check's one MCP claim is the whole `tools/list` result the release advertises, read straight off the server:
-// initialize, `tools/list`, then stdin closed. The result is kept entire, so a cursor one entry answered with and the
-// other did not is a difference, not a field the comparison drops. The session's own effect on the fixture is read too,
-// because a server that changed the vault while answering would otherwise leave the result looking equal. Nothing here
-// is timed, so the measurement's session -- with its warm-up calls and its RSS sampling -- stays the only session time.
-async function mcpToolsList(variant: Variant, fx: Fixture): Promise<{ status: number | null; result: string; stderr: string; written: string[] }> {
+// --check's one MCP claim is the handshake and the whole `tools/list` result the release advertises, read straight off
+// the server: initialize, `tools/list`, then stdin closed and stdout read to EOF. The result is kept entire, so a cursor
+// one entry answered with and the other did not is a difference, not a field the comparison drops, and the protocol
+// around it is held too -- both envelopes at 2.0, the revision asked for honoured, and nothing but notifications after
+// the answer, so a server that kept the table and lost the protocol fails instead of matching. The session's own effect
+// on the fixture is read as well. Nothing here is timed, so the measurement's session -- with its warm-up calls and its
+// RSS sampling -- stays the only session time.
+async function mcpToolsList(variant: Variant, fx: Fixture): Promise<{ status: number | null; result: string; stderr: string; written: string[]; problem?: string }> {
   const before = snapshot(fx);
   const proc = spawn([...command(variant), "mcp"], { cwd: fx.work, env: fx.env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
-  const stderrText = new Response(proc.stderr).text();
   const reader = proc.stdout.getReader(), decoder = new TextDecoder();
+  const errorReader = proc.stderr.getReader(), errorDecoder = new TextDecoder();
+  const stderrText = (async (): Promise<string> => {
+    let seen = "";
+    for (;;) {
+      const { value, done } = await errorReader.read();
+      if (done) return seen;
+      seen += errorDecoder.decode(value, { stream: true });
+    }
+  })();
   let buffer = "";
-  type Message = { id?: number; result?: Record<string, unknown>; error?: unknown };
+  const revision = "2025-06-18";
+  type Message = { jsonrpc?: string; id?: number; method?: string; result?: Record<string, unknown>; error?: unknown };
   // The answers arrive in the order they were asked for and nothing else does, so one reader hands them back in turn.
   // Each one is matched to the id it was asked under: a server that answered another request would otherwise pass the
   // comparison with a table it was never asked for.
@@ -689,8 +716,26 @@ async function mcpToolsList(variant: Variant, fx: Fixture): Promise<{ status: nu
       }
       const { value, done } = await reader.read();
       if (done) throw new Error(`vmem mcp (${variant}) closed stdout before answering ${method}`);
-      buffer += decoder.decode(value);
+      buffer += decoder.decode(value, { stream: true });
     }
+  };
+  // What is left of the session once stdin closes, read to EOF under the shutdown deadline: a server is free to notify
+  // and to print, so every line here must still be a JSON-RPC 2.0 message the session did not ask for by id.
+  const drain = async (): Promise<string> => {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) return buffer + decoder.decode();
+      buffer += decoder.decode(value, { stream: true });
+    }
+  };
+  const offProtocol = (rest: string): string => {
+    const bad = rest.split("\n").filter(line => line.trim() !== "").filter(line => {
+      try {
+        const message = JSON.parse(line) as Message;
+        return message.jsonrpc !== "2.0" || message.id !== undefined;
+      } catch { return true; }
+    });
+    return bad.length === 0 ? "" : `${String(bad.length)} line(s) outside the protocol, the first ${JSON.stringify(bad[0]!.slice(0, 200))}`;
   };
   const send = (message: object) => { proc.stdin.write(JSON.stringify(message) + "\n"); proc.stdin.flush(); };
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -700,27 +745,41 @@ async function mcpToolsList(variant: Variant, fx: Fixture): Promise<{ status: nu
   try {
     const listed = await Promise.race([(async () => {
       send({ jsonrpc: "2.0", id: 1, method: "initialize",
-        params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "aot-check", version: "1" } } });
+        params: { protocolVersion: revision, capabilities: {}, clientInfo: { name: "aot-check", version: "1" } } });
       const ready = await answer("initialize", 1);
-      if (ready.error !== undefined || typeof ready.result?.protocolVersion !== "string") {
-        throw new Error(`vmem mcp (${variant}) refused initialize: ${JSON.stringify(ready).slice(0, 300)}`);
+      if (ready.jsonrpc !== "2.0" || ready.error !== undefined || ready.result?.protocolVersion !== revision) {
+        throw new Error(`vmem mcp (${variant}) answered initialize with ${JSON.stringify(ready).slice(0, 300)} instead of a ` +
+          `JSON-RPC 2.0 result for ${revision}`);
       }
       send({ jsonrpc: "2.0", method: "notifications/initialized" });
       send({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
       const table = await answer("tools/list", 2);
-      if (table.error !== undefined || !Array.isArray(table.result?.tools)) {
-        throw new Error(`vmem mcp (${variant}) listed no tools: ${JSON.stringify(table).slice(0, 300)}`);
+      if (table.jsonrpc !== "2.0" || table.error !== undefined || !Array.isArray(table.result?.tools)) {
+        throw new Error(`vmem mcp (${variant}) listed no tools in a JSON-RPC 2.0 result: ${JSON.stringify(table).slice(0, 300)}`);
       }
       return JSON.stringify(table.result);
     })(), stall]).finally(() => clearTimeout(timer));
     proc.stdin.end();
-    let exitTimer: ReturnType<typeof setTimeout> | undefined;
-    const status = await Promise.race([proc.exited, new Promise<never>((_, reject) => {
-      exitTimer = setTimeout(() => reject(new Error(`vmem mcp (${variant}) did not exit within 10 s of stdin closing`)), 10_000);
-    })]).finally(() => clearTimeout(exitTimer));
-    // Read after the process exited: the server is what writes, and a file it changed before answering is in this set.
-    const written = changes(before, snapshot(fx));
-    return { status, result: listed, stderr: mask(await stderrText, fx), written };
+    // The deadline covers the exit, stdout to EOF and stderr to EOF together, because a child the server starts can hold
+    // a pipe after the server itself has exited: waiting on `proc.exited` alone returned success 10.26 s after a 10 s
+    // deadline with the stderr read still open, so the whole session's completion is what is bounded here.
+    let shutter: ReturnType<typeof setTimeout> | undefined;
+    const closed = Promise.race([Promise.all([proc.exited, drain(), stderrText]), new Promise<never>((_, reject) => {
+      shutter = setTimeout(() => reject(new Error("deadline")), 10_000);
+    })]);
+    try {
+      const [status, rest, stderr] = await closed;
+      // Read after the process exited: the server is what writes, and a file it changed before answering is in this set.
+      const written = changes(before, snapshot(fx)), trailing = offProtocol(rest);
+      return { status, result: listed, stderr: mask(stderr, fx), written,
+        ...(trailing === "" ? {} : { problem: `printed ${trailing} after its tools/list answer` }) };
+    } catch {
+      proc.kill("SIGKILL");
+      await reader.cancel().catch(() => undefined);
+      await errorReader.cancel().catch(() => undefined);
+      return { status: null, result: listed, stderr: "", written: changes(before, snapshot(fx)),
+        problem: "held stdout or stderr open 10 s after stdin closed, so its output was never read to the end" };
+    } finally { clearTimeout(shutter); }
   } finally {
     await reap(proc);
   }
@@ -760,10 +819,11 @@ function substituted(text: string, from: string, to: string): string | undefined
 }
 
 interface Check { operation: string; same: boolean; detail?: string }
-// --check is the release job's equivalence gate: one build with the flags the release ships, moved out of its build
-// tree, compared with the JIT entry on the calls #453 names, on `skills export` file by file and on the MCP tool table,
-// and on the spec gitlink scan the compiled entry answers by re-spawning itself. It times nothing, so the whole
-// comparison fits a CI job, and it exits nonzero naming every operation that differed.
+// --check is the equivalence gate for the AOT build: one build with the flags a release build uses, moved out of its
+// build tree, compared with the JIT entry on the calls #453 names, on `skills export` file by file and on the MCP
+// tools/list result, and on the spec gitlink scan the compiled entry answers by re-spawning itself. It times nothing, so
+// the whole comparison fits a CI job, and it exits nonzero naming every operation that differed. No workflow runs it at
+// this head; T3 wires the release job to it.
 async function checkMode(): Promise<void> {
   const checks: Check[] = [];
   const verdict = (operation: string, same: boolean, detail = ""): void => {
@@ -787,8 +847,9 @@ async function checkMode(): Promise<void> {
         checked.unclassified.length === 0 ? "" :
           `${checked.unclassified.join(", ")} has no class; add each code to CHECK_CLASS in scripts/aot-record.ts, then rerun`]
         .filter(part => part !== "").join("; "));
-    // The release compiles both entries into one executable (release.yml), so the checked build is that build: a check
-    // over the CLI entry alone would pass a tree whose inbox worker refuses to launch.
+    // test/compiled-workers.ts compiles both entries into one executable, so the checked build is that build: a check
+    // over the CLI entry alone would pass a tree in which the inbox worker does not compile into the binary. Whether the
+    // moved worker starts is that probe's question, not this build's.
     built = buildExecutable("check", ["--asset", "skills"], ["--aot"], CHECK_ENTRIES);
     AOT_EXE = built.exe;
     const pairs = { jit: fixture("jit", true), aot: fixture("aot", true) };
@@ -897,20 +958,31 @@ async function checkMode(): Promise<void> {
       // did to the fixture and not what it was asked to write.
       const before = snapshot(fx);
       const result = sh([...command(variant), "skills", "export", dir, "--json"], fx.work, fx.env, CALL_DEADLINE_MS);
-      const walk = (base: string) => {
+      // Anything the walk cannot hash is named instead of passed over: `readdirSync` reports a symbolic link and a socket
+      // as neither a directory nor a file, so an export holding one compared only its other files and called the arms
+      // equal. The destination is held to the same rule without being followed, because a linked root would hand this
+      // arm the files of whatever it points at.
+      const unsupported: string[] = [];
+      const walk = (base: string, prefix: string): void => {
         for (const entry of readdirSync(base, { withFileTypes: true })) {
-          const path = join(base, entry.name);
-          if (entry.isDirectory()) walk(path);
-          else if (entry.isFile()) files.set(path.slice(dir.length + 1), createHash("sha256").update(readFileSync(path)).digest("hex"));
+          const path = join(base, entry.name), rel = `${prefix}${entry.name}`;
+          if (entry.isDirectory()) walk(path, `${rel}/`);
+          else if (entry.isFile()) files.set(rel, createHash("sha256").update(readFileSync(path)).digest("hex"));
+          else unsupported.push(`${variant} export holds ${entry.isSymbolicLink() ? "a symbolic link" : "a special file"} at ${rel}`);
         }
       };
-      if (existsSync(dir)) walk(dir);
+      const root = (() => {
+        try { return lstatSync(dir); } catch { return undefined; }
+      })();
+      if (root?.isSymbolicLink() === true) unsupported.push(`${variant} exported into a symbolic link, ${mask(dir, fx)}`);
+      else if (root?.isDirectory() === true) walk(dir, "");
+      else if (root !== undefined) unsupported.push(`${variant} export destination ${mask(dir, fx)} is not a directory`);
       let report: { root?: unknown; actions?: { name?: unknown; change?: unknown }[] } = {};
       try { report = JSON.parse(result.stdout) as typeof report; } catch { /* the rows below report no report */ }
       const actions = Array.isArray(report.actions) ? report.actions : [];
-      const counted = countActions(mask(result.stdout, fx), "change");
-      return { status: result.status, ended: howEnded(result), installed: counted.install, refused: counted.refused,
-        first: counted.first, report: actions.length > 0, root: typeof report.root === "string" ? report.root : undefined,
+      const counted = countActions(mask(result.stdout, fx));
+      return { status: result.status, ended: howEnded(result), installed: counted.install, unwritten: counted.unwritten,
+        unsupported, report: actions.length > 0, root: typeof report.root === "string" ? report.root : undefined,
         // The report says which skills it installed, so the file set can be held to the skills the run claims it wrote.
         names: actions.filter(action => action.change === "install" || action.change === "replace").map(action => String(action.name)),
         // Paths are masked, so the two arms' reports are comparable word for word; the unmasked bytes stay in `files`.
@@ -933,19 +1005,22 @@ async function checkMode(): Promise<void> {
       }
       return "";
     })();
-    // Both exports must have succeeded with nothing refused and nothing on stderr, and their masked reports must agree:
-    // `skills export` exits 0 on a partial export, so a refused action or a warning only one arm printed would otherwise
-    // pass beside identical file bytes.
+    // Both exports must have succeeded with every skill written, nothing unsupported in the tree and nothing on stderr,
+    // and their masked reports must agree: `skills export` exits 0 on a partial export, so an action that wrote nothing,
+    // a `foreign` or `modified` target beside it, or a warning only one arm printed would otherwise pass beside identical
+    // file bytes.
     verdict("skills export",
       skills.jit.status === 0 && skills.aot.status === 0 && skills.jit.report && skills.aot.report &&
-      skills.jit.stderr === "" && skills.aot.stderr === "" && skills.jit.refused === 0 && skills.aot.refused === 0 &&
+      skills.jit.stderr === "" && skills.aot.stderr === "" && skills.jit.unsupported.length === 0 &&
+      skills.aot.unsupported.length === 0 && skills.jit.unwritten.length === 0 && skills.aot.unwritten.length === 0 &&
       reportDiff === "" && skillDiff.length === 0,
       [skills.jit.status === 0 ? "" : `jit ${skills.jit.ended}`,
         skills.aot.status === 0 ? "" : `aot ${skills.aot.ended}`,
         skills.jit.stderr === "" ? "" : `jit wrote to stderr: ${skills.jit.stderr.slice(0, 200)}`,
         skills.aot.stderr === "" ? "" : `aot wrote to stderr: ${skills.aot.stderr.slice(0, 200)}`,
-        skills.jit.refused === 0 ? "" : `jit refused ${String(skills.jit.refused)} skill(s): ${skills.jit.first ?? ""}`,
-        skills.aot.refused === 0 ? "" : `aot refused ${String(skills.aot.refused)} skill(s): ${skills.aot.first ?? ""}`,
+        ...skills.jit.unsupported, ...skills.aot.unsupported,
+        ...skills.jit.unwritten.map(action => `jit wrote no file for ${action}`),
+        ...skills.aot.unwritten.map(action => `aot wrote no file for ${action}`),
         skills.jit.report && skills.aot.report ? "" : "no install report on stdout",
         reportDiff,
         ...skillDiff.slice(0, 3)].filter(part => part !== "").join("; "));
@@ -987,13 +1062,17 @@ async function checkMode(): Promise<void> {
     const advertises = VARIANTS.filter(variant => pages[variant].names.length === 0 || !pages[variant].names.includes("vmem_search"));
     const paged = VARIANTS.filter(variant => pages[variant].paged);
     const tablesDiffer = tools.jit.result !== tools.aot.result;
+    // What the session found around the result rather than in it: a line outside the protocol, or a pipe still held past
+    // the shutdown deadline. Both fail the row whether the arms agree or not, because agreeing on a session that never
+    // completed the protocol is not agreement about the server the release ships.
+    const problems = VARIANTS.flatMap(variant => tools[variant].problem === undefined ? [] : [`${variant} ${tools[variant].problem}`]);
     verdict("mcp tools/list",
       tools.jit.status === 0 && tools.aot.status === 0 && !tablesDiffer && tools.jit.stderr === tools.aot.stderr &&
-      advertises.length === 0 && paged.length === 0,
+      advertises.length === 0 && paged.length === 0 && problems.length === 0,
       [`exit ${String(tools.jit.status)} vs ${String(tools.aot.status)}`, tablesDiffer ? "the tools/list results differ" : "",
         `jit listed ${String(pages.jit.names.length)} tool(s), aot listed ${String(pages.aot.names.length)}`,
         ...advertises.map(variant => `${variant} lists no vmem_search among ${String(pages[variant].names.length)} tool(s)`),
-        ...paged.map(variant => `${variant} answered a page with a nextCursor`),
+        ...paged.map(variant => `${variant} answered a page with a nextCursor`), ...problems,
         tools.jit.stderr === tools.aot.stderr ? "" : "stderr differs"].filter(part => part !== "").join("; "));
     // A server that changed the vault or the state while answering would leave the tool table equal, so the same read
     // around startup is held to the other arm's set.
