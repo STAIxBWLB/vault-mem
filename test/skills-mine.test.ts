@@ -115,7 +115,7 @@ async function fixture() {
   curated({ ...base, project: other, kind: "fail", title: "Inbox draft", text: "Drafting inbox replies by hand failed; write a template." });
   store.close();
   await migrate({ memoryDir, mode: "apply", generation: "c".repeat(32), authorizedPerson: true, tty: true });
-  const capture = new CaptureStore({ memoryDir, project });
+  const capture = new CaptureStore({ memoryDir, project, now: () => NOW.getTime() });
   let day = 22;
   const add = (event: string, excerpt: string, tool?: string) => capture.append({ project, agent: "claude", event, excerpt, at: `2026-10-${day++}T10:00:00.000Z`, ...(tool ? { tool } : {}) } as never);
   add("UserPromptSubmit", "요약해줘 회의록 for /Users/someone/work/notes.md and mail kim@example.org");
@@ -287,7 +287,7 @@ test("an absent amem home yields vault records only and creates no amem home", a
 
 test("Recap and Compact keep their event kinds, pass existing screens and leave Title/tool/malformed Record rows out", async () => {
   const f = await fixture();
-  const capture = new CaptureStore({ memoryDir: f.memoryDir, project, screen: () => false });
+  const capture = new CaptureStore({ memoryDir: f.memoryDir, project, screen: () => false, now: () => NOW.getTime() });
   const rows = [
     ["Recap", "Summarize meeting notes and email first recap"],
     ["Compact", "Summarize meeting notes and email compact for kim@example.org at /Users/synthetic/notes with confidential-codename"],
@@ -324,7 +324,7 @@ test("Recap and Compact keep their event kinds, pass existing screens and leave 
 
 test("Record rows crowded below a truncated read window are counted without reading them", async () => {
   const f = await fixture();
-  const capture = new CaptureStore({ memoryDir: f.memoryDir, project });
+  const capture = new CaptureStore({ memoryDir: f.memoryDir, project, now: () => NOW.getTime() });
   for (const [event, at] of [["Record", "2026-09-20T00:00:00.000Z"], ["Record", "2026-10-29T00:00:00.000Z"], ["Record", "2026-10-29T01:00:00.000Z"], ["PostToolUse", "2026-10-30T00:00:00.000Z"], ["PostToolUse", "2026-10-30T01:00:00.000Z"]]) {
     capture.append({ project, agent: "claude", event: event!, excerpt: event === "Record" ? `amem: fix | src/a.ts | meeting notes fail -> retry ${at}` : "tool output " + at, at: at! } as never);
   }
@@ -345,7 +345,7 @@ test("Record rows crowded below a truncated read window are counted without read
 
 test("tool rows can crowd summaries outside a bounded read window and the report counts truncated shards", async () => {
   const f = await fixture();
-  const capture = new CaptureStore({ memoryDir: f.memoryDir, project });
+  const capture = new CaptureStore({ memoryDir: f.memoryDir, project, now: () => NOW.getTime() });
   for (const [event, at] of [["Recap", "2026-10-29T00:00:00.000Z"], ["Compact", "2026-10-29T01:00:00.000Z"], ["PostToolUse", "2026-10-30T00:00:00.000Z"], ["PostToolUse", "2026-10-30T01:00:00.000Z"]]) {
     capture.append({ project, agent: "claude", event: event!, excerpt: "Summarize meeting notes " + at, at: at! } as never);
   }
@@ -365,7 +365,7 @@ test("tool rows can crowd summaries outside a bounded read window and the report
 
 test("Record capture is parsed into kinds and anchor context, with malformed rows counted and never raw-mined", async () => {
   const f = await fixture();
-  const capture = new CaptureStore({ memoryDir: f.memoryDir, project, screen: () => false });
+  const capture = new CaptureStore({ memoryDir: f.memoryDir, project, screen: () => false, now: () => NOW.getTime() });
   const valid = [
     "amem: decision | - | Choose retry with a bounded budget.",
     "amem: fix | src/retry.ts#run | Timeout -> bounded backoff.",
