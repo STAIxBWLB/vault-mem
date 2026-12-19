@@ -27,7 +27,7 @@ const BARE = new Set(["--keep-stage", "--probes"]);
 const argv = process.argv.slice(2), values = new Map<string, string[]>();
 for (let index = 0; index < argv.length; index++) {
   const arg = argv[index]!;
-  if (values.has(arg) || BARE.has(arg)) refuse(`${arg} is given more than once`);
+  if (values.has(arg)) refuse(`${arg} is given more than once`);
   if (BARE.has(arg)) { values.set(arg, []); continue; }
   const arity = VALUED.get(arg);
   if (arity === undefined) refuse(arg.startsWith("-") ? `unknown option ${arg}` : `unexpected argument ${arg}; only --merge takes file names`);
@@ -66,12 +66,19 @@ function writeReceipt(file: string | undefined, body: unknown): void {
 // cannot become an authoritative receipt; the OPS table below asserts that it times exactly this list.
 const TIMED_OPS = ["--version", "search --json", "show", "stats --json", "patch --json"];
 const GATE_OPS = [...TIMED_OPS, "mcp start to tools/list"];
+// The gate is 25% lower p50 wall on the CLI read path and on MCP start to tools/list; nothing else is gated.
+const GATE_THRESHOLD_PCT = -25;
+const GATED_OPS = ["search --json", "show"];
+// #453 asks for these two platforms; a record of any other pair answers a different question.
+const EXPECTED_PLATFORMS = ["darwin arm64", "linux x64"];
 const MAX_RECORD_BYTES = 8 * 1024 * 1024;
+interface GateEntry { jitP50: number; aotP50: number; changePct: number; thresholdPct: number; met: boolean | null }
+interface SessionMetric { startMs: number; idleRssMb: number; peakRssMb: number; searchMs: number[] }
 interface PlatformRecord {
   [field: string]: unknown;
   schema: unknown; issue: unknown; platform: string; arch: string; commit: string; bun: string; runs: number; warmup: number;
   fixture: unknown; samples: Record<string, { jit: Record<string, unknown>[]; aot: Record<string, unknown>[] }>;
-  mcpSessions: { jit: unknown[]; aot: unknown[] }; gate: Record<string, { met: boolean | null }>; summary: unknown;
+  mcpSessions: { jit: unknown[]; aot: unknown[] }; gate: Record<string, GateEntry>; summary: unknown;
 }
 const finite = (value: unknown) => typeof value === "number" && Number.isFinite(value);
 function readPlatformRecord(name: string): PlatformRecord {
@@ -93,6 +100,7 @@ function readPlatformRecord(name: string): PlatformRecord {
   for (const field of ["runs", "warmup"]) {
     if (!Number.isSafeInteger(record[field]) || (record[field] as number) < 0) throw new Error(`${name} has no ${field}`);
   }
+  if ((record.runs as number) < 1) throw new Error(`${name} holds no run: runs is ${String(record.runs)}`);
   const runs = record.runs as number, samples = record.samples;
   if (!samples || typeof samples !== "object" || Array.isArray(samples)) throw new Error(`${name} has no samples`);
   const timed = Object.keys(samples as Record<string, unknown>);
@@ -121,13 +129,18 @@ function readPlatformRecord(name: string): PlatformRecord {
     for (const row of sessions[arm]!) {
       const session = row as Record<string, unknown> | null;
       if (!session || typeof session !== "object" || !finite(session.startMs) || !finite(session.idleRssMb) ||
-        !finite(session.peakRssMb) || typeof session.toolsHash !== "string") {
-        throw new Error(`${name} has an MCP ${arm} session without startMs, idleRssMb, peakRssMb and toolsHash`);
+        !finite(session.peakRssMb) || typeof session.toolsHash !== "string" ||
+        !Array.isArray(session.searchMs) || session.searchMs.length === 0 || !session.searchMs.every(finite)) {
+        throw new Error(`${name} has an MCP ${arm} session without startMs, idleRssMb, peakRssMb, its vmem_search timings and toolsHash`);
       }
     }
   }
   if (!record.gate || typeof record.gate !== "object" || Array.isArray(record.gate)) throw new Error(`${name} has no gate`);
   const gate = record.gate as Record<string, unknown>;
+  const gated = Object.keys(gate);
+  if (gated.join("\n") !== GATE_OPS.join("\n")) {
+    throw new Error(`${name} gate holds ${gated.join(", ")} instead of the gated operations ${GATE_OPS.join(", ")}`);
+  }
   for (const op of GATE_OPS) {
     const entry = gate[op] as Record<string, unknown> | undefined;
     if (!entry || typeof entry !== "object" || !finite(entry.jitP50) || !finite(entry.aotP50) || !finite(entry.changePct) ||
@@ -151,19 +164,38 @@ if (values.has("--merge")) {
   const [first, second] = inputs.map(readPlatformRecord) as [PlatformRecord, PlatformRecord];
   const id = (part: PlatformRecord) => `${part.platform} ${part.arch}`;
   if (id(first) === id(second)) throw new Error(`both records are ${id(first)}; --merge needs one record per platform`);
+  const pair = [id(first), id(second)];
+  for (const expected of EXPECTED_PLATFORMS) {
+    if (!pair.includes(expected)) throw new Error(`--merge needs a ${expected} record; it was given ${pair.join(" and ")}`);
+  }
   for (const field of ["commit", "bun", "runs", "warmup"] as const) {
     if (first[field] !== second[field]) {
       throw new Error(`${field} differs between ${id(first)} (${String(first[field])}) and ${id(second)} (${String(second[field])})`);
     }
   }
   if (JSON.stringify(first.fixture) !== JSON.stringify(second.fixture)) throw new Error(`the fixture differs between ${id(first)} and ${id(second)}`);
-  const ops = Object.keys(first.gate);
-  if (ops.join("\n") !== Object.keys(second.gate).join("\n")) throw new Error(`the gated ops differ between ${id(first)} and ${id(second)}`);
-  const parts = [first, second] as const;
+  // Every number the receipt reports is recomputed from the raw samples with the function a run itself uses, and must
+  // reproduce what the record claims: a record whose samples and totals disagree is refused, not published.
+  const derived = [first, second].map(part => {
+    const { gate, summary } = derive(
+      part.samples as unknown as Record<string, { jit: Sample[]; aot: Sample[] }>,
+      part.mcpSessions as unknown as { jit: SessionMetric[]; aot: SessionMetric[] });
+    for (const op of GATE_OPS) {
+      const claimed = part.gate[op]!, computed = gate[op]!;
+      for (const field of ["jitP50", "aotP50", "changePct", "thresholdPct", "met"] as const) {
+        if (claimed[field] !== computed[field]) {
+          throw new Error(`${id(part)} gate ${op} claims ${field} ${String(claimed[field])} but its samples give ${String(computed[field])}`);
+        }
+      }
+    }
+    agree(part.summary, summary, "summary", id(part));
+    return { ...part, gate, summary };
+  });
+  const parts = derived as [PlatformRecord, PlatformRecord];
   writeReceipt(OUT, { schema: 1, issue: 453, measuredAt: new Date().toISOString(), commit: first.commit,
     bun: first.bun, runs: first.runs, warmup: first.warmup, fixture: first.fixture,
-    gate: Object.fromEntries(ops.map(op => [op, parts.map(part => ({ platform: id(part), met: part.gate[op]?.met ?? null }))])),
-    gateMetEverywhere: Object.fromEntries(ops.map(op => [op, parts.every(part => part.gate[op]?.met === true)])),
+    gate: Object.fromEntries(GATE_OPS.map(op => [op, parts.map(part => ({ platform: id(part), met: part.gate[op]!.met }))])),
+    gateMetEverywhere: Object.fromEntries(GATE_OPS.map(op => [op, parts.every(part => part.gate[op]!.met === true)])),
     summary: Object.fromEntries(parts.map(part => [id(part), part.summary])), platforms: parts });
   console.log(`merged ${inputs.join(" + ")} into ${OUT}`);
   process.exit(0);
@@ -498,6 +530,51 @@ function pct(values: number[], p: number): number {
 }
 const f1 = (value: number) => value.toFixed(1);
 
+// The gate and the summary come from this one function, used by a run writing its own record and by --merge
+// recomputing a record it is given, so a receipt's totals are reproducible from its samples.
+function derive(samples: Record<string, { jit: Sample[]; aot: Sample[] }>, sessions: { jit: SessionMetric[]; aot: SessionMetric[] }) {
+  const pair = (values: number[]) => ({ p50: pct(values, 50), p95: pct(values, 95) });
+  const gate: Record<string, GateEntry> = {}, cli: Record<string, unknown> = {};
+  for (const name of TIMED_OPS) {
+    const rows = samples[name]!;
+    const jitP50 = pct(rows.jit.map(sample => sample.wallMs), 50), aotP50 = pct(rows.aot.map(sample => sample.wallMs), 50);
+    const changePct = (aotP50 - jitP50) / jitP50 * 100, gated = GATED_OPS.includes(name);
+    gate[name] = { jitP50, aotP50, changePct, thresholdPct: GATE_THRESHOLD_PCT, met: gated ? changePct <= GATE_THRESHOLD_PCT : null };
+    // Peak RSS is reported as a distribution and as the maximum reached, because the issue asks for p50 and p95 while
+    // the docs quote the worst call.
+    const arm = (list: Sample[]) => ({ runs: list.length, wallMs: pair(list.map(sample => sample.wallMs)),
+      cpuMs: pair(list.map(sample => sample.cpuMs)),
+      rssMb: { ...pair(list.map(sample => sample.rssMb)), peak: Math.max(...list.map(sample => sample.rssMb)) } });
+    cli[name] = { gated, met: gate[name]!.met, changePct, jit: arm(rows.jit), aot: arm(rows.aot) };
+  }
+  const startJit = sessions.jit.map(session => session.startMs), startAot = sessions.aot.map(session => session.startMs);
+  const startChange = (pct(startAot, 50) - pct(startJit, 50)) / pct(startJit, 50) * 100;
+  gate["mcp start to tools/list"] = { jitP50: pct(startJit, 50), aotP50: pct(startAot, 50), changePct: startChange,
+    thresholdPct: GATE_THRESHOLD_PCT, met: startChange <= GATE_THRESHOLD_PCT };
+  const summary = { cli, mcp: {
+    sessions: { jit: sessions.jit.length, aot: sessions.aot.length },
+    startMs: { jit: pair(startJit), aot: pair(startAot), changePct: startChange, met: gate["mcp start to tools/list"]!.met },
+    idleRssMb: { jit: pair(sessions.jit.map(session => session.idleRssMb)), aot: pair(sessions.aot.map(session => session.idleRssMb)) },
+    peakRssMb: { jit: pair(sessions.jit.map(session => session.peakRssMb)), aot: pair(sessions.aot.map(session => session.peakRssMb)) },
+    searchMs: { basis: "each session's p50 over its 10 vmem_search calls, then p50 and p95 across sessions",
+      jit: pair(sessions.jit.map(session => pct(session.searchMs, 50))), aot: pair(sessions.aot.map(session => pct(session.searchMs, 50))) },
+  } };
+  return { gate, summary };
+}
+
+// A record may predate a leaf a later derivation adds, so the check walks the leaves the record claims and requires
+// each claimed number to be the one its samples produce.
+function agree(claimed: unknown, computed: unknown, path: string, who: string): void {
+  if (claimed === null || typeof claimed !== "object") {
+    if (claimed !== computed) {
+      throw new Error(`${who} ${path} claims ${JSON.stringify(claimed)} but its samples give ${JSON.stringify(computed)}`);
+    }
+    return;
+  }
+  if (Array.isArray(claimed) || computed === null || typeof computed !== "object") throw new Error(`${who} ${path} is not an object`);
+  for (const [key, value] of Object.entries(claimed)) agree(value, (computed as Record<string, unknown>)[key], `${path}.${key}`, who);
+}
+
 function pick(text: string, ...path: string[]): unknown {
   try {
     let value: unknown = JSON.parse(text);
@@ -696,6 +773,7 @@ const OPS: { name: string; args: (index: number) => string[]; stateful?: boolean
     "--new", "Revision 1.", "--json"], stateful: true, gated: false },
 ];
 if (OPS.map(op => op.name).join("\n") !== TIMED_OPS.join("\n")) throw new Error("OPS and TIMED_OPS disagree");
+if (OPS.filter(op => op.gated).map(op => op.name).join("\n") !== GATED_OPS.join("\n")) throw new Error("OPS and GATED_OPS disagree");
 const samples: Record<string, Record<Variant, Sample[]>> = {};
 const drift: string[] = [];
 for (const op of OPS) {
@@ -745,16 +823,9 @@ for (let index = 0; index < WARMUP + RUNS; index++) {
   if (keys.get("jit") !== keys.get("aot")) mcpDrift.push(`mcp run ${index}: jit and aot stdout differ`);
 }
 
-// AC5: the gate is 25% lower p50 wall on the CLI read path and on MCP start to tools/list; nothing else is gated.
-const gate: Record<string, { jitP50: number; aotP50: number; changePct: number; thresholdPct: number; met: boolean | null }> = {};
-for (const op of OPS) {
-  const jitWall = samples[op.name]!.jit.map(sample => sample.wallMs), aotWall = samples[op.name]!.aot.map(sample => sample.wallMs);
-  const jitP50 = pct(jitWall, 50), aotP50 = pct(aotWall, 50), changePct = (aotP50 - jitP50) / jitP50 * 100;
-  gate[op.name] = { jitP50, aotP50, changePct, thresholdPct: -25, met: op.gated ? changePct <= -25 : null };
-}
-const mcpStartJit = sessions.jit.map(session => session.startMs), mcpStartAot = sessions.aot.map(session => session.startMs);
-const startChange = (pct(mcpStartAot, 50) - pct(mcpStartJit, 50)) / pct(mcpStartJit, 50) * 100;
-gate["mcp start to tools/list"] = { jitP50: pct(mcpStartJit, 50), aotP50: pct(mcpStartAot, 50), changePct: startChange, thresholdPct: -25, met: startChange <= -25 };
+// AC5 and AC3: the gate and the statistics, from the one derivation --merge also applies to a record it is given.
+const { gate, summary } = derive(samples, sessions);
+const startChange = gate["mcp start to tools/list"]!.changePct;
 
 const report: string[] = [`### ${platform()} ${arch()}`, "",
   `- commit \`${commit}\` (vault-mem ${pkg.version}), Bun ${bunVersion} for both variants, ${cpus().length} CPUs, kernel ${release()}`,
@@ -789,27 +860,6 @@ const probes = probeReport();
 report.push("", ...probes.lines);
 console.log(report.join("\n"));
 
-// AC3: the statistics the tables print, so the receipt carries them instead of leaving them to be re-derived.
-const summary: Record<string, unknown> = {};
-{
-  const pair = (values: number[]) => ({ p50: pct(values, 50), p95: pct(values, 95) });
-  const cli: Record<string, unknown> = {};
-  for (const op of OPS) {
-    const arm = (rows: Sample[]) => ({ runs: rows.length, wallMs: pair(rows.map(s => s.wallMs)), cpuMs: pair(rows.map(s => s.cpuMs)),
-      rssMb: { p50: pct(rows.map(s => s.rssMb), 50), peak: Math.max(...rows.map(s => s.rssMb)) } });
-    cli[op.name] = { gated: op.gated, met: gate[op.name]!.met, changePct: gate[op.name]!.changePct,
-      jit: arm(samples[op.name]!.jit), aot: arm(samples[op.name]!.aot) };
-  }
-  summary.cli = cli;
-  summary.mcp = {
-    sessions: { jit: sessions.jit.length, aot: sessions.aot.length },
-    startMs: { jit: pair(mcpStartJit), aot: pair(mcpStartAot), changePct: startChange, met: gate["mcp start to tools/list"]!.met },
-    idleRssMb: { jit: pair(sessions.jit.map(s => s.idleRssMb)), aot: pair(sessions.aot.map(s => s.idleRssMb)) },
-    peakRssMb: { jit: pair(sessions.jit.map(s => s.peakRssMb)), aot: pair(sessions.aot.map(s => s.peakRssMb)) },
-    searchMs: { basis: "each session's p50 over its 10 vmem_search calls, then p50 and p95 across sessions",
-      jit: pair(sessions.jit.map(s => pct(s.searchMs, 50))), aot: pair(sessions.aot.map(s => pct(s.searchMs, 50))) },
-  };
-}
 // The receipt keeps each session's hashes and sizes: the transcripts and tool schemas are compared in process, and
 // storing them would grow the evidence file by megabytes without adding a claim the hashes do not already carry.
 const receiptSession = ({ transcript, tools, ...session }: McpSession) =>
