@@ -38,7 +38,7 @@ const sessions = (base: number, idle: number): SessionMetric[] => Array.from({ l
   startMs: base + index, idleRssMb: idle + index, peakRssMb: idle * 2 + index,
   searchMs: Array.from({ length: MCP_CALLS }, (_, call) => 40 + call + index) }));
 const mcpRow = (session: SessionMetric) => ({ ...session, status: 0, toolsHash: "tools",
-  transcriptHash: "transcript", stderr: "", written: [] as string[] });
+  transcriptHash: "transcript", stderr: "", hits: Array.from({ length: MCP_CALLS }, () => 5000), written: [] as string[] });
 
 // A record every check accepts: its gate and summary are the ones derive() computes from its own samples and sessions,
 // its findings are a reading of its own raw output, and its outcomes are the ones its own probes decide.
@@ -119,7 +119,7 @@ test("a record whose JIT entry installs no `mcp` subcommand is refused as a dead
     (record.probes as { jit: Probes }).jit.setup.entryArgs = ["--smol", "/opt/vmem/bin/vmem.js"];
   });
   expect(() => readPlatformRecord(save("no-mcp-entry.json", copy)))
-    .toThrow(/assumption own-root-entry has no outcome to compare against: a JIT setup write that exits 0 and installs the `mcp` entry; rerun the measurement/);
+    .toThrow(/assumption own-root-entry has no outcome to compare against: a JIT setup write that exits 0 and installs the `mcp` entry as/);
 });
 
 test("a record measured on a vault of no notes is refused", () => {
@@ -169,6 +169,35 @@ test("a record whose MCP sessions change together from run to run is refused", (
   });
   expect(() => readPlatformRecord(save("round-drift.json", copy)))
     .toThrow(/MCP jit run 1 has toolsHash "other" where run 0 has "tools"/);
+});
+
+test("a record whose MCP session exited nonzero is refused, because it never ran the calls it timed", () => {
+  const copy = tamper(build(), record => {
+    const sessions = record.mcpSessions as { jit: { status: number }[]; aot: { status: number }[] };
+    sessions.jit[0]!.status = 1;
+    sessions.aot[0]!.status = 1;
+  });
+  expect(() => readPlatformRecord(save("mcp-exit.json", copy)))
+    .toThrow(/has an MCP jit session that did not exit 0/);
+});
+
+test("a record whose timed MCP search returned no hit is refused, because the table's call measured nothing", () => {
+  const copy = tamper(build(), record => {
+    const sessions = record.mcpSessions as { jit: { hits: number[] }[]; aot: { hits: number[] }[] };
+    sessions.jit.forEach(row => { row.hits[3] = 0; });
+    sessions.aot.forEach(row => { row.hits[3] = 0; });
+  });
+  expect(() => readPlatformRecord(save("mcp-no-hit.json", copy)))
+    .toThrow(/10 vmem_search calls/);
+});
+
+test("a record whose MCP arms search a different fixture on one run is refused", () => {
+  const copy = tamper(build(), record => {
+    const sessions = record.mcpSessions as { aot: { hits: number[] }[] };
+    sessions.aot[2]!.hits[5] = 4999;
+  });
+  expect(() => readPlatformRecord(save("mcp-arm-hits.json", copy)))
+    .toThrow(/MCP run 2 has hits/);
 });
 
 test("a record without fixture evidence is refused, and two records of different fixtures do not merge", () => {

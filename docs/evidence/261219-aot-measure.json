@@ -308,7 +308,7 @@
           }
         },
         "searchMs": {
-          "basis": "each session's p50 over its 10 vmem_search calls, then p50 and p95 across sessions",
+          "basis": "each session's p50 over its 10 timed vmem_search calls (the first 5 warm-up calls are excluded), then p50 and p95 across sessions",
           "jit": {
             "p50": 23.042790999999852,
             "p95": 27.693583000000217
@@ -546,7 +546,7 @@
           }
         },
         "searchMs": {
-          "basis": "each session's p50 over its 10 vmem_search calls, then p50 and p95 across sessions",
+          "basis": "each session's p50 over its 10 timed vmem_search calls (the first 5 warm-up calls are excluded), then p50 and p95 across sessions",
           "jit": {
             "p50": 21.823946999997133,
             "p95": 25.29987699999765
@@ -1558,7 +1558,7 @@
             }
           },
           "searchMs": {
-            "basis": "each session's p50 over its 10 vmem_search calls, then p50 and p95 across sessions",
+            "basis": "each session's p50 over its 10 timed vmem_search calls (the first 5 warm-up calls are excluded), then p50 and p95 across sessions",
             "jit": {
               "p50": 23.042790999999852,
               "p95": 27.693583000000217
@@ -4526,7 +4526,7 @@
             }
           },
           "searchMs": {
-            "basis": "each session's p50 over its 10 vmem_search calls, then p50 and p95 across sessions",
+            "basis": "each session's p50 over its 10 timed vmem_search calls (the first 5 warm-up calls are excluded), then p50 and p95 across sessions",
             "jit": {
               "p50": 21.823946999997133,
               "p95": 25.29987699999765

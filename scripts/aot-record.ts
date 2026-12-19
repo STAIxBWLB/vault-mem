@@ -42,6 +42,9 @@ export const ARMS = ["jit", "plain", "asset"] as const;
 // The MCP table prints how many calls it excluded as warm-up, so the count is one constant the record, the printed
 // table and the merge all read (#455 AC8).
 export const MCP_WARMUP = 5, MCP_CALLS = 10;
+// One script produces every section of a record, so a record whose evidence is missing, malformed or contradicts itself
+// can only be replaced by measuring that platform again. Every refusal names that step (REVIEW.md).
+const revisit = "rerun `bun scripts/aot-measure.ts` on this platform with the current script, then merge again";
 
 export interface GateEntry { jitP50: number; aotP50: number; changePct: number; thresholdPct: number; met: boolean | null }
 export interface SessionMetric { startMs: number; idleRssMb: number; peakRssMb: number; searchMs: number[] }
@@ -74,16 +77,29 @@ const nonnegative = (value: unknown) => finite(value) && (value as number) >= 0;
 const object = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 const strings = (value: unknown) => Array.isArray(value) && value.every(item => typeof item === "string");
+// A list of names compared by joining hides a row boundary inside a value: rows "a\nb" and "c" join to the same text as
+// rows a, b and c. Every list a record must match is compared by length and by position instead.
+const misplaced = (listed: readonly string[], expected: readonly string[]): boolean =>
+  listed.length !== expected.length || listed.some((entry, index) => entry !== expected[index]);
 // src/setup.ts types ConsoleAction.change as a string: a clean fixture records "add" and the compiled entry "refused",
 // so a probe is an action only when it names one of the writes a dry run may plan.
 export const CONSOLE_ACTIONS = ["add", "replace", "unchanged"];
 const consoleAction = (value: unknown) => typeof value === "string" && CONSOLE_ACTIONS.includes(value);
-// The MCP entry either launch shape installs: the compiled build names itself as `vmem mcp`, the on-disk package
-// `<bun> --smol <root>/bin/vmem.js mcp` (src/setup.ts defaultEntry). Both carry an absolute command and the subcommand,
-// so a probe that reports neither is not an entry any host could load.
-const launchesMcp = (setup: Probes["setup"]): boolean => {
+// A path the running install can read: masked paths stay, a path inside the embedded `$bunfs` does not.
+const onDisk = (value: unknown): value is string =>
+  typeof value === "string" && value.trim() !== "" && !value.includes("$bunfs") && !/\s/.test(value);
+// An MCP entry a host can load, in the shape its own arm records: the compiled build names itself and the subcommand
+// (`<root>/vmem` `mcp`), while the on-disk package names the module its launcher runs (`<bun>` `--smol`
+// `<root>/bin/vmem.js` `mcp`, src/setup.ts defaultEntry). `mcp` at the end of another command line -- `vmem status mcp`
+// -- launches something other than the server, so the subcommand alone is not this evidence.
+const launchesMcp = (setup: Probes["setup"], shape: "module" | "compiled"): boolean => {
   const { entryCommand, entryArgs } = setup;
-  return typeof entryCommand === "string" && entryCommand.trim() !== "" && strings(entryArgs) && entryArgs.includes("mcp");
+  if (!onDisk(entryCommand) || !strings(entryArgs) || entryArgs.at(-1) !== "mcp") return false;
+  const head = entryArgs.slice(0, -1);
+  if (!head.every(onDisk)) return false;
+  return shape === "compiled" ? head.length === 0 : head.length > 0 &&
+    head.every(arg => arg.startsWith("-") || /\.js$/.test(arg)) && head.filter(arg => !arg.startsWith("-")).length === 1 &&
+    /\.js$/.test(head.at(-1)!);
 };
 
 // AC1: what `bun check --aot` says about the entry point. The classes are the three the issue asks for.
@@ -124,17 +140,17 @@ export function classifyCheck(output: string): { findings: CheckFinding[]; total
 // AC2: the outcome of one source assumption, decided by the plain build first and the `--asset skills` build second.
 // A run writes each row with this function, and --merge recomputes every row with it from the record's own probes.
 export function assumptionOutcome(id: string, jit: Probes, plain: Probes, asset: Probes): Outcome {
-  const onDisk = (value: unknown) => typeof value === "string" && value.length > 0 && !value.includes("$bunfs");
-  const resolvedOnDisk = (value: unknown) => Array.isArray(value) && !JSON.stringify(value).includes("$bunfs");
   const decide = (pass: (probes: Probes) => boolean): Outcome =>
     pass(plain) ? "works unchanged" : pass(asset) ? "works with a named flag" : "needs a code change";
   switch (id) {
     case "amem-version":
       return decide(p => p.statusCall.status === 0 && p.statusCall.agentMem === jit.statusCall.agentMem);
+    // A compiled arm's entry is its own command, and a setup write that exited nonzero registered nothing: the same
+    // accepted command line with no successful write behind it would otherwise read as the entry the JIT reference has.
     case "own-root-entry":
-      return decide(p => resolvedOnDisk(p.setup.entryArgs) && launchesMcp(p.setup) && p.setup.status === jit.setup.status);
+      return decide(p => p.setup.status === 0 && p.setup.status === jit.setup.status && launchesMcp(p.setup, "compiled"));
     case "own-root-console":
-      return decide(p => onDisk(p.setup.consoleModule) && consoleAction(p.setup.consoleChange) &&
+      return decide(p => p.setup.status === 0 && onDisk(p.setup.consoleModule) && consoleAction(p.setup.consoleChange) &&
         p.setup.consoleChange === jit.setup.consoleChange);
     case "package-root-skills":
       return decide(p => p.skills.status === jit.skills.status && p.skills.install === jit.skills.install);
@@ -153,10 +169,10 @@ export function assumptionOutcome(id: string, jit: Probes, plain: Probes, asset:
 export const REFERENCE_PROBES: Record<string, { pass: (jit: Probes) => boolean; needs: string }> = {
   "amem-version": { pass: jit => jit.statusCall.status === 0 && typeof jit.statusCall.agentMem === "string" && jit.statusCall.agentMem !== "",
     needs: "a JIT status call that exits 0 and names an agent-mem version" },
-  "own-root-entry": { pass: jit => jit.setup.status === 0 && launchesMcp(jit.setup),
-    needs: "a JIT setup write that exits 0 and installs the `mcp` entry" },
-  "own-root-console": { pass: jit => jit.setup.status === 0 && consoleAction(jit.setup.consoleChange),
-    needs: "a JIT setup write that registers the console entry (`add`, `replace` or `unchanged`)" },
+  "own-root-entry": { pass: jit => jit.setup.status === 0 && launchesMcp(jit.setup, "module"),
+    needs: "a JIT setup write that exits 0 and installs the `mcp` entry as `<bun> --smol <root>/bin/vmem.js mcp`" },
+  "own-root-console": { pass: jit => jit.setup.status === 0 && onDisk(jit.setup.consoleModule) && consoleAction(jit.setup.consoleChange),
+    needs: "a JIT setup write that registers the console entry (`add`, `replace` or `unchanged`) with an on-disk module" },
   "package-root-skills": { pass: jit => jit.skills.status === 0 && jit.skills.install > 0,
     needs: "a JIT skills export that installs a skill" },
   "inbox-worker": { pass: jit => jit.inbox.status === 0 && jit.inbox.started && jit.inbox.control.includes("invalid JSON"),
@@ -176,11 +192,14 @@ export const searchBasis = (): string =>
 export function agree(claimed: unknown, computed: unknown, path: string, who: string): void {
   if (claimed === null || typeof claimed !== "object") {
     if (claimed !== computed) {
-      throw new Error(`${who} ${path} claims ${JSON.stringify(claimed)} but its samples give ${JSON.stringify(computed)}`);
+      throw new Error(`${who} ${path} claims ${JSON.stringify(claimed)} but its samples give ` +
+        `${JSON.stringify(computed)}; ${revisit}`);
     }
     return;
   }
-  if (Array.isArray(claimed) || computed === null || typeof computed !== "object") throw new Error(`${who} ${path} is not an object`);
+  if (Array.isArray(claimed) || computed === null || typeof computed !== "object") {
+    throw new Error(`${who} ${path} is not an object; ${revisit}`);
+  }
   for (const [key, value] of Object.entries(claimed)) agree(value, (computed as Record<string, unknown>)[key], `${path}.${key}`, who);
 }
 
@@ -225,8 +244,8 @@ export function derive(samples: Record<string, { jit: Sample[]; aot: Sample[] }>
 // The probes AC2's outcomes are decided from: a record whose assumption rows cannot even be read would otherwise crash
 // the recomputation instead of being refused with a reason.
 function probeEvidence(name: string, arm: string, value: unknown): void {
-  const missing = (field: string) => new Error(`${name} carries no readable ${arm} probes: ${field} is missing`);
-  if (!object(value)) throw new Error(`${name} carries no ${arm} probes`);
+  const missing = (field: string) => new Error(`${name} carries no readable ${arm} probes: ${field} is missing; ${revisit}`);
+  if (!object(value)) throw new Error(`${name} carries no ${arm} probes; ${revisit}`);
   const { statusCall, setup, skills, spec, inbox } = value;
   if (!object(statusCall) || !("status" in statusCall) || !("agentMem" in statusCall)) throw missing("statusCall");
   if (!object(setup) || !["status", "entryArgs", "entryCommand", "consoleModule", "consoleChange"].every(key => key in setup)) {
@@ -257,7 +276,8 @@ export function evidenceOf(name: string, record: Record<string, unknown>): boole
     if (!object(row) || typeof row.code !== "string" || typeof row.severity !== "string" ||
       !Number.isSafeInteger(row.count) || !strings(row.files) || typeof row.example !== "string" ||
       !FINDING_CLASSES.includes(String(row.class))) {
-      throw new Error(`${name} has a bun check --aot finding without a code and one of the classes ${FINDING_CLASSES.join(", ")}`);
+      throw new Error(`${name} has a bun check --aot finding without a code and one of the classes ` +
+        `${FINDING_CLASSES.join(", ")}; ${regenerate}`);
     }
   }
   // AC8: the raw output is the evidence and the findings are a reading of it, so a dropped AOT row, or a reading that
@@ -291,29 +311,33 @@ export function evidenceOf(name: string, record: Record<string, unknown>): boole
   const build = record.build as Record<string, unknown> | undefined;
   for (const arm of ["plain", "asset"] as const) {
     const entry = build?.[arm] as Record<string, unknown> | undefined;
-    if (!object(entry) || entry.status !== 0 || !finite(entry.bytes)) throw new Error(`${name} carries no successful ${arm} build`);
+    if (!object(entry) || entry.status !== 0 || !finite(entry.bytes)) {
+      throw new Error(`${name} carries no successful ${arm} build; ${revisit}`);
+    }
   }
   // AC8: a receipt names the vault it measured, so a note count without the fixture that produced it is not evidence,
   // and neither is a vault of no notes: timings taken on an empty fixture would publish a gate nothing was measured on.
+  // The kind and the generator are part of that claim -- a blank kind or an unnamed generator describes no fixture.
   const fixture = record.fixture;
-  if (!object(fixture) || typeof fixture.kind !== "string" || !Number.isSafeInteger(fixture.notes) ||
-    (fixture.notes as number) <= 0 || typeof fixture.generator !== "string" || fixture.generator === "" ||
+  if (!object(fixture) || fixture.kind !== "synthetic" || !Number.isSafeInteger(fixture.notes) ||
+    (fixture.notes as number) <= 0 || typeof fixture.generator !== "string" || fixture.generator.trim() === "" ||
     typeof fixture.bodiesPrivate !== "boolean") {
-    throw new Error(`${name} carries no fixture evidence: a synthetic vault with a positive note count and the generator that made it`);
+    throw new Error(`${name} carries no fixture evidence: a synthetic vault with a positive note count and the generator that made it; ${revisit}`);
   }
   const probes = record.probes as Record<string, unknown> | undefined;
   for (const arm of ARMS) probeEvidence(name, arm, probes?.[arm]);
   const assumptions = record.assumptions;
-  if (!Array.isArray(assumptions) || assumptions.length === 0) throw new Error(`${name} carries no assumption rows`);
+  if (!Array.isArray(assumptions) || assumptions.length === 0) throw new Error(`${name} carries no assumption rows; ${revisit}`);
   for (const row of assumptions) {
     if (!object(row) || typeof (row as Record<string, unknown>).id !== "string" ||
       !OUTCOMES.includes(String((row as Record<string, unknown>).outcome))) {
-      throw new Error(`${name} has an assumption row without an id and one of the three outcomes ${OUTCOMES.join(", ")}`);
+      throw new Error(`${name} has an assumption row without an id and one of the three outcomes ${OUTCOMES.join(", ")}; ${revisit}`);
     }
   }
   const assumptionIds = (assumptions as { id: string }[]).map(row => row.id);
-  if (assumptionIds.join("\n") !== ASSUMPTION_IDS.join("\n")) {
-    throw new Error(`${name} carries assumption rows ${assumptionIds.join(", ")} instead of the six #453 names: ${ASSUMPTION_IDS.join(", ")}`);
+  if (misplaced(assumptionIds, ASSUMPTION_IDS)) {
+    throw new Error(`${name} carries assumption rows ${assumptionIds.join(", ")} instead of the six #453 names: ` +
+      `${ASSUMPTION_IDS.join(", ")}; ${revisit}`);
   }
   // AC8: each outcome is re-decided from the record's own probes with the function the run used, so a row that claims
   // an outcome its probes do not give, or carries probes that are not the record's, is refused. The decision is only
@@ -322,93 +346,116 @@ export function evidenceOf(name: string, record: Record<string, unknown>): boole
   for (const row of assumptions as Record<string, unknown>[]) {
     const id = row.id as string;
     if (JSON.stringify(row.plain) !== JSON.stringify(plain) || JSON.stringify(row.asset) !== JSON.stringify(asset)) {
-      throw new Error(`${name} assumption ${id} carries probes that are not the record's own plain and asset probes`);
+      throw new Error(`${name} assumption ${id} carries probes that are not the record's own plain and asset probes; ${revisit}`);
     }
     const reference = REFERENCE_PROBES[id];
-    if (!reference) throw new Error(`${name} assumption ${id} has no reference probe rule`);
+    if (!reference) throw new Error(`${name} assumption ${id} has no reference probe rule; ${revisit}`);
     if (!reference.pass(jit)) {
-      throw new Error(`${name} assumption ${id} has no outcome to compare against: ${reference.needs}; ${rerun}`);
+      throw new Error(`${name} assumption ${id} has no outcome to compare against: ${reference.needs}; ${revisit}`);
     }
     const follows = assumptionOutcome(id, jit, plain, asset);
     if (row.outcome !== follows) {
-      throw new Error(`${name} assumption ${id} says ${String(row.outcome)} but its probes give ${follows}`);
+      throw new Error(`${name} assumption ${id} says ${String(row.outcome)} but its probes give ${follows}; ${revisit}`);
     }
   }
   const equivalence = record.equivalence;
   if (!Array.isArray(equivalence) || equivalence.length === 0 || !equivalence.every(row => {
     const entry = row as Record<string, unknown>;
     return object(row) && typeof entry.call === "string" && typeof entry.same === "boolean";
-  })) throw new Error(`${name} carries no equivalence rows with a call and a verdict`);
+  })) throw new Error(`${name} carries no equivalence rows with a call and a verdict; ${revisit}`);
   const calls = (equivalence as { call: string }[]).map(row => row.call);
-  if (calls.join("\n") !== EQUIVALENCE_NAMES.join("\n")) {
-    throw new Error(`${name} compares ${calls.join(", ")} instead of the calls #453 names: ${EQUIVALENCE_NAMES.join(", ")}`);
+  if (misplaced(calls, EQUIVALENCE_NAMES)) {
+    throw new Error(`${name} compares ${calls.join(", ")} instead of the calls #453 names: ` +
+      `${EQUIVALENCE_NAMES.join(", ")}; ${revisit}`);
   }
-  if (!strings(record.drift) || !strings(record.mcpDrift)) throw new Error(`${name} carries no drift and mcpDrift lists`);
+  if (!strings(record.drift) || !strings(record.mcpDrift)) {
+    throw new Error(`${name} carries no drift and mcpDrift lists; ${revisit}`);
+  }
   return (equivalence as { same: boolean }[]).every(row => row.same) &&
     (record.drift as string[]).length === 0 && (record.mcpDrift as string[]).length === 0;
 }
 
 export function readPlatformRecord(name: string): PlatformRecord {
   const file = resolve(name);
-  if (!existsSync(file) || !statSync(file).isFile()) throw new Error(`${name} is not a file`);
+  // A path this process cannot read is a wrong argument, not a wrong record, so the first three refusals name the path
+  // and the bound instead of a recovery the reader could not take.
+  if (!existsSync(file) || !statSync(file).isFile()) throw new Error(`${name} is not a file; pass the JSON file a run wrote`);
   const size = statSync(file).size;
-  if (size > MAX_RECORD_BYTES) throw new Error(`${name} is ${size} bytes, above the ${MAX_RECORD_BYTES}-byte bound for one record`);
+  if (size > MAX_RECORD_BYTES) {
+    throw new Error(`${name} is ${size} bytes, above the ${MAX_RECORD_BYTES}-byte bound for one record; ` +
+      "pass the record file rather than a merged receipt or a log");
+  }
   const text = readFileSync(file, "utf8");
   let parsed: unknown;
   try { parsed = JSON.parse(text); } catch (error) {
-    throw new Error(`${name} is not JSON: ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`${name} is not JSON: ${error instanceof Error ? error.message : String(error)}; ` +
+      "pass the JSON file a run wrote whole, without editing it by hand");
   }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(`${name} is not a JSON object`);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`${name} is not a JSON object; pass the JSON file a run wrote`);
+  }
   const record = parsed as Record<string, unknown>;
-  if (record.schema !== 1 || record.issue !== 453) throw new Error(`${name} is not a schema 1 record for issue 453`);
+  if (record.schema !== 1 || record.issue !== 453) {
+    throw new Error(`${name} is not a schema 1 record for issue 453; ${revisit}`);
+  }
   for (const field of ["platform", "arch", "commit", "bun"]) {
-    if (typeof record[field] !== "string" || record[field] === "") throw new Error(`${name} has no ${field}`);
+    if (typeof record[field] !== "string" || record[field] === "") throw new Error(`${name} has no ${field}; ${revisit}`);
   }
   for (const field of ["runs", "warmup"]) {
-    if (!Number.isSafeInteger(record[field]) || (record[field] as number) < 0) throw new Error(`${name} has no ${field}`);
+    if (!Number.isSafeInteger(record[field]) || (record[field] as number) < 0) throw new Error(`${name} has no ${field}; ${revisit}`);
   }
   if ((record.runs as number) < MIN_RUNS) {
-    throw new Error(`${name} holds ${String(record.runs)} runs; #453's Design needs at least ${MIN_RUNS} timed runs per operation`);
+    throw new Error(`${name} holds ${String(record.runs)} runs; #453's Design needs at least ${MIN_RUNS} timed runs per ` +
+      `operation; ${revisit}`);
   }
   const runs = record.runs as number, samples = record.samples;
-  if (!samples || typeof samples !== "object" || Array.isArray(samples)) throw new Error(`${name} has no samples`);
+  if (!samples || typeof samples !== "object" || Array.isArray(samples)) {
+    throw new Error(`${name} has no samples; ${revisit}`);
+  }
   const timed = Object.keys(samples as Record<string, unknown>);
-  if (timed.join("\n") !== TIMED_OPS.join("\n")) {
-    throw new Error(`${name} samples hold ${timed.join(", ")} instead of the timed operations ${TIMED_OPS.join(", ")}`);
+  if (misplaced(timed, TIMED_OPS)) {
+    throw new Error(`${name} samples hold ${timed.join(", ")} instead of the timed operations ${TIMED_OPS.join(", ")}; ${revisit}`);
   }
   for (const [op, arms] of Object.entries(samples as Record<string, unknown>)) {
     for (const arm of ["jit", "aot"] as const) {
       const rows = (arms as Record<string, unknown> | undefined)?.[arm];
       if (!Array.isArray(rows) || rows.length !== runs) {
-        throw new Error(`${name} ${op} ${arm} holds ${Array.isArray(rows) ? rows.length : "no"} samples, not ${String(runs)}`);
+        throw new Error(`${name} ${op} ${arm} holds ${Array.isArray(rows) ? rows.length : "no"} samples, not ` +
+          `${String(runs)}; ${revisit}`);
       }
       for (const row of rows) {
         const sample = row as Record<string, unknown>;
         if (!positive(sample.wallMs) || !nonnegative(sample.cpuMs) || !positive(sample.rssMb)) {
-          throw new Error(`${name} ${op} ${arm} has a sample without a positive wallMs and rssMb and a nonnegative cpuMs`);
+          throw new Error(`${name} ${op} ${arm} has a sample without a positive wallMs and rssMb and a nonnegative ` +
+            `cpuMs; ${revisit}`);
         }
       }
     }
   }
   const sessions = record.mcpSessions as { jit?: unknown[]; aot?: unknown[] } | undefined;
   if (!Array.isArray(sessions?.jit) || !Array.isArray(sessions.aot) || sessions.jit.length !== runs || sessions.aot.length !== runs) {
-    throw new Error(`${name} has no MCP sessions for ${String(runs)} runs`);
+    throw new Error(`${name} has no MCP sessions for ${String(runs)} runs; ${revisit}`);
   }
   for (const arm of ["jit", "aot"] as const) {
     for (const row of sessions[arm]!) {
       const session = row as Record<string, unknown> | null;
+      // A session that exited nonzero never ran the calls it reports timings for, and a timed search that returned no
+      // hit is not the search the table measures: both are held to the successful shape the run writes.
       if (!session || typeof session !== "object" || !positive(session.startMs) || !positive(session.idleRssMb) ||
-        !positive(session.peakRssMb) || !finite(session.status) || typeof session.toolsHash !== "string" ||
+        !positive(session.peakRssMb) || session.status !== 0 || typeof session.toolsHash !== "string" ||
         typeof session.transcriptHash !== "string" || typeof session.stderr !== "string" || !strings(session.written) ||
-        !Array.isArray(session.searchMs) || session.searchMs.length !== MCP_CALLS || !session.searchMs.every(positive)) {
-        throw new Error(`${name} has an MCP ${arm} session without a positive startMs, idleRssMb, peakRssMb and ${String(MCP_CALLS)} vmem_search timings, and its two hashes`);
+        !Array.isArray(session.searchMs) || session.searchMs.length !== MCP_CALLS || !session.searchMs.every(positive) ||
+        !Array.isArray(session.hits) || session.hits.length !== MCP_CALLS || !session.hits.every(positive)) {
+        throw new Error(`${name} has an MCP ${arm} session that did not exit 0, or without a positive startMs, ` +
+          `idleRssMb, peakRssMb, the fixture's notes found in each of its ${String(MCP_CALLS)} vmem_search calls, ` +
+          `and its two hashes; ${revisit}`);
       }
     }
   }
   // AC4 compares the arms, so a record must agree with itself: the jit and aot session of one run carry the same
-  // return code, transcript, tool list, stderr and written files, or its equivalence rows mean nothing.
+  // return code, transcript, tool list, stderr, hits and written files, or its equivalence rows mean nothing.
   for (const index of sessions.jit.keys()) {
-    for (const field of ["status", "transcriptHash", "toolsHash", "stderr", "written"] as const) {
+    for (const field of ["status", "transcriptHash", "toolsHash", "stderr", "hits", "written"] as const) {
       const jit = (sessions.jit[index] as Record<string, unknown>)[field], aot = (sessions.aot[index] as Record<string, unknown>)[field];
       if (JSON.stringify(jit) !== JSON.stringify(aot)) {
         throw new Error(`${name} MCP run ${index} has ${field} ${JSON.stringify(jit)} on jit and ${JSON.stringify(aot)} on aot`);
@@ -428,7 +475,7 @@ export function readPlatformRecord(name: string): PlatformRecord {
         throw new Error(`${name} records mcp ${arm} run ${String(index)} wrote ${written.join(", ")} but its mcpDrift is empty; ` +
           "rerun the measurement so the session list and mcpDrift describe the same run");
       }
-      for (const field of ["status", "transcriptHash", "toolsHash", "stderr", "written"] as const) {
+      for (const field of ["status", "transcriptHash", "toolsHash", "stderr", "hits", "written"] as const) {
         if (JSON.stringify(row[field]) !== JSON.stringify(first[field])) {
           throw new Error(`${name} MCP ${arm} run ${String(index)} has ${field} ${JSON.stringify(row[field])} where run 0 has ` +
             `${JSON.stringify(first[field])}; rerun the measurement so every run reports the same observation`);
@@ -436,36 +483,46 @@ export function readPlatformRecord(name: string): PlatformRecord {
       }
     });
   }
-  if (!record.gate || typeof record.gate !== "object" || Array.isArray(record.gate)) throw new Error(`${name} has no gate`);
+  if (!record.gate || typeof record.gate !== "object" || Array.isArray(record.gate)) {
+    throw new Error(`${name} has no gate; ${revisit}`);
+  }
   const gate = record.gate as Record<string, unknown>;
   const gated = Object.keys(gate);
-  if (gated.join("\n") !== GATE_OPS.join("\n")) {
-    throw new Error(`${name} gate holds ${gated.join(", ")} instead of the gated operations ${GATE_OPS.join(", ")}`);
+  if (misplaced(gated, GATE_OPS)) {
+    throw new Error(`${name} gate holds ${gated.join(", ")} instead of the gated operations ${GATE_OPS.join(", ")}; ${revisit}`);
   }
   for (const op of GATE_OPS) {
     const entry = gate[op] as Record<string, unknown> | undefined;
     if (!entry || typeof entry !== "object" || !finite(entry.jitP50) || !finite(entry.aotP50) || !finite(entry.changePct) ||
       !finite(entry.thresholdPct) || !(entry.met === null || typeof entry.met === "boolean")) {
-      throw new Error(`${name} gate has no p50 pair, change, threshold and boolean-or-null met for ${op}`);
+      throw new Error(`${name} gate has no p50 pair, change, threshold and boolean-or-null met for ${op}; ${revisit}`);
     }
   }
-  if (!record.summary || typeof record.summary !== "object" || Array.isArray(record.summary)) throw new Error(`${name} has no summary`);
+  if (!record.summary || typeof record.summary !== "object" || Array.isArray(record.summary)) {
+    throw new Error(`${name} has no summary; ${revisit}`);
+  }
   const summary = record.summary as { cli?: Record<string, unknown>; mcp?: Record<string, unknown> };
   for (const op of TIMED_OPS) {
-    if (!summary.cli?.[op] || typeof summary.cli[op] !== "object") throw new Error(`${name} summary has no statistics for ${op}`);
+    if (!summary.cli?.[op] || typeof summary.cli[op] !== "object") {
+      throw new Error(`${name} summary has no statistics for ${op}; ${revisit}`);
+    }
   }
   for (const field of ["sessions", "startMs", "idleRssMb", "peakRssMb", "searchMs"]) {
-    if (!summary.mcp?.[field] || typeof summary.mcp[field] !== "object") throw new Error(`${name} summary.mcp has no ${field}`);
+    if (!summary.mcp?.[field] || typeof summary.mcp[field] !== "object") {
+      throw new Error(`${name} summary.mcp has no ${field}; ${revisit}`);
+    }
   }
   // AC8: the MCP table prints the warm-up count it excluded, and the merge reads that count from the same constant the
   // check ran with, so a record stating another count cannot become a receipt.
   const basis = (summary.mcp!.searchMs as Record<string, unknown>).basis;
   if (basis !== searchBasis()) {
-    throw new Error(`${name} prints its MCP search table with ${JSON.stringify(basis)}; the check ran ${MCP_WARMUP} warm-up calls: ${JSON.stringify(searchBasis())}`);
+    throw new Error(`${name} prints its MCP search table with ${JSON.stringify(basis)}; the check ran ${MCP_WARMUP} ` +
+      `warm-up calls: ${JSON.stringify(searchBasis())}; ${revisit}`);
   }
   const holds = evidenceOf(name, record);
   if (record.equivalenceHolds !== holds) {
-    throw new Error(`${name} claims equivalenceHolds ${String(record.equivalenceHolds)} but its own rows and drift give ${String(holds)}`);
+    throw new Error(`${name} claims equivalenceHolds ${String(record.equivalenceHolds)} but its own rows and drift ` +
+      `give ${String(holds)}; ${revisit}`);
   }
   return record as unknown as PlatformRecord;
 }
@@ -476,18 +533,28 @@ export function readPlatformRecord(name: string): PlatformRecord {
 export function mergeRecords(parts: [PlatformRecord, PlatformRecord], measuredAt: string): Record<string, unknown> {
   const [first, second] = parts;
   const id = (part: PlatformRecord) => `${part.platform} ${part.arch}`;
-  if (id(first) === id(second)) throw new Error(`both records are ${id(first)}; --merge needs one record per platform`);
+  if (id(first) === id(second)) {
+    throw new Error(`both records are ${id(first)}; --merge needs one record per platform, so pass the darwin arm64 ` +
+      "and linux x64 records");
+  }
   const pair = [id(first), id(second)];
   for (const expected of EXPECTED_PLATFORMS) {
-    if (!pair.includes(expected)) throw new Error(`--merge needs a ${expected} record; it was given ${pair.join(" and ")}`);
+    if (!pair.includes(expected)) {
+      throw new Error(`--merge needs a ${expected} record; it was given ${pair.join(" and ")}; ` +
+        `measure ${expected} with the current script`);
+    }
   }
   for (const field of ["commit", "bun", "runs", "warmup"] as const) {
     if (first[field] !== second[field]) {
-      throw new Error(`${field} differs between ${id(first)} (${String(first[field])}) and ${id(second)} (${String(second[field])})`);
+      throw new Error(`${field} differs between ${id(first)} (${String(first[field])}) and ${id(second)} ` +
+        `(${String(second[field])}); measure both platforms at one commit with one Bun version and the current script`);
     }
   }
   // AC8: a receipt states the vault it measured, so two records of different fixtures are not two platforms of one run.
-  if (JSON.stringify(first.fixture) !== JSON.stringify(second.fixture)) throw new Error(`the fixture differs between ${id(first)} and ${id(second)}`);
+  if (JSON.stringify(first.fixture) !== JSON.stringify(second.fixture)) {
+    throw new Error(`the fixture differs between ${id(first)} and ${id(second)}; ` +
+      "measure both platforms with the current script so both describe the same synthetic vault");
+  }
   // Every number the receipt reports is recomputed from the raw samples with the function a run itself uses, and must
   // reproduce what the record claims: a record whose samples and totals disagree is refused, not published.
   const derived = parts.map(part => {
@@ -498,7 +565,8 @@ export function mergeRecords(parts: [PlatformRecord, PlatformRecord], measuredAt
       const claimed = part.gate[op]!, computed = gate[op]!;
       for (const field of ["jitP50", "aotP50", "changePct", "thresholdPct", "met"] as const) {
         if (claimed[field] !== computed[field]) {
-          throw new Error(`${id(part)} gate ${op} claims ${field} ${String(claimed[field])} but its samples give ${String(computed[field])}`);
+          throw new Error(`${id(part)} gate ${op} claims ${field} ${String(claimed[field])} but its samples give ` +
+            `${String(computed[field])}; ${revisit}`);
         }
       }
     }
