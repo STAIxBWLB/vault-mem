@@ -17,16 +17,20 @@ const CHECK_OUTPUT = ["src/commands/search.ts(41,12): warning TS100058: RegExp l
   "AOT: GetTypedArrayElement, operand 1: OperandTypeMismatch: it is undefined|i32, and number is taken",
   "AOT: GetTypedArrayElement, operand 1: OperandTypeMismatch: it is undefined|i32, and number is taken", ""].join("\n");
 
-// One probe set per arm; identical arms keep every assumption row at "works unchanged", so a tamper is the only thing
-// that moves an outcome.
-const probes = (): Probes => ({
+// One probe set per arm. The JIT reference is the on-disk package: it installs an entry whose command runs the module
+// and asks for `mcp`, and it adds the console plugin. The compiled arms name themselves and refuse the console plugin,
+// which is the one row a clean measurement reports as needing a code change.
+const jitProbes = (): Probes => ({
   statusCall: { status: 0, agentMem: "0.19.0" },
-  setup: { status: 0, entryCommand: "/opt/vmem/bin/vmem mcp", entryArgs: ["/opt/vmem/bin/vmem"],
-    consoleModule: "/opt/vmem/bin/vmem", consoleChange: true, skills: { install: 14, refused: 0, first: "vault-use" } },
+  setup: { status: 0, entryCommand: "/opt/homebrew/bin/bun", entryArgs: ["--smol", "/opt/vmem/bin/vmem.js", "mcp"],
+    consoleModule: "/opt/vmem/src/ui/plugin.ts", consoleChange: "add", skills: { install: 14, refused: 0, first: "vault-use" } },
   skills: { status: 0, install: 14, refused: 0, first: "vault-use" },
   spec: { status: 0, ok: true, codes: [] },
-  inbox: { status: 0, started: true, rows: 3, more: 0, control: "invalid JSON is refused", error: "" },
+  inbox: { status: 0, started: true, rows: 0, more: 0, control: "invalid JSON is refused", error: "" },
 });
+const compiledProbes = (): Probes => ({ ...jitProbes(),
+  setup: { status: 0, entryCommand: "/opt/vmem/bin/vmem", entryArgs: ["mcp"], consoleModule: "/opt/vmem/bin/vmem",
+    consoleChange: "refused", skills: { install: 14, refused: 0, first: "vault-use" } } });
 
 const samples = (base: number): Sample[] =>
   Array.from({ length: MIN_RUNS }, (_, index) => ({ wallMs: base + index, cpuMs: base / 2 + index, rssMb: 80 + index }));
@@ -34,7 +38,7 @@ const sessions = (base: number, idle: number): SessionMetric[] => Array.from({ l
   startMs: base + index, idleRssMb: idle + index, peakRssMb: idle * 2 + index,
   searchMs: Array.from({ length: MCP_CALLS }, (_, call) => 40 + call + index) }));
 const mcpRow = (session: SessionMetric) => ({ ...session, status: 0, toolsHash: "tools",
-  transcriptHash: "transcript", stderr: "", written: ["notes/finding-0000.md"] });
+  transcriptHash: "transcript", stderr: "", written: [] as string[] });
 
 // A record every check accepts: its gate and summary are the ones derive() computes from its own samples and sessions,
 // its findings are a reading of its own raw output, and its outcomes are the ones its own probes decide.
@@ -42,16 +46,16 @@ function build(platform = "darwin", arch = "arm64"): Record<string, unknown> {
   const sampleRows = Object.fromEntries(TIMED_OPS.map(op => [op, { jit: samples(100), aot: samples(70) }]));
   const sessionRows = { jit: sessions(500, 60), aot: sessions(350, 45) };
   const { gate, summary } = derive(sampleRows, sessionRows);
-  const arm = probes();
+  const jit = jitProbes(), plain = compiledProbes(), asset = compiledProbes();
   const reading = classifyCheck(CHECK_OUTPUT);
-  const rows = ASSUMPTION_IDS.map(id => ({ id, plain: arm, asset: arm, outcome: assumptionOutcome(id, arm, arm, arm) }));
+  const rows = ASSUMPTION_IDS.map(id => ({ id, plain, asset, outcome: assumptionOutcome(id, jit, plain, asset) }));
   return {
     schema: 1, issue: 453, platform, arch, commit: "4828c42cb2f3350c12e3ee4cb7bafce832e3903f", bun: "1.5.0",
     runs: MIN_RUNS, warmup: 3,
     checkAot: { status: 0, output: CHECK_OUTPUT, totalLines: reading.totalLines, findings: reading.findings },
     build: { plain: { status: 0, bytes: 1 }, asset: { status: 0, bytes: 2 } },
     fixture: { kind: "synthetic", notes: 5000, generator: "scripts/aot-measure.ts", bodiesPrivate: true },
-    probes: { jit: arm, plain: arm, asset: arm }, assumptions: rows,
+    probes: { jit, plain, asset }, assumptions: rows,
     equivalence: EQUIVALENCE_NAMES.map(call => ({ call, same: true })),
     drift: [], mcpDrift: [], samples: sampleRows,
     mcpSessions: { jit: sessionRows.jit.map(mcpRow), aot: sessionRows.aot.map(mcpRow) },
@@ -84,7 +88,13 @@ test("a record whose AOT findings were dropped is refused", () => {
 test("a record whose raw check output was dropped is refused, because a check nobody can read is no evidence", () => {
   const copy = tamper(build(), record => { (record.checkAot as { output: string }).output = ""; });
   expect(() => readPlatformRecord(save("blank-check.json", copy)))
-    .toThrow(/carries no successful bun check --aot result with its raw output/);
+    .toThrow(/carries no successful bun check --aot result with its raw output; rerun the measurement on this platform/);
+});
+
+test("a record whose reading and raw output count different lines is refused with the regeneration step", () => {
+  const copy = tamper(build(), record => { (record.checkAot as { totalLines: number }).totalLines = 42; });
+  expect(() => readPlatformRecord(save("line-count.json", copy)))
+    .toThrow(/totalLines is 42 but its raw output has 6 lines; regenerate the record's classification from its raw output before merging/);
 });
 
 test("a record that folds one finding's file list into a joined string is refused", () => {
@@ -96,12 +106,20 @@ test("a record that folds one finding's file list into a joined string is refuse
     .toThrow(/checkAot finding TS100175 records files \["src\/amem\/seam\.ts,src\/other\.ts"\] where its raw output holds \["src\/amem\/seam\.ts"\]/);
 });
 
-test("a record whose JIT reference did nothing for an assumption is refused", () => {
+test("a record whose JIT reference reported a boolean console change instead of an action is refused", () => {
   const copy = tamper(build(), record => {
-    (record.probes as { jit: Probes }).jit.setup.consoleChange = false;
+    (record.probes as { jit: Probes }).jit.setup.consoleChange = true;
   });
   expect(() => readPlatformRecord(save("dead-reference.json", copy)))
-    .toThrow(/assumption own-root-console has no outcome to compare against: a JIT setup write that registers the console entry/);
+    .toThrow(/assumption own-root-console has no outcome to compare against: a JIT setup write that registers the console entry \(`add`, `replace` or `unchanged`\)/);
+});
+
+test("a record whose JIT entry installs no `mcp` subcommand is refused as a dead reference", () => {
+  const copy = tamper(build(), record => {
+    (record.probes as { jit: Probes }).jit.setup.entryArgs = ["--smol", "/opt/vmem/bin/vmem.js"];
+  });
+  expect(() => readPlatformRecord(save("no-mcp-entry.json", copy)))
+    .toThrow(/assumption own-root-entry has no outcome to compare against: a JIT setup write that exits 0 and installs the `mcp` entry; rerun the measurement/);
 });
 
 test("a record measured on a vault of no notes is refused", () => {
@@ -117,6 +135,40 @@ test("a record whose assumption outcome does not follow from its probes is refus
   });
   expect(() => readPlatformRecord(save("outcome.json", copy)))
     .toThrow(/assumption inbox-worker says needs a code change but its probes give works unchanged/);
+});
+
+test("an inbox probe that exited nonzero becomes a fallback row instead of a pass", () => {
+  const copy = tamper(build(), record => {
+    const probes = record.probes as { jit: Probes; plain: Probes; asset: Probes };
+    probes.plain.inbox.status = 1;
+    const rows = record.assumptions as { id: string; plain: Probes; outcome: string }[];
+    for (const row of rows) row.plain = probes.plain;
+  });
+  expect(() => readPlatformRecord(save("inbox-exit-stale.json", copy)))
+    .toThrow(/assumption inbox-worker says works unchanged but its probes give works with a named flag/);
+  (copy.assumptions as { id: string; outcome: string }[]).find(row => row.id === "inbox-worker")!.outcome = "works with a named flag";
+  const saved = readPlatformRecord(save("inbox-exit.json", copy));
+  expect((saved.assumptions as { id: string; outcome: string }[]).find(row => row.id === "inbox-worker")!.outcome)
+    .toBe("works with a named flag");
+});
+
+test("a record whose MCP sessions wrote a file while reporting no drift is refused", () => {
+  const copy = tamper(build(), record => {
+    const sessions = record.mcpSessions as { jit: { written: string[] }[]; aot: { written: string[] }[] };
+    for (const row of [...sessions.jit, ...sessions.aot]) row.written = ["notes/finding-0000.md"];
+  });
+  expect(() => readPlatformRecord(save("silent-write.json", copy)))
+    .toThrow(/records mcp jit run 0 wrote notes\/finding-0000\.md but its mcpDrift is empty/);
+});
+
+test("a record whose MCP sessions change together from run to run is refused", () => {
+  const copy = tamper(build(), record => {
+    const sessions = record.mcpSessions as { jit: { toolsHash: string }[]; aot: { toolsHash: string }[] };
+    sessions.jit[1]!.toolsHash = "other";
+    sessions.aot[1]!.toolsHash = "other";
+  });
+  expect(() => readPlatformRecord(save("round-drift.json", copy)))
+    .toThrow(/MCP jit run 1 has toolsHash "other" where run 0 has "tools"/);
 });
 
 test("a record without fixture evidence is refused, and two records of different fixtures do not merge", () => {
@@ -150,6 +202,11 @@ test("two well-formed platform records merge into the receipt the docs cite", ()
   expect(Object.values(merged.gateMetEverywhere as Record<string, boolean>)).toEqual([true, true, true]);
   expect(Object.keys(merged.summary as Record<string, unknown>)).toEqual(["darwin arm64", "linux x64"]);
   expect((merged.summary as Record<string, { mcp: { searchMs: { basis: string } } }>)["linux x64"]!.mcp.searchMs.basis).toBe(searchBasis());
+  // The console row is decided from action strings: the compiled arms refuse the plugin the JIT fixture adds, so the
+  // record states a code change rather than an unexplained boolean.
+  const platforms = merged.platforms as { assumptions: { id: string; outcome: string }[] }[];
+  expect(platforms.map(part => part.assumptions.find(row => row.id === "own-root-console")!.outcome))
+    .toEqual(["needs a code change", "needs a code change"]);
 });
 
 test("classifyCheck reads findings from both streams and counts the lines it was given", () => {

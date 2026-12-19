@@ -121,20 +121,21 @@ function readCheck() {
     fail("check-aot", detail, `bun check --aot printed nothing on either stream; there is no classification to record`);
   }
   const { findings, totalLines } = classifyCheck(output);
-  // AC1 classes every finding, so a diagnostic this table does not know stops the run instead of shipping as
+  // AC1 classes every finding, so a diagnostic this table does not know is a failure instead of a row shipped as
   // "unclassified": a receipt that named neither class would answer a different question.
-  const unclassified = findings.filter(finding => finding.class === "unclassified");
-  if (unclassified.length) {
-    const message = `bun check --aot reported ${unclassified.map(finding => finding.code).join(", ")}, which has no class; ` +
-      "class it as fixable in source, needing a build flag or blocking before the run can record evidence";
-    // --check keeps this reading in its own receipt and names the row in its table, so it throws and lets that receipt be
-    // written around it; the measurement records the failure in the receipt it writes before stopping.
-    if (CHECK) throw new Error(message);
-    fail("check-aot", { findings }, message);
+  const unclassified = findings.filter(finding => finding.class === "unclassified").map(finding => finding.code);
+  const reading = { status: result.status, exit: result.status === 0 ? 0 : 1, findings,
+    output: output.split(ROOT).join("<ROOT>"), totalLines, unclassified };
+  // A measurement records the reading and stops on it. --check keeps the same reading for its receipt and its table --
+  // AC7 asks that run to show the stderr rows classified -- and reports the code as a failing row, so the remaining
+  // comparisons and the evidence for them are still produced before the run ends nonzero.
+  if (unclassified.length && !CHECK) {
+    fail("check-aot", { checkAot: reading },
+      `bun check --aot reported ${unclassified.join(", ")}, which has no class; add each code to CHECK_CLASS in ` +
+      "scripts/aot-record.ts with the class it belongs to, then rerun so the record can classify it");
   }
   // The class "blocks" is measured, not judged: the build below fails or it does not.
-  return { status: result.status, exit: result.status === 0 ? 0 : 1, findings,
-    output: output.split(ROOT).join("<ROOT>"), totalLines };
+  return reading;
 }
 
 // T2: build in the stage, then move the executable away from its build tree. Two builds: the plain one the timing
@@ -670,9 +671,14 @@ async function checkMode(): Promise<void> {
     // it in its one receipt, classified from both streams, instead of timing a build nobody diagnosed.
     const checked = readCheck();
     checkAot = checked;
-    // A diagnostic `bun check --aot` refuses to build on is exactly what this job must not call a passing build.
-    verdict("bun check --aot classes every finding and exits 0", checked.status === 0,
-      `bun check exited ${String(checked.status)}`);
+    // A diagnostic `bun check --aot` refuses to build on is exactly what this job must not call a passing build, and a
+    // code with no class is a diagnostic this job cannot report, so both fail the row. The reading is kept either way:
+    // the receipt carries the raw output and the table prints its rows, and the run ends nonzero on its own total.
+    verdict("bun check --aot classes every finding and exits 0", checked.status === 0 && checked.unclassified.length === 0,
+      [checked.status === 0 ? "" : `bun check exited ${String(checked.status)}`,
+        checked.unclassified.length === 0 ? "" :
+          `${checked.unclassified.join(", ")} has no class; add each code to CHECK_CLASS in scripts/aot-record.ts, then rerun`]
+        .filter(part => part !== "").join("; "));
     built = buildExecutable("check", ["--asset", "skills"], ["--aot"]);
     AOT_EXE = built.exe;
     const pairs = { jit: fixture("jit", true), aot: fixture("aot", true) };
@@ -685,15 +691,37 @@ async function checkMode(): Promise<void> {
         written: changes(before, snapshot(fx)) };
     };
     const observed = new Map<string, Record<Variant, Observation>>();
+    // The note the one write in the list patches, read before any call: the proof below compares the receipt with the
+    // bytes on disk, so the text the patch started from is part of the evidence.
+    const patchArgs = EQUIVALENCE_CALLS.find(args => args[0] === "patch")!;
+    const note = patchArgs[2]!, noteRel = `notes/${note}.md`;
+    const noteFile = (variant: Variant) => join(pairs[variant].vault, noteRel);
+    const flag = (name: string) => patchArgs[patchArgs.indexOf(name) + 1]!;
+    const noteBefore = { jit: readFileSync(noteFile("jit"), "utf8"), aot: readFileSync(noteFile("aot"), "utf8") };
     for (const args of EQUIVALENCE_CALLS) {
       const jit = observe("jit", args), aot = observe("aot", args);
       observed.set(args.join(" "), { jit, aot });
       verdict(args.join(" "), differences(jit, aot).length === 0, describeDifference(jit, aot));
     }
+    // A read both entries fail the same way compares equal and proves nothing, so every read call must have exited 0 in
+    // both arms, and the two that report counts must report the fixture's: hits from `search`, and the 5,000 notes.
+    const reads = EQUIVALENCE_CALLS.filter(args => args[0] !== "patch").map(args => args.join(" "));
+    const failedReads = reads.flatMap(call => VARIANTS.filter(variant => observed.get(call)![variant].status !== 0)
+      .map(variant => `${call} (${variant}) exited ${String(observed.get(call)![variant].status)}`));
+    verdict("every read call exits 0 in both entries", failedReads.length === 0, failedReads.slice(0, 3).join("; "));
+    const hits = (variant: Variant): number => {
+      try {
+        const value = JSON.parse(observed.get("search bench marker0007 --limit 10 --json")![variant].stdout) as unknown;
+        return Array.isArray(value) ? value.length : -1;
+      } catch { return -1; }
+    };
+    verdict("search returns hits from both entries", hits("jit") > 0 && hits("jit") === hits("aot"),
+      `jit ${String(hits("jit"))} hit(s), aot ${String(hits("aot"))} hit(s)`);
+    const counted = (variant: Variant) => pick(observed.get("stats bench --json")![variant].stdout, "notes", "total");
+    verdict("stats counts the fixture's notes in both entries", counted("jit") === NOTES && counted("aot") === NOTES,
+      `jit ${String(counted("jit"))}, aot ${String(counted("aot"))}`);
     // The list holds exactly one write, and two arms that both refused it would compare equal and prove nothing: each
     // arm's own receipt must say the patch applied to the note the call names, and the fixture must show that note changed.
-    const patchArgs = EQUIVALENCE_CALLS.find(args => args[0] === "patch")!;
-    const note = patchArgs[2]!;
     const wrote = (variant: Variant): string | undefined => {
       const observation = observed.get(patchArgs.join(" "))![variant];
       if (observation.status !== 0) return `${variant} exited ${String(observation.status)}: ${observation.stderr.slice(0, 200)}`;
@@ -701,15 +729,25 @@ async function checkMode(): Promise<void> {
       try {
         receipt = JSON.parse(observation.stdout) as typeof receipt;
       } catch { return `${variant} printed no patch receipt`; }
-      // A change row carries `applied` only when a file's write was partial, so the per-file evidence of an applied
-      // patch is its own pair of hashes: an update records where the note was and where it now is.
-      const edited = (Array.isArray(receipt.changes) ? receipt.changes : [])
-        .find(change => typeof change.path === "string" && change.path.endsWith(`/${note}.md`));
-      if (receipt.ok !== true || receipt.applied !== true || typeof edited?.beforeSha !== "string" ||
-        typeof edited.sha256 !== "string" || edited.beforeSha === edited.sha256) {
-        return `${variant} did not apply the patch: ${observation.stdout.slice(0, 200)}`;
+      // The receipt is held to the worktree, not to words in it: exactly one row must name the note, its beforeSha must
+      // be the hash of the text read before the call and its sha256 the hash of the text now, and the note must have
+      // gone from the patch's own old string to its new one. A suffix match on the marker alone accepted a receipt
+      // describing another file, a deletion or a write whose bytes the receipt never described.
+      const text = readFileSync(noteFile(variant), "utf8");
+      const before = createHash("sha256").update(noteBefore[variant]).digest("hex");
+      const after = createHash("sha256").update(text).digest("hex");
+      const rows = (Array.isArray(receipt.changes) ? receipt.changes : []).filter(row => row.path === noteRel);
+      const edited = rows.length === 1 ? rows[0] : undefined;
+      if (receipt.ok !== true || receipt.applied !== true || edited === undefined || edited.beforeSha !== before ||
+        edited.sha256 !== after || before === after) {
+        return `${variant} did not apply the patch to ${noteRel}: ${observation.stdout.slice(0, 200)}`;
       }
-      if (!observation.written.some(row => row.includes(`/${note}.md=`))) return `${variant} changed no file for ${note}`;
+      if (!noteBefore[variant].includes(flag("--old")) || !text.includes(flag("--new"))) {
+        return `${variant} wrote ${noteRel} without the patch's own old and new strings`;
+      }
+      const row = observation.written.find(entry => entry.startsWith(`${mask(noteFile(variant), pairs[variant])}=`));
+      if (row === undefined) return `${variant} changed no file for ${noteRel} in its own listing`;
+      if (row.endsWith("=removed")) return `${variant} removed ${noteRel} instead of rewriting it`;
       return undefined;
     };
     const refusals = VARIANTS.map(wrote).filter((reason): reason is string => reason !== undefined);
@@ -741,45 +779,79 @@ async function checkMode(): Promise<void> {
       skills.jit.installed > 0 && skills.jit.installed === skills.aot.installed,
       `jit installed ${String(skills.jit.installed)}, aot installed ${String(skills.aot.installed)}`);
     const tools = { jit: await mcpToolsList("jit", pairs.jit), aot: await mcpToolsList("aot", pairs.aot) };
+    // Two servers that both failed to start print the same empty table and compare equal, so both exits are held to 0.
     verdict("mcp tools/list",
-      tools.jit.status === tools.aot.status && tools.jit.tools === tools.aot.tools && tools.jit.stderr === tools.aot.stderr,
+      tools.jit.status === 0 && tools.aot.status === 0 && tools.jit.tools === tools.aot.tools && tools.jit.stderr === tools.aot.stderr,
       [`exit ${String(tools.jit.status)} vs ${String(tools.aot.status)}`, tools.jit.tools === tools.aot.tools ? "" : "the tool tables differ",
         tools.jit.stderr === tools.aot.stderr ? "" : "stderr differs"].filter(part => part !== "").join("; "));
     // The gitlink scan: `sub` becomes a submodule gitlink in the fixture repository, so a spec created beneath it must be
     // refused by the guard the compiled entry re-spawns itself for, while one created beside it must be written. Each arm
-    // must show that shape, and the two arms must agree on everything the calls printed and wrote. The refusal is the
-    // guard's word, so the worktree is read too: whatever the call printed, nothing may have landed under the gitlink.
-    const leaked = (repo: string): string[] => {
-      const dir = join(repo, "sub");
-      if (!existsSync(dir)) return [];
-      return readdirSync(dir, { recursive: true }).map(name => `sub/${String(name)}`);
+    // must show that shape, and the two arms must agree on every call's own output and on what they wrote. The refusal is
+    // the guard's word, so the worktree is read too: the spec beside the gitlink must be on disk carrying the id it was
+    // asked for, and nothing may sit under the gitlink after either call, not only after the one meant to be refused.
+    const tree = (fx: Fixture): string[] => {
+      const files: string[] = [];
+      const walk = (dir: string) => {
+        for (const entry of readdirSync(dir, { withFileTypes: true })) {
+          if (entry.name === ".git") continue;
+          const path = join(dir, entry.name);
+          if (entry.isDirectory()) walk(path);
+          else files.push(path.slice(fx.repo.length + 1));
+        }
+      };
+      walk(fx.repo);
+      return files.sort();
     };
     const scan = (variant: Variant) => {
-      const fx = pairs[variant], before = snapshot(fx);
+      const fx = pairs[variant];
       const git = (...args: string[]) => sh(["git", ...args], fx.repo, fx.env);
       const added = git("update-index", "--add", "--cacheinfo", "160000", git("rev-parse", "HEAD").stdout.trim(), "sub");
       if (added.status !== 0) throw new Error(`${variant} fixture could not gain a gitlink: ${added.stderr}`);
-      const create = (path: string, id: string) => sh([...command(variant), "spec", "create", path, "--id", id, "--type", "goal",
-        "--title", "Gitlink check", "--source", "fixture", "--json"], fx.work, fx.env);
-      const crossed = create("sub/check.md", "subcheck");
-      const underGitlink = leaked(fx.repo);
-      const allowed = create("local/check.md", "localcheck");
+      // One call, one observation: its own exit, its own streams and its own files. Folding the three calls into one blob
+      // let a difference in the refused call hide behind the allowed call's output, and a repository the vault snapshot
+      // never walks left every file the calls wrote there outside the evidence.
+      const call = (path: string, id: string): { observation: Observation; repo: string[] } => {
+        const repoBefore = tree(fx), before = snapshot(fx);
+        const result = sh([...command(variant), "spec", "create", path, "--id", id, "--type", "goal",
+          "--title", "Gitlink check", "--source", "fixture", "--json"], fx.work, fx.env);
+        const repo = tree(fx);
+        return { repo, observation: { status: result.status, stdout: mask(result.stdout, fx), stderr: mask(result.stderr, fx),
+          written: [...changes(before, snapshot(fx)), ...repo.filter(name => !repoBefore.includes(name)).map(name => `repo/${name}`)] } };
+      };
+      const crossed = call("sub/check.md", "subcheck");
+      const allowed = call("local/check.md", "localcheck");
+      // The id is the file's own claim: a call can print `changed: true` and write nothing, or write some other spec.
+      const beside = join(fx.repo, "local", "check.md");
+      const body = existsSync(beside) ? readFileSync(beside, "utf8") : "";
+      // The frontmatter is emitted with JSON-quoted keys, so the id line reads `"id": "localcheck"`.
+      const declared = /(?:^|\n)"?id"?: "?([^"\n]+?)"?\n/.exec(body)?.[1];
+      const written = (): string | undefined => {
+        if (allowed.observation.status !== 0)
+          return `${variant} exited ${String(allowed.observation.status)} on the create beside the gitlink: ` +
+            (allowed.observation.stdout + allowed.observation.stderr).slice(0, 200);
+        if (pick(allowed.observation.stdout, "changed") !== true)
+          return `${variant} printed no changed: true for the create beside the gitlink: ${allowed.observation.stdout.slice(0, 200)}`;
+        if (!existsSync(beside)) return `${variant} wrote no ${beside.slice(fx.repo.length + 1)} in its own repository`;
+        if (declared !== "localcheck")
+          return `${variant} wrote ${beside.slice(fx.repo.length + 1)} with id ${String(declared)} instead of localcheck`;
+        return undefined;
+      };
       // Each entry reaches its worker its own way: the compiled build re-executes itself with a flag (bin/vmem.js:8),
       // the JIT entry re-executes the module by path (src/spec-gitlinks.ts:63, whose import.meta.main runs the worker).
       const worker = variant === "aot" ? [...command(variant), "--vmem-spec-gitlinks", fx.repo]
         : [BUN, join(ROOT, "src", "spec-gitlinks.ts"), fx.repo];
+      const beforeWorker = snapshot(fx);
       const respawn = spawnSync(worker,
         { cwd: fx.work, env: fx.env, stdin: Buffer.from("not JSON"), stdout: "pipe", stderr: "pipe" });
-      const observation: Observation = { status: crossed.status, stdout: mask(crossed.stdout + crossed.stderr, fx),
-        stderr: `allowed ${String(allowed.status)} ${mask(allowed.stdout + allowed.stderr, fx)}; ` +
-          `respawn ${String(respawn.exitCode)} ${mask(respawn.stdout.toString() + respawn.stderr.toString(), fx)}`,
-        written: changes(before, snapshot(fx)) };
+      const respawned: Observation = { status: respawn.exitCode, stdout: mask(respawn.stdout.toString(), fx),
+        stderr: mask(respawn.stderr.toString(), fx), written: changes(beforeWorker, snapshot(fx)) };
       return {
-        refused: crossed.status === 1 && /crosses or aliases a submodule gitlink/.test(crossed.stdout + crossed.stderr),
-        written: allowed.status === 0 && pick(mask(allowed.stdout, fx), "changed") === true,
-        respawn: respawn.exitCode === 1 && pick(mask(respawn.stdout.toString(), fx), "code") === "IO",
-        underGitlink,
-        observation,
+        crossed: crossed.observation, allowed: allowed.observation, respawned,
+        refused: crossed.observation.status === 1 &&
+          /crosses or aliases a submodule gitlink/.test(crossed.observation.stdout + crossed.observation.stderr),
+        written: written(),
+        respawn: respawn.exitCode === 1 && pick(respawned.stdout, "code") === "IO",
+        underGitlink: allowed.repo.filter(name => name === "sub" || name.startsWith("sub/")),
       };
     };
     const scans = { jit: scan("jit"), aot: scan("aot") };
@@ -788,12 +860,16 @@ async function checkMode(): Promise<void> {
       `jit ${String(scans.jit.refused)}, aot ${String(scans.aot.refused)}`);
     verdict("nothing is written beneath a gitlink in both entries", both(arm => arm.underGitlink.length === 0),
       `jit wrote ${scans.jit.underGitlink.join(", ") || "nothing"}, aot wrote ${scans.aot.underGitlink.join(", ") || "nothing"}`);
-    verdict("a spec beside a gitlink is written by both entries", both(arm => arm.written),
-      `jit ${String(scans.jit.written)}, aot ${String(scans.aot.written)}`);
+    verdict("a spec beside a gitlink is written by both entries", both(arm => arm.written === undefined),
+      [scans.jit.written, scans.aot.written].filter((reason): reason is string => reason !== undefined).join("; "));
     verdict("the gitlink scan worker refuses malformed input in both entries", both(arm => arm.respawn),
       `jit ${String(scans.jit.respawn)}, aot ${String(scans.aot.respawn)}`);
-    verdict("spec gitlink scan", differences(scans.jit.observation, scans.aot.observation).length === 0,
-      describeDifference(scans.jit.observation, scans.aot.observation));
+    // Three calls, three comparisons: the arms must agree on the refused create, on the allowed one and on the worker.
+    for (const [label, field] of [["the crossed create", "crossed"], ["the allowed create", "allowed"],
+      ["the worker", "respawned"]] as const) {
+      verdict(`spec gitlink scan: ${label}`, differences(scans.jit[field], scans.aot[field]).length === 0,
+        describeDifference(scans.jit[field], scans.aot[field]));
+    }
   } catch (error) {
     // A probe that threw would otherwise take every comparison already made and the receipt carrying them with it, so the
     // error becomes one more failing row and the receipt is written around it.
