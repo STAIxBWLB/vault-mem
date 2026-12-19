@@ -136,7 +136,7 @@ jobs:
           set -euo pipefail
           case "$(uname -s)-$(uname -m):$TARGET" in
             Darwin-arm64:aarch64-apple-darwin|Linux-x86_64:x86_64-unknown-linux-gnu) ;;
-            *) echo "Runner does not match $TARGET" >&2; exit 1 ;;
+            *) echo "Runner does not match $TARGET. Check the build-executable matrix OS and architecture." >&2; exit 1 ;;
           esac
           version=$(bun -p 'require("./package.json").version')
           name="vmem-v$version-$TARGET"
@@ -148,11 +148,17 @@ jobs:
           shasum -a 256 "$name.tar.gz" > "$name.sha256"
           shasum -a 256 -c "$name.sha256"
           entries=$(tar -tzf "$name.tar.gz")
-          test "$entries" = vmem
+          if [[ "$entries" != vmem ]]; then
+            echo "$name.tar.gz must contain only vmem. Check the tar inputs and macOS metadata settings." >&2
+            exit 1
+          fi
           tar -xzf "$name.tar.gz" -C "$RUNNER_TEMP/extracted"
           cd "$RUNNER_TEMP/extracted"
           actual=$(./vmem --version)
-          test "$actual" = "$version"
+          if [[ "$actual" != "$version" ]]; then
+            echo "Expected vmem $version, got $actual. Check the tag checkout and package.json version." >&2
+            exit 1
+          fi
           mv "$RUNNER_TEMP/probe" .
           ./probe ./vmem
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -278,7 +284,10 @@ jobs:
             dir="$RUNNER_TEMP/executables/vmem-$GITHUB_SHA-$target"
             name="vmem-$RELEASE_TAG-$target"
             # Bind the digest to the expected archive basename as well as its bytes.
-            (cd "$dir" && shasum -a 256 "$name.tar.gz" | diff - "$name.sha256")
+            if ! (cd "$dir" && shasum -a 256 "$name.tar.gz" | diff - "$name.sha256"); then
+              echo "Cannot verify $name.tar.gz against $name.sha256. Check the $target build artifact before retrying." >&2
+              exit 1
+            fi
             assets+=("$dir/$name.tar.gz" "$dir/$name.sha256")
           done
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
