@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- GitHub releases include a standalone `vmem` archive and SHA-256 checksum for macOS arm64 and Linux x64. The compiled CLI registers itself for MCP. Console plugins still use the npm or Suite installation (#455).
 - Requires Bun 1.5.0 or later; CI and `@types/bun` pin 1.5.0, and the declared floor, the `vmem` startup guard and the setup docs move with it (#452).
 - Development: the skills-mine test fixtures pin the capture clock, so the capture store's 90-day retention cannot evict their dated rows (#454).
 

@@ -106,6 +106,64 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  build-executable:
+    name: Build executable (${{ matrix.target }})
+    needs: validate
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.5.0
+      - run: bun install --frozen-lockfile
+      - run: bun scripts/aot-measure.ts --check
+      - name: Build and verify the native archive
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          case "$(uname -s)-$(uname -m):$TARGET" in
+            Darwin-arm64:aarch64-apple-darwin|Linux-x86_64:x86_64-unknown-linux-gnu) ;;
+            *) echo "Runner does not match $TARGET" >&2; exit 1 ;;
+          esac
+          version=$(bun -p 'require("./package.json").version')
+          name="vmem-v$version-$TARGET"
+          mkdir "$RUNNER_TEMP/assets" "$RUNNER_TEMP/extracted"
+          bun build --compile --aot bin/vmem.js src/ui/inbox-worker.ts --asset skills --outfile "$RUNNER_TEMP/vmem"
+          bun build --compile --aot test/compiled-workers.ts src/ui/inbox-worker.ts --outfile "$RUNNER_TEMP/probe"
+          cd "$RUNNER_TEMP/assets"
+          COPYFILE_DISABLE=1 tar -czf "$name.tar.gz" -C "$RUNNER_TEMP" vmem
+          shasum -a 256 "$name.tar.gz" > "$name.sha256"
+          shasum -a 256 -c "$name.sha256"
+          entries=$(tar -tzf "$name.tar.gz")
+          test "$entries" = vmem
+          tar -xzf "$name.tar.gz" -C "$RUNNER_TEMP/extracted"
+          cd "$RUNNER_TEMP/extracted"
+          actual=$(./vmem --version)
+          test "$actual" = "$version"
+          mv "$RUNNER_TEMP/probe" .
+          ./probe ./vmem
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: vmem-${{ github.sha }}-${{ matrix.target }}
+          path: ${{ runner.temp }}/assets/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+          overwrite: true
+
   publish:
     name: Publish approved artifact with npm OIDC
     needs: validate
@@ -159,7 +217,7 @@ jobs:
 
   github-release:
     name: Publish the GitHub release
-    needs: publish
+    needs: [publish, build-executable]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -173,6 +231,10 @@ jobs:
         with:
           name: release-${{ github.sha }}
           path: ${{ runner.temp }}/release-assets
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          pattern: vmem-${{ github.sha }}-*
+          path: ${{ runner.temp }}/executables
       - name: Write release notes and name the validated assets
         env:
           RELEASE_TAG: ${{ github.ref_name }}
@@ -198,6 +260,7 @@ jobs:
             lines.slice(start + 1, end).join('\n').trim(), '',
             '## Install', '', '```', `npm i -g ${pkg.name}@${pkg.version}`, '```', '',
             `Published to npm with provenance through GitHub OIDC trusted publishing. The validated tarball (SHA-256 \`${manifest.sha256}\`) and its manifest (tag, commit, SHA-256) from this run are attached.`,
+            '', 'Each macOS arm64 and Linux x64 archive has a matching SHA-256 checksum file.',
             ...(previous ? ['', `**Full changelog**: https://github.com/${process.env.GITHUB_REPOSITORY}/compare/v${previous}...${process.env.RELEASE_TAG}`] : []),
           ].join('\n');
           writeFileSync(join(process.env.RUNNER_TEMP, 'release-notes.md'), notes + '\n');
@@ -208,14 +271,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
+          set -euo pipefail
           notes="$RUNNER_TEMP/release-notes.md"
+          assets=("$RELEASE_ASSETS.tgz" "$RELEASE_ASSETS.manifest.json")
+          for target in aarch64-apple-darwin x86_64-unknown-linux-gnu; do
+            dir="$RUNNER_TEMP/executables/vmem-$GITHUB_SHA-$target"
+            name="vmem-$RELEASE_TAG-$target"
+            # Bind the digest to the expected archive basename as well as its bytes.
+            (cd "$dir" && shasum -a 256 "$name.tar.gz" | diff - "$name.sha256")
+            assets+=("$dir/$name.tar.gz" "$dir/$name.sha256")
+          done
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" "$RELEASE_ASSETS.tgz" "$RELEASE_ASSETS.manifest.json" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload "$RELEASE_TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
             gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --notes-file "$notes"
           else
-            flags=()
+            flags=(--verify-tag)
             if [ "$RELEASE_PRERELEASE" = "true" ]; then flags+=(--prerelease); fi
-            gh release create "$RELEASE_TAG" "$RELEASE_ASSETS.tgz" "$RELEASE_ASSETS.manifest.json" --repo "$GITHUB_REPOSITORY" --title "$RELEASE_TAG" --notes-file "$notes" --verify-tag "${flags[@]}"
+            gh release create "$RELEASE_TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --title "$RELEASE_TAG" --notes-file "$notes" "${flags[@]}"
           fi
 
   # Re-syncs the family portal; skipped without the token and never fails the release.

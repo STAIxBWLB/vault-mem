@@ -4,7 +4,7 @@ Tag pushes publish through this workflow. The `npm-production` environment (requ
 
 The agent-mem runtime dependency accepts `@staix/agent-mem` in `>=0.33.0 <1.0.0`, with host API 1 checked at load. MCP host setup uses the exact `@staix/agent-hosts` 0.7.0 pin. The CLI output dependency is pinned to `@staix/cli-output` 0.1.6, and the MCP transport to `@staix/mcp-stdio` 1.2.1. CI tests both the lockfile resolution and the latest published version within that range. Installed copies keep their resolved version until updated. Performance and parity evidence name the measured agent-mem version; other versions are covered by the host API gate and CI, not those measurements.
 
-## Validation and artifact
+## Validation and npm artifact
 
 - A deliberate future `v*` tag triggers `.github/workflows/release.yml`. Both Ubuntu and macOS check out the triggering commit, rather than a moving branch.
 - The tag must equal `v` plus `package.json` version. `CHANGELOG.md` must contain the matching `## [VERSION] - YYYY-MM-DD` heading; `Unreleased` cannot authorize a release.
@@ -14,7 +14,18 @@ The agent-mem runtime dependency accepts `@staix/agent-mem` in `>=0.33.0 <1.0.0`
 - Tag validation additionally runs `bun run release:verify` for runtime/method and external-parity evidence freshness and the declared synthetic thresholds. Ordinary PR tests check evidence shape and sample consistency, so routine code edits do not require rerunning the benchmark.
 - Before publication, the job checks artifact hash, embedded package identity and tag/commit binding. Stable versions use the `latest` npm dist-tag; prerelease versions use `next`.
 - Tag validation runs `bun run check-docs --require-fresh`: every document in `docs/verified.json` must be stamped against a main commit with no later change to its described source paths. `bun run check` runs the same checker as a warning only. In a source export without Git metadata, default mode (`allowSourceExport` in `repo-tools.json`) validates the manifest, documents and covered paths, reports a skip and exits 0; `--require-fresh` and `--committed` require a full Git checkout with history. Invalid manifest entries and paths still fail. Use `bun run check-docs --json` for machine-readable evidence or `--committed` to check the manifest and configuration from HEAD.
-- After npm publication succeeds, the `github-release` job (the only job with `contents: write`) checks the same artifact's tag and commit, then creates the GitHub release for the tag with the tarball and manifest attached as `staix-vault-mem-<version>.tgz` and `.manifest.json`. Notes are the version's CHANGELOG section, the install line, the tarball SHA-256 and a compare link from the previous CHANGELOG version. Prereleases are marked prerelease; a rerun replaces the assets and notes of an existing release. A separate `notify-site` job (no permissions, the only job that receives the token) then sends a `product-release` `repository_dispatch` (`product: vmem`, the tag) to STAIxBWLB/agent-hub-site so the portal re-syncs; it is skipped when the `SITE_DISPATCH_TOKEN` secret is not set and a failure does not fail the release.
+
+## Compiled executables and GitHub release
+
+After validation, `build-executable` runs on macOS arm64 (`aarch64-apple-darwin`) and Ubuntu x64 (`x86_64-unknown-linux-gnu`) in parallel with the existing npm publication path. The npm package contains no compiled executable.
+
+1. On each runner, install the frozen dependencies with Bun 1.5.0 and run `bun scripts/aot-measure.ts --check`. A difference between the moved executable and the JIT entry fails that build. Release jobs do not repeat the [performance measurements](evidence/261219-aot-measure.json).
+2. Build `bin/vmem.js` with `--compile --aot --asset skills` and `src/ui/inbox-worker.ts` as the second entry. Check that `vmem-v<version>-<target>.tar.gz` contains only `vmem` and that the extracted executable reports the package version. Run the moved `test/compiled-workers.ts` probe against it to exercise the gitlink scan and the console inbox worker.
+3. Stage each archive with `vmem-v<version>-<target>.sha256`. The checksum line names the archive including `.tar.gz`. See [Compiled executables](../README.md#compiled-executables) for the download check.
+
+`github-release` waits for npm publication and both native builds. It checks the npm manifest's tag and commit and recomputes each archive's SHA-256 line, including its expected filename, before creating or updating the release. It attaches both archive/checksum pairs alongside `staix-vault-mem-<version>.tgz` and `staix-vault-mem-<version>.manifest.json`. If a native build fails after npm publication, rerun the failed jobs without republishing npm.
+
+Only `github-release` has `contents: write`. Notes include the version's CHANGELOG section, the install line, the npm tarball SHA-256 and a compare link from the previous version. Prereleases are marked as such. A rerun replaces the assets and notes. The separate `notify-site` job sends a `product-release` dispatch to STAIxBWLB/agent-hub-site with `product: vmem` and the tag. Only this job receives `SITE_DISPATCH_TOKEN`. Without it the dispatch is skipped, and a dispatch failure does not fail the release.
 
 ## Deployment prerequisites
 
