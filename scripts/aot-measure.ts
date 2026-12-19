@@ -39,9 +39,12 @@ for (let index = 0; index < argv.length; index++) {
 }
 const value = (name: string, fallback: string) => values.get(name)?.[0] ?? fallback;
 const integer = (text: string) => /^\d+$/.test(text) ? Number(text) : Number.NaN;
-const RUNS = integer(value("--runs", "15")), WARMUP = integer(value("--warmup", "2"));
-if (!Number.isSafeInteger(RUNS) || RUNS < 1 || !Number.isSafeInteger(WARMUP) || WARMUP < 0) {
-  refuse("--runs takes a positive integer and --warmup a non-negative integer");
+// #453's Design sets the floor: at least 15 timed runs per operation, so a receipt carries a distribution and not one
+// call. --merge holds a record to the same floor, so a short run cannot be published beside a compliant one.
+const MIN_RUNS = 15;
+const RUNS = integer(value("--runs", String(MIN_RUNS))), WARMUP = integer(value("--warmup", "2"));
+if (!Number.isSafeInteger(RUNS) || RUNS < MIN_RUNS || !Number.isSafeInteger(WARMUP) || WARMUP < 0) {
+  refuse(`--runs takes an integer of at least ${MIN_RUNS}, the floor #453 sets, and --warmup a non-negative integer`);
 }
 const OUT = values.has("--out") ? resolve(value("--out", "")) : undefined;
 const KEEP = values.has("--keep-stage");
@@ -79,8 +82,46 @@ interface PlatformRecord {
   schema: unknown; issue: unknown; platform: string; arch: string; commit: string; bun: string; runs: number; warmup: number;
   fixture: unknown; samples: Record<string, { jit: Record<string, unknown>[]; aot: Record<string, unknown>[] }>;
   mcpSessions: { jit: unknown[]; aot: unknown[] }; gate: Record<string, GateEntry>; summary: unknown;
+  equivalenceHolds: boolean;
 }
 const finite = (value: unknown) => typeof value === "number" && Number.isFinite(value);
+const OUTCOMES = ["works unchanged", "works with a named flag", "needs a code change"];
+const ARMS = ["jit", "plain", "asset"] as const;
+const object = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+const strings = (value: unknown) => Array.isArray(value) && value.every(item => typeof item === "string");
+// AC1, AC2 and AC4 each leave something in a record beyond timings; a merge that took only samples would publish a
+// receipt whose evidence sections are missing. The equivalence verdict is recomputed here, so a record cannot claim
+// that both arms agreed while its own rows say otherwise.
+function evidenceOf(name: string, record: Record<string, unknown>): boolean {
+  const checkAot = record.checkAot as Record<string, unknown> | undefined;
+  if (!checkAot || !object(checkAot) || !Array.isArray(checkAot.findings) || !finite(checkAot.status)) {
+    throw new Error(`${name} carries no bun check --aot result`);
+  }
+  const build = record.build as Record<string, unknown> | undefined;
+  for (const arm of ["plain", "asset"] as const) {
+    const entry = build?.[arm] as Record<string, unknown> | undefined;
+    if (!object(entry) || !finite(entry.status) || !finite(entry.bytes)) throw new Error(`${name} carries no ${arm} build`);
+  }
+  const assumptions = record.assumptions;
+  if (!Array.isArray(assumptions) || assumptions.length === 0) throw new Error(`${name} carries no assumption rows`);
+  for (const row of assumptions) {
+    if (!object(row) || typeof (row as Record<string, unknown>).id !== "string" ||
+      !OUTCOMES.includes(String((row as Record<string, unknown>).outcome))) {
+      throw new Error(`${name} has an assumption row without an id and one of the three outcomes ${OUTCOMES.join(", ")}`);
+    }
+  }
+  const probes = record.probes as Record<string, unknown> | undefined;
+  for (const arm of ARMS) if (!object(probes?.[arm])) throw new Error(`${name} carries no ${arm} probes`);
+  const equivalence = record.equivalence;
+  if (!Array.isArray(equivalence) || equivalence.length === 0 || !equivalence.every(row => {
+    const entry = row as Record<string, unknown>;
+    return object(row) && typeof entry.call === "string" && typeof entry.same === "boolean";
+  })) throw new Error(`${name} carries no equivalence rows with a call and a verdict`);
+  if (!strings(record.drift) || !strings(record.mcpDrift)) throw new Error(`${name} carries no drift and mcpDrift lists`);
+  return (equivalence as { same: boolean }[]).every(row => row.same) &&
+    (record.drift as string[]).length === 0 && (record.mcpDrift as string[]).length === 0;
+}
 function readPlatformRecord(name: string): PlatformRecord {
   const file = resolve(name);
   if (!existsSync(file) || !statSync(file).isFile()) throw new Error(`${name} is not a file`);
@@ -100,7 +141,9 @@ function readPlatformRecord(name: string): PlatformRecord {
   for (const field of ["runs", "warmup"]) {
     if (!Number.isSafeInteger(record[field]) || (record[field] as number) < 0) throw new Error(`${name} has no ${field}`);
   }
-  if ((record.runs as number) < 1) throw new Error(`${name} holds no run: runs is ${String(record.runs)}`);
+  if ((record.runs as number) < MIN_RUNS) {
+    throw new Error(`${name} holds ${String(record.runs)} runs; #453's Design needs at least ${MIN_RUNS} timed runs per operation`);
+  }
   const runs = record.runs as number, samples = record.samples;
   if (!samples || typeof samples !== "object" || Array.isArray(samples)) throw new Error(`${name} has no samples`);
   const timed = Object.keys(samples as Record<string, unknown>);
@@ -156,6 +199,10 @@ function readPlatformRecord(name: string): PlatformRecord {
   for (const field of ["sessions", "startMs", "idleRssMb", "peakRssMb", "searchMs"]) {
     if (!summary.mcp?.[field] || typeof summary.mcp[field] !== "object") throw new Error(`${name} summary.mcp has no ${field}`);
   }
+  const holds = evidenceOf(name, record);
+  if (record.equivalenceHolds !== holds) {
+    throw new Error(`${name} claims equivalenceHolds ${String(record.equivalenceHolds)} but its own rows and drift give ${String(holds)}`);
+  }
   return record as unknown as PlatformRecord;
 }
 if (values.has("--merge")) {
@@ -192,11 +239,15 @@ if (values.has("--merge")) {
     return { ...part, gate, summary };
   });
   const parts = derived as [PlatformRecord, PlatformRecord];
+  // #453's Decisions define the gate as performance plus equivalence, so it cannot be reported met while either
+  // platform's calls drifted; the verdict is the one each record's own rows produced.
+  const holds = parts.every(part => part.equivalenceHolds);
   writeReceipt(OUT, { schema: 1, issue: 453, measuredAt: new Date().toISOString(), commit: first.commit,
     bun: first.bun, runs: first.runs, warmup: first.warmup, fixture: first.fixture,
+    gateBasis: "p50 wall on the gated operations and MCP start to tools/list, plus equivalence on both platforms",
     gate: Object.fromEntries(GATE_OPS.map(op => [op, parts.map(part => ({ platform: id(part), met: part.gate[op]!.met }))])),
-    gateMetEverywhere: Object.fromEntries(GATE_OPS.map(op => [op, parts.every(part => part.gate[op]!.met === true)])),
-    summary: Object.fromEntries(parts.map(part => [id(part), part.summary])), platforms: parts });
+    gateMetEverywhere: Object.fromEntries(GATE_OPS.map(op => [op, holds && parts.every(part => part.gate[op]!.met === true)])),
+    equivalenceHolds: holds, summary: Object.fromEntries(parts.map(part => [id(part), part.summary])), platforms: parts });
   console.log(`merged ${inputs.join(" + ")} into ${OUT}`);
   process.exit(0);
 }
@@ -267,7 +318,10 @@ function buildExecutable(name: string, assets: string[]): { name: string; exe: s
   const result = sh([BUN, "compile", "bin/vmem.js", ...assets, "--outfile", join(buildDir, "vmem")], ROOT);
   const ms = performance.now() - start;
   const output = (result.stdout + result.stderr).split(ROOT).join("<ROOT>").split(stage).join("<STAGE>");
-  if (result.status !== 0) throw new Error(`bun compile (${name}) failed:\n${output}`);
+  if (result.status !== 0) {
+    fail("build", { name, assets, command: `${BUN} compile bin/vmem.js ${assets.join(" ")}`, status: result.status, output, checkAot: check },
+      `bun compile (${name}) failed:\n${output}`);
+  }
   const exe = join(runDir, "vmem");
   renameSync(join(buildDir, "vmem"), exe);
   rmSync(buildDir, { recursive: true, force: true });
@@ -293,7 +347,10 @@ function buildInboxProbe(name: string, assets: string[]): string {
   const buildDir = join(stage, `build-inbox-${name}`), runDir = join(stage, `run-inbox-${name}`);
   mkdirSync(buildDir); mkdirSync(runDir);
   const result = sh([BUN, "compile", inboxProbe, ...assets, "--outfile", join(buildDir, "inbox-probe")], ROOT);
-  if (result.status !== 0) throw new Error(`bun compile (inbox ${name}) failed:\n${(result.stdout + result.stderr).split(ROOT).join("<ROOT>")}`);
+  if (result.status !== 0) {
+    const output = (result.stdout + result.stderr).split(ROOT).join("<ROOT>");
+    fail("build-inbox", { name, assets, status: result.status, output }, `bun compile (inbox ${name}) failed:\n${output}`);
+  }
   const exe = join(runDir, "inbox-probe");
   renameSync(join(buildDir, "inbox-probe"), exe);
   rmSync(buildDir, { recursive: true, force: true });
@@ -674,11 +731,6 @@ function assumptionRows(jit: Probes, plain: Probes, asset: Probes) {
   ];
 }
 
-const check = readCheck();
-const plain = buildExecutable("plain", []);
-const asset = buildExecutable("asset", ["--asset", "skills"]);
-AOT_EXE = plain.exe;
-const fixtures = { jit: fixture("jit", !PROBES), aot: fixture("aot", !PROBES) } as const;
 const bunVersion = sh([BUN, "--version"], ROOT).stdout.trim();
 // A remote mirror carries no .git, so the caller names the commit there.
 const commit = process.env.AOT_MEASURE_COMMIT ?? sh(["git", "rev-parse", "HEAD"], ROOT).stdout.trim();
@@ -687,6 +739,19 @@ const header = { schema: 1, issue: 453, measuredAt: new Date().toISOString(), pl
   cpus: cpus().length, kernel: release(), commit, version: pkg.version, bun: bunVersion, runs: RUNS, warmup: WARMUP,
   fixture: { kind: "synthetic", notes: PROBES ? 0 : NOTES, bodiesPrivate: false, generator: "scripts/aot-measure.ts, note recipe from scripts/release-performance.ts" },
   variants: { jit: "bun --smol bin/vmem.js (the shebang's command)", aot: "bun compile bin/vmem.js, moved out of its build tree" } };
+
+// AC1 asks a blocker to be classified and AC4 a failing call to be named. Both are answers a run gives by stopping, so
+// a stage that stops the run writes what it observed before it throws: the failure is recorded, not only printed.
+function fail(stage: string, detail: Record<string, unknown>, message: string): never {
+  writeReceipt(OUT, { ...header, failure: { stage, at: new Date().toISOString(), ...detail } });
+  throw new Error(message);
+}
+
+const check = readCheck();
+const plain = buildExecutable("plain", []);
+const asset = buildExecutable("asset", ["--asset", "skills"]);
+AOT_EXE = plain.exe;
+const fixtures = { jit: fixture("jit", !PROBES), aot: fixture("aot", !PROBES) } as const;
 
 function brief(row: { id: string }, probes: Probes): string {
   if (row.id === "amem-version") return `agentMem ${String(probes.statusCall.agentMem)} (exit ${String(probes.statusCall.status)})`;
@@ -776,6 +841,7 @@ if (OPS.map(op => op.name).join("\n") !== TIMED_OPS.join("\n")) throw new Error(
 if (OPS.filter(op => op.gated).map(op => op.name).join("\n") !== GATED_OPS.join("\n")) throw new Error("OPS and GATED_OPS disagree");
 const samples: Record<string, Record<Variant, Sample[]>> = {};
 const drift: string[] = [];
+const shown = (text: string) => text.split(ROOT).join("<ROOT>").split(stage).join("<STAGE>");
 for (const op of OPS) {
   samples[op.name] = { jit: [], aot: [] };
   const reference: Partial<Record<Variant, string>> = {};
@@ -783,12 +849,14 @@ for (const op of OPS) {
     const ids = new Map<Variant, string>(), seen = new Map<Variant, Observation>();
     for (const variant of index % 2 === 0 ? VARIANTS : [...VARIANTS].reverse()) {
       const { sample, obs } = measure(variant, fixtures[variant], op.args(index));
-      if (obs.status !== 0) throw new Error(`timed op ${op.name} (${variant}) exited ${obs.status}: ${obs.stderr.slice(0, 300)}`);
-      if (op.name === "stats --json" && pick(obs.stdout, "notes", "total") !== NOTES) throw new Error(`timed op stats saw the wrong note count`);
+      const call = { op: op.name, run: index, variant, command: shown([...command(variant), ...op.args(index)].join(" ")),
+        status: obs.status, stdout: obs.stdout, stderr: obs.stderr, written: obs.written, equivalence, samples };
+      if (obs.status !== 0) fail("timed", call, `timed op ${op.name} (${variant}) exited ${obs.status}: ${obs.stderr.slice(0, 300)}`);
+      if (op.name === "stats --json" && pick(obs.stdout, "notes", "total") !== NOTES) fail("timed", call, `timed op stats saw the wrong note count`);
       // `search --json` prints the hit array itself, not an object around it.
       if (op.name === "search --json") {
         const hits = JSON.parse(obs.stdout) as unknown;
-        if (!Array.isArray(hits) || hits.length === 0) throw new Error(`timed op search saw no hits`);
+        if (!Array.isArray(hits) || hits.length === 0) fail("timed", call, `timed op search saw no hits`);
       }
       // A read op must repeat itself; a write op changes one fresh note per round, so only the round is comparable.
       const key = `${obs.status}\n${obs.stdout}\n${obs.stderr}\n${obs.written.join("\n")}`;
@@ -812,7 +880,8 @@ const mcpReference: Partial<Record<Variant, string>> = {};
 for (let index = 0; index < WARMUP + RUNS; index++) {
   const keys = new Map<Variant, string>();
   for (const variant of index % 2 === 0 ? VARIANTS : [...VARIANTS].reverse()) {
-    const session = await runMcp(variant, fixtures[variant]);
+    const session = await runMcp(variant, fixtures[variant]).catch(error => fail("mcp",
+      { run: index, variant, sessions, mcpDrift }, error instanceof Error ? error.message : String(error)));
     const key = sessionKey(session);
     keys.set(variant, key);
     mcpReference[variant] ??= key;
@@ -826,6 +895,10 @@ for (let index = 0; index < WARMUP + RUNS; index++) {
 // AC5 and AC3: the gate and the statistics, from the one derivation --merge also applies to a record it is given.
 const { gate, summary } = derive(samples, sessions);
 const startChange = gate["mcp start to tools/list"]!.changePct;
+// #453's Decisions define the gate as performance plus equivalence: a timing win beside a call that no longer behaves
+// the same is not the gate met, so the equivalence verdict is stated with it and carried by the receipt.
+const equivalenceHolds = equivalence.every(row => row.same) && drift.length === 0 && mcpDrift.length === 0;
+const gateVerdict = GATE_OPS.every(op => gate[op]!.met === true) && equivalenceHolds;
 
 const report: string[] = [`### ${platform()} ${arch()}`, "",
   `- commit \`${commit}\` (vault-mem ${pkg.version}), Bun ${bunVersion} for both variants, ${cpus().length} CPUs, kernel ${release()}`,
@@ -849,7 +922,8 @@ report.push("", "| MCP over stdio | JIT p50 / p95 | AOT p50 / p95 |", "|---|---|
   mcpRow("idle RSS MiB (300 ms after `tools/list`)", session => session.idleRssMb),
   mcpRow("peak RSS MiB over the session", session => session.peakRssMb),
   mcpRow("`vmem_search` ms (first call excluded, 10 per session)", session => pct(session.searchMs, 50)),
-  "", `MCP start to \`tools/list\` p50 change ${startChange.toFixed(0)}%: ${gate["mcp start to tools/list"]!.met ? "met" : "not met"}.`);
+  "", `MCP start to \`tools/list\` p50 change ${startChange.toFixed(0)}%: ${gate["mcp start to tools/list"]!.met ? "met" : "not met"}.`,
+  `Gate as #453's Decisions define it (p50 wall on the gated operations and MCP start, plus equivalence): ${gateVerdict ? "met" : "not met"}.`);
 report.push("", "Equivalence (exit status, masked stdout and stderr, vault and state files written):", "");
 for (const row of equivalence) report.push(`- \`vmem ${row.call}\`: ${row.same ? "same" : `DIFFERS (${row.detail})`}`);
 report.push(`- MCP sessions, whole masked stdout and stderr: ${mcpDrift.filter(line => line.includes("jit and aot")).length === 0 ? "same" : "DIFFERS"}`,
@@ -865,6 +939,7 @@ console.log(report.join("\n"));
 const receiptSession = ({ transcript, tools, ...session }: McpSession) =>
   ({ ...session, transcriptBytes: transcript.length, toolsBytes: tools.length });
 writeReceipt(OUT, { ...header, ...probes.body, summary, samples, equivalence, gate, drift, mcpDrift,
-  mcpSessions: { jit: sessions.jit.map(receiptSession), aot: sessions.aot.map(receiptSession) },
-  equivalenceHolds: equivalence.every(row => row.same) && drift.length === 0 && mcpDrift.length === 0 });
+  gateBasis: "p50 wall on the gated operations and MCP start to tools/list, plus equivalence",
+  equivalenceHolds,
+  mcpSessions: { jit: sessions.jit.map(receiptSession), aot: sessions.aot.map(receiptSession) } });
 if (existsSync(join(ROOT, "vmem"))) throw new Error("a compiled executable appeared in the package root");

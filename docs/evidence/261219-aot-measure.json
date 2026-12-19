@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "issue": 453,
-  "measuredAt": "2026-12-19T08:26:43.065Z",
+  "measuredAt": "2026-12-19T08:46:12.971Z",
   "commit": "cf23c3ec9a0514e3c855ae865cfa100fad0006fc",
   "bun": "1.5.0",
   "runs": 15,
@@ -12,6 +12,7 @@
     "bodiesPrivate": false,
     "generator": "scripts/aot-measure.ts, note recipe from scripts/release-performance.ts"
   },
+  "gateBasis": "p50 wall on the gated operations and MCP start to tools/list, plus equivalence on both platforms",
   "gate": {
     "--version": [
       {
@@ -82,6 +83,7 @@
     "patch --json": false,
     "mcp start to tools/list": true
   },
+  "equivalenceHolds": true,
   "summary": {
     "darwin arm64": {
       "cli": {
