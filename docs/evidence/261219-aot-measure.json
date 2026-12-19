@@ -1,0 +1,5289 @@
+{
+  "schema": 1,
+  "issue": 453,
+  "measuredAt": "2026-12-19T07:13:37.502Z",
+  "commit": "515aed04396570e252c099a6b4f5f00191f365b5",
+  "bun": "1.5.0",
+  "runs": 15,
+  "warmup": 2,
+  "fixture": {
+    "kind": "synthetic",
+    "notes": 5000,
+    "bodiesPrivate": false,
+    "generator": "scripts/aot-measure.ts, note recipe from scripts/release-performance.ts"
+  },
+  "gate": {
+    "--version": [
+      {
+        "platform": "darwin arm64",
+        "met": null
+      },
+      {
+        "platform": "linux x64",
+        "met": null
+      }
+    ],
+    "search --json": [
+      {
+        "platform": "darwin arm64",
+        "met": true
+      },
+      {
+        "platform": "linux x64",
+        "met": true
+      }
+    ],
+    "show": [
+      {
+        "platform": "darwin arm64",
+        "met": true
+      },
+      {
+        "platform": "linux x64",
+        "met": true
+      }
+    ],
+    "stats --json": [
+      {
+        "platform": "darwin arm64",
+        "met": null
+      },
+      {
+        "platform": "linux x64",
+        "met": null
+      }
+    ],
+    "patch --json": [
+      {
+        "platform": "darwin arm64",
+        "met": null
+      },
+      {
+        "platform": "linux x64",
+        "met": null
+      }
+    ],
+    "mcp start to tools/list": [
+      {
+        "platform": "darwin arm64",
+        "met": true
+      },
+      {
+        "platform": "linux x64",
+        "met": true
+      }
+    ]
+  },
+  "gateMetEverywhere": {
+    "--version": false,
+    "search --json": true,
+    "show": true,
+    "stats --json": false,
+    "patch --json": false,
+    "mcp start to tools/list": true
+  },
+  "platforms": [
+    {
+      "schema": 1,
+      "issue": 453,
+      "measuredAt": "2026-12-19T07:11:43.952Z",
+      "platform": "darwin",
+      "arch": "arm64",
+      "cpus": 18,
+      "kernel": "27.2.0",
+      "commit": "515aed04396570e252c099a6b4f5f00191f365b5",
+      "version": "0.25.0",
+      "bun": "1.5.0",
+      "runs": 15,
+      "warmup": 2,
+      "fixture": {
+        "kind": "synthetic",
+        "notes": 5000,
+        "bodiesPrivate": false,
+        "generator": "scripts/aot-measure.ts, note recipe from scripts/release-performance.ts"
+      },
+      "variants": {
+        "jit": "bun --smol bin/vmem.js (the shebang's command)",
+        "aot": "bun compile bin/vmem.js, moved out of its build tree"
+      },
+      "checkAot": {
+        "status": 0,
+        "exit": 0,
+        "findings": [
+          {
+            "code": "TS100173",
+            "severity": "warning",
+            "count": 1,
+            "files": [
+              "node_modules/.bun/@staix+agent-mem@0.44.0/node_modules/@staix/agent-mem/src/hooks.ts"
+            ],
+            "example": "This looks for \"node_modules/.bun/@staix+agent-mem@0.44.0/node_modules/@staix/agent-mem/src/session-brief-worker.ts\" on disk, and once the program is moved, there is nothing there. Ship it next to the executable and find it through process.execPath",
+            "class": "fixable in source",
+            "because": "in @staix/agent-mem, not here: its hooks worker must ship beside the executable and be found through process.execPath; it is not on the measured paths"
+          },
+          {
+            "code": "TS100175",
+            "severity": "warning",
+            "count": 1,
+            "files": [
+              "node_modules/.bun/@staix+agent-mem@0.44.0/node_modules/@staix/agent-mem/src/sync-placement-writer-context.ts"
+            ],
+            "example": "This passes \"node_modules/.bun/@staix+agent-mem@0.44.0/node_modules/@staix/agent-mem\" on to code that may list or read its contents, but the executable contains only some of its files. Once the executable is moved, the others are missing. Embed the folder with --asset node_modules/.bun/@staix+agent-mem@0.44.0/node_modules/@staix/agent-mem",
+            "class": "needs a build flag",
+            "because": "`--asset node_modules/.bun/@staix+agent-mem@<version>/node_modules/@staix/agent-mem` embeds the folder agent-mem lists at run time; a dependency finding, reached only on the amem paths"
+          },
+          {
+            "code": "TS100058",
+            "severity": "warning",
+            "count": 6,
+            "files": [
+              "src/config.ts",
+              "src/log-filter.ts",
+              "src/pii.ts",
+              "src/skills-mine.ts"
+            ],
+            "example": "the pattern of this regular expression isn't a constant, so it may be compiled when the program runs",
+            "class": "fixable in source",
+            "because": "build the pattern from a constant, or precompile it; the run-time RegExp constructor works and does not block the build"
+          },
+          {
+            "code": "TS100098",
+            "severity": "warning",
+            "count": 30,
+            "files": [
+              "src/skills-install.ts"
+            ],
+            "example": "This reads \"skills/_shared/vault-adapter.md\", but the executable has no file at that path. Embed it with --asset skills/_shared/vault-adapter.md",
+            "class": "needs a build flag",
+            "because": "`--asset skills` embeds the read paths; measured: `skills export` installs 14 skills from that build and 0 from the plain one"
+          }
+        ],
+        "output": "node_modules/.bun/@staix+agent-mem@0.44.0/node_modules/@staix/agent-mem/src/hooks.ts(198,58): warning TS100173: This looks for \"node_modules/.bun/@staix+agent-mem@0.44.0/node_modules/@staix/agent-mem/src/session-brief-worker.ts\" on disk, and once the program is moved, there is nothing there. Ship it next to the executable and find it through process.execPath\nnode_modules/.bun/@staix+agent-mem@0.44.0/node_modules/@staix/agent-mem/src/sync-placement-writer-context.ts(242,54): warning TS100175: This passes \"node_modules/.bun/@staix+agent-mem@0.44.0/node_modules/@staix/agent-mem\" on to code that may list or read its contents, but the executable contains only some of its files. Once the executable is moved, the others are missing. Embed the folder with --asset node_modules/.bun/@staix+agent-mem@0.44.0/node_modules/@staix/agent-mem\nsrc/config.ts(117,17): warning TS100058: the pattern of this regular expression isn't a constant, so it may be compiled when the program runs\nsrc/log-filter.ts(35,64): warning TS100058: the pattern of this regular expression isn't a constant, so it may be compiled when the program runs\nsrc/pii.ts(97,15): warning TS100058: the pattern of this regular expression isn't a constant, so it may be compiled when the program runs\nsrc/pii.ts(98,52): warning TS100058: the pattern of this regular expression isn't a constant, so it may be compiled when the program runs\nsrc/skills-install.ts(22,23): warning TS100098: This reads \"skills/_shared/vault-adapter.md\", but the executable has no file at that path. Embed it with --asset skills/_shared/vault-adapter.md\nsrc/skills-install.ts(22,23): warning TS100098: This reads \"skills/skill-mine\", but the executable has no file at that path. Embed it with --asset skills/skill-mine\nsrc/skills-install.ts(22,23): warning TS100098: This reads \"skills/vault-connect\", but the executable has no file at that path. Embed it with --asset skills/vault-connect\nsrc/skills-install.ts(22,23): warning TS100098: This reads \"skills/vault-enrich\", but the executable has no file at that path. Embed it with --asset skills/vault-enrich\nsrc/skills-install.ts(22,23): warning TS100098: This reads \"skills/vault-extract\", but the executable has no file at that path. Embed it with --asset skills/vault-extract\nsrc/skills-install.ts(22,23): warning TS100098: This reads \"skills/vault-graph\", but the executable has no file at that path. Embed it with --asset skills/vault-graph\nsrc/skills-install.ts(22,23): warning TS100098: This reads \"skills/vault-learn\", but the executable has no file at that path. Embed it with --asset skills/vault-learn\nsrc/skills-install.ts(22,23): warning TS100098: This reads \"skills/vault-lint\", but the executable has no file at that path. Embed it with --asset skills/vault-lint\nsrc/skills-install.ts(22,23): warning TS100098: This reads \"skills/vault-refactor\", but the executable has no file at that path. Embed it with --asset skills/vault-refactor\nsrc/skills-install.ts(22,23): warning TS100098: This reads \"skills/vault-remember\", but the executable has no file at that path. Embed it with --asset skills/vault-remember\nsrc/skills-install.ts(22,23): warning TS100098: This reads \"skills/vault-rethink\", but the executable has no file at that path. Embed it with --asset skills/vault-rethink\nsrc/skills-install.ts(22,23): warning TS100098: This reads \"skills/vault-stats\", but the executable has no file at that path. Embed it with --asset skills/vault-stats\nsrc/skills-install.ts(22,23): warning TS100098: This reads \"skills/vault-sync\", but the executable has no file at that path. Embed it with --asset skills/vault-sync\nsrc/skills-install.ts(22,23): warning TS100098: This reads \"skills/vault-update\", but the executable has no file at that path. Embed it with --asset skills/vault-update\nsrc/skills-install.ts(22,23): warning TS100098: This reads \"skills/vmem-status\", but the executable has no file at that path. Embed it with --asset skills/vmem-status\nsrc/skills-install.ts(29,52): warning TS100098: This reads \"skills/_shared/vault-adapter.md\", but the executable has no file at that path. Embed it with --asset skills/_shared/vault-adapter.md\nsrc/skills-install.ts(39,33): warning TS100098: This reads \"skills/skill-mine\", but the executable has no file at that path. Embed it with --asset skills/skill-mine\nsrc/skills-install.ts(39,33): warning TS100098: This reads \"skills/vault-connect\", but the executable has no file at that path. Embed it with --asset skills/vault-connect\nsrc/skills-install.ts(39,33): warning TS100098: This reads \"skills/vault-enrich\", but the executable has no file at that path. Embed it with --asset skills/vault-enrich\nsrc/skills-install.ts(39,33): warning TS100098: This reads \"skills/vault-extract\", but the executable has no file at that path. Embed it with --asset skills/vault-extract\nsrc/skills-install.ts(39,33): warning TS100098: This reads \"skills/vault-graph\", but the executable has no file at that path. Embed it with --asset skills/vault-graph\nsrc/skills-install.ts(39,33): warning TS100098: This reads \"skills/vault-learn\", but the executable has no file at that path. Embed it with --asset skills/vault-learn\nsrc/skills-install.ts(39,33): warning TS100098: This reads \"skills/vault-lint\", but the executable has no file at that path. Embed it with --asset skills/vault-lint\nsrc/skills-install.ts(39,33): warning TS100098: This reads \"skills/vault-refactor\", but the executable has no file at that path. Embed it with --asset skills/vault-refactor\nsrc/skills-install.ts(39,33): warning TS100098: This reads \"skills/vault-remember\", but the executable has no file at that path. Embed it with --asset skills/vault-remember\nsrc/skills-install.ts(39,33): warning TS100098: This reads \"skills/vault-rethink\", but the executable has no file at that path. Embed it with --asset skills/vault-rethink\nsrc/skills-install.ts(39,33): warning TS100098: This reads \"skills/vault-stats\", but the executable has no file at that path. Embed it with --asset skills/vault-stats\nsrc/skills-install.ts(39,33): warning TS100098: This reads \"skills/vault-sync\", but the executable has no file at that path. Embed it with --asset skills/vault-sync\nsrc/skills-install.ts(39,33): warning TS100098: This reads \"skills/vault-update\", but the executable has no file at that path. Embed it with --asset skills/vault-update\nsrc/skills-install.ts(39,33): warning TS100098: This reads \"skills/vmem-status\", but the executable has no file at that path. Embed it with --asset skills/vmem-status\nsrc/skills-mine.ts(120,33): warning TS100058: the pattern of this regular expression isn't a constant, so it may be compiled when the program runs\nsrc/skills-mine.ts(135,70): warning TS100058: the pattern of this regular expression isn't a constant, so it may be compiled when the program runs\nAOT: GetTypedArrayElement, operand 1: OperandTypeMismatch: it is undefined|i32, and number is taken\nAOT: GetTypedArrayElement, operand 1: OperandTypeMismatch: it is undefined|i32, and number is taken\n             note  2 regular expressions in @staix/agent-mem are compiled at run time\n                   4 regular expressions in @staix/mcp-stdio are compiled at run time (--explain lists them)\n✓ No type errors in 341 files, 62,266 lines, 25.9k lines/s, 11 files compiled without types\n",
+        "totalLines": 38
+      },
+      "build": {
+        "plain": {
+          "name": "plain",
+          "exe": "/private/var/folders/qn/v82hvrgn0w76wsnd3y3v597m0000gn/T/vmem-aot-stage-ATbOYW/run-plain/vmem",
+          "bytes": 76371298,
+          "ms": 2393.906083,
+          "status": 0,
+          "output": "  [147ms]  bundle  341 modules\n  [380ms]   check  62,266 lines  11 files compiled without types\n  [1.85s] compile  <STAGE>/build-plain/vmem  76.4 MB  26.1k lines/s\n         build id  15a32e6034165bb6c92c4af4fc0f4289\nAOT: GetTypedArrayElement, operand 1: OperandTypeMismatch: it is undefined|i32, and number is taken\nAOT: GetTypedArrayElement, operand 1: OperandTypeMismatch: it is undefined|i32, and number is taken\n198 |     const child = Bun.spawn([process.execPath, \"--smol\", fileURLToPath(new URL(\"./session-brief-worker.ts\", import.meta.url))],\n                                                               ^\nwarn: TS100173: This looks for \"node_modules/.bun/@staix+agent-mem@0.44.0/node_modules/@staix/agent-mem/src/session-brief-worker.ts\" on disk, and once the program is moved, there is nothing there. Ship it next to the executable and find it through process.execPath\n   at <ROOT>/node_modules/.bun/@staix+agent-mem@0.44.0/node_modules/@staix/agent-mem/src/hooks.ts:198:58\n\n242 |       context ??= activePlacementWriterContext(base, ownRoot);\n                                                           ^\nwarn: TS100175: This passes \"node_modules/.bun/@staix+agent-mem@0.44.0/node_modules/@staix/agent-mem\" on to code that may list or read its contents, but the executable contains only some of its files. Once the executable is moved, the others are missing. Embed the folder with --asset node_modules/.bun/@staix+agent-mem@0.44.0/node_modules/@staix/agent-mem\n   at <ROOT>/node_modules/.bun/@staix+agent-mem@0.44.0/node_modules/@staix/agent-mem/src/sync-placement-writer-context.ts:242:54\n\n117 |       try { new RegExp(regex, \"u\"); } catch { throw new Error(`vault.pii.patterns.${name}: invalid regular expression`); }\n                      ^\nwarn: TS100058: the pattern of this regular expression isn't a constant, so it may be compiled when the program runs\n   at <ROOT>/src/config.ts:117:17\n\n35 |     const matcher = expression === undefined ? undefined : new RegExp(`^(?:${expression})$`, \"u\");\n                                                                    ^\nwarn: TS100058: the pattern of this regular expression isn't a constant, so it may be compiled when the program runs\n   at <ROOT>/src/log-filter.ts:35:64\n\n97 |     try { new RegExp(p.regex, p.flags); } catch { out.push({ label: p.name, action: \"deny\", invalid: true, matches: () => [], detect: () => true }); continue; }\n                   ^\nwarn: TS100058: the pattern of this regular expression isn't a constant, so it may be compiled when the program runs\n   at <ROOT>/src/pii.ts:97:15\n\n98 |     out.push(regexRule(p.name, p.action, () => new RegExp(p.regex, `${p.flags}g`), v => m.allow.some(a => a.toLowerCase() === v.toLowerCase())));\n                                                        ^\nwarn: TS100058: the pattern of this regular expression isn't a constant, so it may be compiled when the program runs\n   at <ROOT>/src/pii.ts:98:52\n\n22 |   try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }\n                           ^\nwarn: TS100098: This reads \"skills/_shared/vault-adapter.md\", but the executable has no file at that path. Embed it with --asset skills/_shared/vault-adapter.md\n   at <ROOT>/src/skills-install.ts:22:23\n\n22 |   try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }\n                           ^\nwarn: TS100098: This reads \"skills/skill-mine\", but the executable has no file at that path. Embed it with --asset skills/skill-mine\n   at <ROOT>/src/skills-install.ts:22:23\n\n22 |   try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }\n                           ^\nwarn: TS100098: This reads \"skills/vault-connect\", but the executable has no file at that path. Embed it with --asset skills/vault-connect\n   at <ROOT>/src/skills-install.ts:22:23\n\n22 |   try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }\n                           ^\nwarn: TS100098: This reads \"skills/vault-enrich\", but the executable has no file at that path. Embed it with --asset skills/vault-enrich\n   at <ROOT>/src/skills-install.ts:22:23\n\n22 |   try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }\n                           ^\nwarn: TS100098: This reads \"skills/vault-extract\", but the executable has no file at that path. Embed it with --asset skills/vault-extract\n   at <ROOT>/src/skills-install.ts:22:23\n\n22 |   try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }\n                           ^\nwarn: TS100098: This reads \"skills/vault-graph\", but the executable has no file at that path. Embed it with --asset skills/vault-graph\n   at <ROOT>/src/skills-install.ts:22:23\n\n22 |   try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }\n                           ^\nwarn: TS100098: This reads \"skills/vault-learn\", but the executable has no file at that path. Embed it with --asset skills/vault-learn\n   at <ROOT>/src/skills-install.ts:22:23\n\n22 |   try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }\n                           ^\nwarn: TS100098: This reads \"skills/vault-lint\", but the executable has no file at that path. Embed it with --asset skills/vault-lint\n   at <ROOT>/src/skills-install.ts:22:23\n\n22 |   try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }\n                           ^\nwarn: TS100098: This reads \"skills/vault-refactor\", but the executable has no file at that path. Embed it with --asset skills/vault-refactor\n   at <ROOT>/src/skills-install.ts:22:23\n\n22 |   try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }\n                           ^\nwarn: TS100098: This reads \"skills/vault-remember\", but the executable has no file at that path. Embed it with --asset skills/vault-remember\n   at <ROOT>/src/skills-install.ts:22:23\n\n22 |   try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }\n                           ^\nwarn: TS100098: This reads \"skills/vault-rethink\", but the executable has no file at that path. Embed it with --asset skills/vault-rethink\n   at <ROOT>/src/skills-install.ts:22:23\n\n22 |   try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }\n                           ^\nwarn: TS100098: This reads \"skills/vault-stats\", but the executable has no file at that path. Embed it with --asset skills/vault-stats\n   at <ROOT>/src/skills-install.ts:22:23\n\n22 |   try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }\n                           ^\nwarn: TS100098: This reads \"skills/vault-sync\", but the executable has no file at that path. Embed it with --asset skills/vault-sync\n   at <ROOT>/src/skills-install.ts:22:23\n\n22 |   try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }\n                           ^\nwarn: TS100098: This reads \"skills/vault-update\", but the executable has no file at that path. Embed it with --asset skills/vault-update\n   at <ROOT>/src/skills-install.ts:22:23\n\n22 |   try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }\n                           ^\nwarn: TS100098: This reads \"skills/vmem-status\", but the executable has no file at that path. Embed it with --asset skills/vmem-status\n   at <ROOT>/src/skills-install.ts:22:23\n\n29 |     const after = fstatSync(fd), named = lstatSync(file);\n                                                        ^\nwarn: TS100098: This reads \"skills/_shared/vault-adapter.md\", but the executable has no file at that path. Embed it with --asset skills/_shared/vault-adapter.md\n   at <ROOT>/src/skills-install.ts:29:52\n\n39 |     const entries = opendirSync(dir); let children = 0;\n                                     ^\nwarn: TS100098: This reads \"skills/skill-mine\", but the executable has no file at that path. Embed it with --asset skills/skill-mine\n   at <ROOT>/src/skills-install.ts:39:33\n\n39 |     const entries = opendirSync(dir); let children = 0;\n                                     ^\nwarn: TS100098: This reads \"skills/vault-connect\", but the executable has no file at that path. Embed it with --asset skills/vault-connect\n   at <ROOT>/src/skills-install.ts:39:33\n\n39 |     const entries = opendirSync(dir); let children = 0;\n                                     ^\nwarn: TS100098: This reads \"skills/vault-enrich\", but the executable has no file at that path. Embed it with --asset skills/vault-enrich\n   at <ROOT>/src/skills-install.ts:39:33\n\n39 |     const entries = opendirSync(dir); let children = 0;\n                                     ^\nwarn: TS100098: This reads \"skills/vault-extract\", but the executable has no file at that path. Embed it with --asset skills/vault-extract\n   at <ROOT>/src/skills-install.ts:39:33\n\n39 |     const entries = opendirSync(dir); let children = 0;\n                                     ^\nwarn: TS100098: This reads \"skills/vault-graph\", but the executable has no file at that path. Embed it with --asset skills/vault-graph\n   at <ROOT>/src/skills-install.ts:39:33\n\n39 |     const entries = opendirSync(dir); let children = 0;\n                                     ^\nwarn: TS100098: This reads \"skills/vault-learn\", but the executable has no file at that path. Embed it with --asset skills/vault-learn\n   at <ROOT>/src/skills-install.ts:39:33\n\n39 |     const entries = opendirSync(dir); let children = 0;\n                                     ^\nwarn: TS100098: This reads \"skills/vault-lint\", but the executable has no file at that path. Embed it with --asset skills/vault-lint\n   at <ROOT>/src/skills-install.ts:39:33\n\n39 |     const entries = opendirSync(dir); let children = 0;\n                                     ^\nwarn: TS100098: This reads \"skills/vault-refactor\", but the executable has no file at that path. Embed it with --asset skills/vault-refactor\n   at <ROOT>/src/skills-install.ts:39:33\n\n39 |     const entries = opendirSync(dir); let children = 0;\n                                     ^\nwarn: TS100098: This reads \"skills/vault-remember\", but the executable has no file at that path. Embed it with --asset skills/vault-remember\n   at <ROOT>/src/skills-install.ts:39:33\n\n39 |     const entries = opendirSync(dir); let children = 0;\n                                     ^\nwarn: TS100098: This reads \"skills/vault-rethink\", but the executable has no file at that path. Embed it with --asset skills/vault-rethink\n   at <ROOT>/src/skills-install.ts:39:33\n\n39 |     const entries = opendirSync(dir); let children = 0;\n                                     ^\nwarn: TS100098: This reads \"skills/vault-stats\", but the executable has no file at that path. Embed it with --asset skills/vault-stats\n   at <ROOT>/src/skills-install.ts:39:33\n\n39 |     const entries = opendirSync(dir); let children = 0;\n                                     ^\nwarn: TS100098: This reads \"skills/vault-sync\", but the executable has no file at that path. Embed it with --asset skills/vault-sync\n   at <ROOT>/src/skills-install.ts:39:33\n\n39 |     const entries = opendirSync(dir); let children = 0;\n                                     ^\nwarn: TS100098: This reads \"skills/vault-update\", but the executable has no file at that path. Embed it with --asset skills/vault-update\n   at <ROOT>/src/skills-install.ts:39:33\n\n39 |     const entries = opendirSync(dir); let children = 0;\n                                     ^\nwarn: TS100098: This reads \"skills/vmem-status\", but the executable has no file at that path. Embed it with --asset skills/vmem-status\n   at <ROOT>/src/skills-install.ts:39:33\n\n120 |     masked = masked.replace(new RegExp(literal, isAscii(name) ? \"gi\" : \"g\"), \"[PERSON]\");\n                                      ^\nwarn: TS100058: the pattern of this regular expression isn't a constant, so it may be compiled when the program runs\n   at <ROOT>/src/skills-mine.ts:120:33\n\n135 |   for (const pattern of patterns) if (pattern) out = out.replace(new RegExp(pattern, \"gi\"), \"[PII]\");\n                                                                           ^\nwarn: TS100058: the pattern of this regular expression isn't a constant, so it may be compiled when the program runs\n   at <ROOT>/src/skills-mine.ts:135:70\n             note  2 regular expressions in @staix/agent-mem are compiled at run time\n                   4 regular expressions in @staix/mcp-stdio are compiled at run time (--explain lists them)\n"
+        },
+        "asset": {
+          "name": "asset",
+          "exe": "/private/var/folders/qn/v82hvrgn0w76wsnd3y3v597m0000gn/T/vmem-aot-stage-ATbOYW/run-asset/vmem",
+          "bytes": 76734562,
+          "ms": 2215.5617090000005,
+          "status": 0,
+          "output": "  [144ms]  bundle  341 modules\n  [375ms]   check  62,266 lines  11 files compiled without types\n  [1.68s] compile  <STAGE>/build-asset/vmem  76.7 MB  28.3k lines/s\n         build id  9c77f11b3db09418a1d3904fdbd834c0\nAOT: GetTypedArrayElement, operand 1: OperandTypeMismatch: it is undefined|i32, and number is taken\nAOT: GetTypedArrayElement, operand 1: OperandTypeMismatch: it is undefined|i32, and number is taken\n198 |     const child = Bun.spawn([process.execPath, \"--smol\", fileURLToPath(new URL(\"./session-brief-worker.ts\", import.meta.url))],\n                                                               ^\nwarn: TS100173: This looks for \"node_modules/.bun/@staix+agent-mem@0.44.0/node_modules/@staix/agent-mem/src/session-brief-worker.ts\" on disk, and once the program is moved, there is nothing there. Ship it next to the executable and find it through process.execPath\n   at <ROOT>/node_modules/.bun/@staix+agent-mem@0.44.0/node_modules/@staix/agent-mem/src/hooks.ts:198:58\n\n242 |       context ??= activePlacementWriterContext(base, ownRoot);\n                                                           ^\nwarn: TS100175: This passes \"node_modules/.bun/@staix+agent-mem@0.44.0/node_modules/@staix/agent-mem\" on to code that may list or read its contents, but the executable contains only some of its files. Once the executable is moved, the others are missing. Embed the folder with --asset node_modules/.bun/@staix+agent-mem@0.44.0/node_modules/@staix/agent-mem\n   at <ROOT>/node_modules/.bun/@staix+agent-mem@0.44.0/node_modules/@staix/agent-mem/src/sync-placement-writer-context.ts:242:54\n\n117 |       try { new RegExp(regex, \"u\"); } catch { throw new Error(`vault.pii.patterns.${name}: invalid regular expression`); }\n                      ^\nwarn: TS100058: the pattern of this regular expression isn't a constant, so it may be compiled when the program runs\n   at <ROOT>/src/config.ts:117:17\n\n35 |     const matcher = expression === undefined ? undefined : new RegExp(`^(?:${expression})$`, \"u\");\n                                                                    ^\nwarn: TS100058: the pattern of this regular expression isn't a constant, so it may be compiled when the program runs\n   at <ROOT>/src/log-filter.ts:35:64\n\n97 |     try { new RegExp(p.regex, p.flags); } catch { out.push({ label: p.name, action: \"deny\", invalid: true, matches: () => [], detect: () => true }); continue; }\n                   ^\nwarn: TS100058: the pattern of this regular expression isn't a constant, so it may be compiled when the program runs\n   at <ROOT>/src/pii.ts:97:15\n\n98 |     out.push(regexRule(p.name, p.action, () => new RegExp(p.regex, `${p.flags}g`), v => m.allow.some(a => a.toLowerCase() === v.toLowerCase())));\n                                                        ^\nwarn: TS100058: the pattern of this regular expression isn't a constant, so it may be compiled when the program runs\n   at <ROOT>/src/pii.ts:98:52\n\n120 |     masked = masked.replace(new RegExp(literal, isAscii(name) ? \"gi\" : \"g\"), \"[PERSON]\");\n                                      ^\nwarn: TS100058: the pattern of this regular expression isn't a constant, so it may be compiled when the program runs\n   at <ROOT>/src/skills-mine.ts:120:33\n\n135 |   for (const pattern of patterns) if (pattern) out = out.replace(new RegExp(pattern, \"gi\"), \"[PII]\");\n                                                                           ^\nwarn: TS100058: the pattern of this regular expression isn't a constant, so it may be compiled when the program runs\n   at <ROOT>/src/skills-mine.ts:135:70\n             note  2 regular expressions in @staix/agent-mem are compiled at run time\n                   4 regular expressions in @staix/mcp-stdio are compiled at run time (--explain lists them)\n"
+        }
+      },
+      "assumptions": [
+        {
+          "id": "amem-version",
+          "item": "agent-mem resolved at load: src/platform.ts:4 -> createRequire(import.meta.url).resolve(\"@staix/agent-mem/platform\") (src/amem/host-api.ts:18)",
+          "plain": {
+            "statusCall": {
+              "status": 0,
+              "agentMem": "0.44.0"
+            },
+            "setup": {
+              "status": 0,
+              "entryCommand": "<STAGE>/run-plain/vmem",
+              "entryArgs": [
+                "--smol",
+                "/$bunfs/_.._/_.._/bin/vmem.js",
+                "mcp"
+              ],
+              "consoleModule": "/$bunfs/_.._/_.._/src/ui/plugin.ts",
+              "consoleChange": "refused",
+              "skills": {
+                "install": 0,
+                "refused": 14,
+                "first": "packaged skill vault-connect is unavailable or invalid; reinstall a complete vmem package"
+              }
+            },
+            "skills": {
+              "status": 1,
+              "install": 0,
+              "refused": 14,
+              "first": "packaged skill vault-connect is unavailable or invalid; reinstall a complete vmem package"
+            },
+            "spec": {
+              "status": 1,
+              "ok": false,
+              "codes": [
+                "IO"
+              ]
+            }
+          },
+          "asset": {
+            "statusCall": {
+              "status": 0,
+              "agentMem": "0.44.0"
+            },
+            "setup": {
+              "status": 0,
+              "entryCommand": "<STAGE>/run-asset/vmem",
+              "entryArgs": [
+                "--smol",
+                "/$bunfs/root/bin/vmem.js",
+                "mcp"
+              ],
+              "consoleModule": "/$bunfs/root/src/ui/plugin.ts",
+              "consoleChange": "refused",
+              "skills": {
+                "install": 14,
+                "refused": 0
+              }
+            },
+            "skills": {
+              "status": 0,
+              "install": 14,
+              "refused": 0
+            },
+            "spec": {
+              "status": 1,
+              "ok": false,
+              "codes": [
+                "IO"
+              ]
+            }
+          },
+          "signal": "status --json agentMem.version",
+          "outcome": "works unchanged"
+        },
+        {
+          "id": "own-root-entry",
+          "item": "OWN_ROOT from import.meta.url: src/setup.ts:62 OWN_ROOT, :69 defaultEntry() writes the MCP entry",
+          "plain": {
+            "statusCall": {
+              "status": 0,
+              "agentMem": "0.44.0"
+            },
+            "setup": {
+              "status": 0,
+              "entryCommand": "<STAGE>/run-plain/vmem",
+              "entryArgs": [
+                "--smol",
+                "/$bunfs/_.._/_.._/bin/vmem.js",
+                "mcp"
+              ],
+              "consoleModule": "/$bunfs/_.._/_.._/src/ui/plugin.ts",
+              "consoleChange": "refused",
+              "skills": {
+                "install": 0,
+                "refused": 14,
+                "first": "packaged skill vault-connect is unavailable or invalid; reinstall a complete vmem package"
+              }
+            },
+            "skills": {
+              "status": 1,
+              "install": 0,
+              "refused": 14,
+              "first": "packaged skill vault-connect is unavailable or invalid; reinstall a complete vmem package"
+            },
+            "spec": {
+              "status": 1,
+              "ok": false,
+              "codes": [
+                "IO"
+              ]
+            }
+          },
+          "asset": {
+            "statusCall": {
+              "status": 0,
+              "agentMem": "0.44.0"
+            },
+            "setup": {
+              "status": 0,
+              "entryCommand": "<STAGE>/run-asset/vmem",
+              "entryArgs": [
+                "--smol",
+                "/$bunfs/root/bin/vmem.js",
+                "mcp"
+              ],
+              "consoleModule": "/$bunfs/root/src/ui/plugin.ts",
+              "consoleChange": "refused",
+              "skills": {
+                "install": 14,
+                "refused": 0
+              }
+            },
+            "skills": {
+              "status": 0,
+              "install": 14,
+              "refused": 0
+            },
+            "spec": {
+              "status": 1,
+              "ok": false,
+              "codes": [
+                "IO"
+              ]
+            }
+          },
+          "signal": "setup codex --json entry.args",
+          "outcome": "needs a code change"
+        },
+        {
+          "id": "own-root-console",
+          "item": "OWN_ROOT from import.meta.url: src/setup.ts:193 consoleManifest(), :203 plugin module path, hashed from disk",
+          "plain": {
+            "statusCall": {
+              "status": 0,
+              "agentMem": "0.44.0"
+            },
+            "setup": {
+              "status": 0,
+              "entryCommand": "<STAGE>/run-plain/vmem",
+              "entryArgs": [
+                "--smol",
+                "/$bunfs/_.._/_.._/bin/vmem.js",
+                "mcp"
+              ],
+              "consoleModule": "/$bunfs/_.._/_.._/src/ui/plugin.ts",
+              "consoleChange": "refused",
+              "skills": {
+                "install": 0,
+                "refused": 14,
+                "first": "packaged skill vault-connect is unavailable or invalid; reinstall a complete vmem package"
+              }
+            },
+            "skills": {
+              "status": 1,
+              "install": 0,
+              "refused": 14,
+              "first": "packaged skill vault-connect is unavailable or invalid; reinstall a complete vmem package"
+            },
+            "spec": {
+              "status": 1,
+              "ok": false,
+              "codes": [
+                "IO"
+              ]
+            }
+          },
+          "asset": {
+            "statusCall": {
+              "status": 0,
+              "agentMem": "0.44.0"
+            },
+            "setup": {
+              "status": 0,
+              "entryCommand": "<STAGE>/run-asset/vmem",
+              "entryArgs": [
+                "--smol",
+                "/$bunfs/root/bin/vmem.js",
+                "mcp"
+              ],
+              "consoleModule": "/$bunfs/root/src/ui/plugin.ts",
+              "consoleChange": "refused",
+              "skills": {
+                "install": 14,
+                "refused": 0
+              }
+            },
+            "skills": {
+              "status": 0,
+              "install": 14,
+              "refused": 0
+            },
+            "spec": {
+              "status": 1,
+              "ok": false,
+              "codes": [
+                "IO"
+              ]
+            }
+          },
+          "signal": "setup codex --json console.module",
+          "outcome": "needs a code change"
+        },
+        {
+          "id": "package-root-skills",
+          "item": "PACKAGE_ROOT from import.meta.url: src/skills-install.ts:13 reads skills/ from disk",
+          "plain": {
+            "statusCall": {
+              "status": 0,
+              "agentMem": "0.44.0"
+            },
+            "setup": {
+              "status": 0,
+              "entryCommand": "<STAGE>/run-plain/vmem",
+              "entryArgs": [
+                "--smol",
+                "/$bunfs/_.._/_.._/bin/vmem.js",
+                "mcp"
+              ],
+              "consoleModule": "/$bunfs/_.._/_.._/src/ui/plugin.ts",
+              "consoleChange": "refused",
+              "skills": {
+                "install": 0,
+                "refused": 14,
+                "first": "packaged skill vault-connect is unavailable or invalid; reinstall a complete vmem package"
+              }
+            },
+            "skills": {
+              "status": 1,
+              "install": 0,
+              "refused": 14,
+              "first": "packaged skill vault-connect is unavailable or invalid; reinstall a complete vmem package"
+            },
+            "spec": {
+              "status": 1,
+              "ok": false,
+              "codes": [
+                "IO"
+              ]
+            }
+          },
+          "asset": {
+            "statusCall": {
+              "status": 0,
+              "agentMem": "0.44.0"
+            },
+            "setup": {
+              "status": 0,
+              "entryCommand": "<STAGE>/run-asset/vmem",
+              "entryArgs": [
+                "--smol",
+                "/$bunfs/root/bin/vmem.js",
+                "mcp"
+              ],
+              "consoleModule": "/$bunfs/root/src/ui/plugin.ts",
+              "consoleChange": "refused",
+              "skills": {
+                "install": 14,
+                "refused": 0
+              }
+            },
+            "skills": {
+              "status": 0,
+              "install": 14,
+              "refused": 0
+            },
+            "spec": {
+              "status": 1,
+              "ok": false,
+              "codes": [
+                "IO"
+              ]
+            }
+          },
+          "signal": "skills export --json actions",
+          "outcome": "works with a named flag"
+        },
+        {
+          "id": "inbox-worker",
+          "item": "Worker URL from import.meta.url: src/ui/inbox.ts:55 starts inbox-worker.ts",
+          "plain": {
+            "statusCall": {
+              "status": 0,
+              "agentMem": "0.44.0"
+            },
+            "setup": {
+              "status": 0,
+              "entryCommand": "<STAGE>/run-plain/vmem",
+              "entryArgs": [
+                "--smol",
+                "/$bunfs/_.._/_.._/bin/vmem.js",
+                "mcp"
+              ],
+              "consoleModule": "/$bunfs/_.._/_.._/src/ui/plugin.ts",
+              "consoleChange": "refused",
+              "skills": {
+                "install": 0,
+                "refused": 14,
+                "first": "packaged skill vault-connect is unavailable or invalid; reinstall a complete vmem package"
+              }
+            },
+            "skills": {
+              "status": 1,
+              "install": 0,
+              "refused": 14,
+              "first": "packaged skill vault-connect is unavailable or invalid; reinstall a complete vmem package"
+            },
+            "spec": {
+              "status": 1,
+              "ok": false,
+              "codes": [
+                "IO"
+              ]
+            }
+          },
+          "asset": {
+            "statusCall": {
+              "status": 0,
+              "agentMem": "0.44.0"
+            },
+            "setup": {
+              "status": 0,
+              "entryCommand": "<STAGE>/run-asset/vmem",
+              "entryArgs": [
+                "--smol",
+                "/$bunfs/root/bin/vmem.js",
+                "mcp"
+              ],
+              "consoleModule": "/$bunfs/root/src/ui/plugin.ts",
+              "consoleChange": "refused",
+              "skills": {
+                "install": 14,
+                "refused": 0
+              }
+            },
+            "skills": {
+              "status": 0,
+              "install": 14,
+              "refused": 0
+            },
+            "spec": {
+              "status": 1,
+              "ok": false,
+              "codes": [
+                "IO"
+              ]
+            }
+          },
+          "signal": "no CLI path",
+          "outcome": "not exercised"
+        },
+        {
+          "id": "spec-gitlink-worker",
+          "item": "self re-spawn with process.execPath and its own .ts path: src/spec-gitlinks.ts:63, reached by vmem spec create",
+          "plain": {
+            "statusCall": {
+              "status": 0,
+              "agentMem": "0.44.0"
+            },
+            "setup": {
+              "status": 0,
+              "entryCommand": "<STAGE>/run-plain/vmem",
+              "entryArgs": [
+                "--smol",
+                "/$bunfs/_.._/_.._/bin/vmem.js",
+                "mcp"
+              ],
+              "consoleModule": "/$bunfs/_.._/_.._/src/ui/plugin.ts",
+              "consoleChange": "refused",
+              "skills": {
+                "install": 0,
+                "refused": 14,
+                "first": "packaged skill vault-connect is unavailable or invalid; reinstall a complete vmem package"
+              }
+            },
+            "skills": {
+              "status": 1,
+              "install": 0,
+              "refused": 14,
+              "first": "packaged skill vault-connect is unavailable or invalid; reinstall a complete vmem package"
+            },
+            "spec": {
+              "status": 1,
+              "ok": false,
+              "codes": [
+                "IO"
+              ]
+            }
+          },
+          "asset": {
+            "statusCall": {
+              "status": 0,
+              "agentMem": "0.44.0"
+            },
+            "setup": {
+              "status": 0,
+              "entryCommand": "<STAGE>/run-asset/vmem",
+              "entryArgs": [
+                "--smol",
+                "/$bunfs/root/bin/vmem.js",
+                "mcp"
+              ],
+              "consoleModule": "/$bunfs/root/src/ui/plugin.ts",
+              "consoleChange": "refused",
+              "skills": {
+                "install": 14,
+                "refused": 0
+              }
+            },
+            "skills": {
+              "status": 0,
+              "install": 14,
+              "refused": 0
+            },
+            "spec": {
+              "status": 1,
+              "ok": false,
+              "codes": [
+                "IO"
+              ]
+            }
+          },
+          "signal": "spec create --json ok",
+          "outcome": "needs a code change"
+        }
+      ],
+      "probes": {
+        "jit": {
+          "statusCall": {
+            "status": 0,
+            "agentMem": "0.44.0"
+          },
+          "setup": {
+            "status": 0,
+            "entryCommand": "<BUN>",
+            "entryArgs": [
+              "--smol",
+              "<ROOT>/bin/vmem.js",
+              "mcp"
+            ],
+            "consoleModule": "<ROOT>/src/ui/plugin.ts",
+            "consoleChange": "add",
+            "skills": {
+              "install": 14,
+              "refused": 0
+            }
+          },
+          "skills": {
+            "status": 0,
+            "install": 14,
+            "refused": 0
+          },
+          "spec": {
+            "status": 0,
+            "ok": true,
+            "codes": []
+          }
+        },
+        "plain": {
+          "statusCall": {
+            "status": 0,
+            "agentMem": "0.44.0"
+          },
+          "setup": {
+            "status": 0,
+            "entryCommand": "<STAGE>/run-plain/vmem",
+            "entryArgs": [
+              "--smol",
+              "/$bunfs/_.._/_.._/bin/vmem.js",
+              "mcp"
+            ],
+            "consoleModule": "/$bunfs/_.._/_.._/src/ui/plugin.ts",
+            "consoleChange": "refused",
+            "skills": {
+              "install": 0,
+              "refused": 14,
+              "first": "packaged skill vault-connect is unavailable or invalid; reinstall a complete vmem package"
+            }
+          },
+          "skills": {
+            "status": 1,
+            "install": 0,
+            "refused": 14,
+            "first": "packaged skill vault-connect is unavailable or invalid; reinstall a complete vmem package"
+          },
+          "spec": {
+            "status": 1,
+            "ok": false,
+            "codes": [
+              "IO"
+            ]
+          }
+        },
+        "asset": {
+          "statusCall": {
+            "status": 0,
+            "agentMem": "0.44.0"
+          },
+          "setup": {
+            "status": 0,
+            "entryCommand": "<STAGE>/run-asset/vmem",
+            "entryArgs": [
+              "--smol",
+              "/$bunfs/root/bin/vmem.js",
+              "mcp"
+            ],
+            "consoleModule": "/$bunfs/root/src/ui/plugin.ts",
+            "consoleChange": "refused",
+            "skills": {
+              "install": 14,
+              "refused": 0
+            }
+          },
+          "skills": {
+            "status": 0,
+            "install": 14,
+            "refused": 0
+          },
+          "spec": {
+            "status": 1,
+            "ok": false,
+            "codes": [
+              "IO"
+            ]
+          }
+        }
+      },
+      "samples": {
+        "--version": {
+          "jit": [
+            {
+              "wallMs": 37.1175,
+              "cpuMs": 51.025,
+              "rssMb": 38.65625
+            },
+            {
+              "wallMs": 41.338417,
+              "cpuMs": 57.814,
+              "rssMb": 38.921875
+            },
+            {
+              "wallMs": 39.945959,
+              "cpuMs": 56.072,
+              "rssMb": 38.625
+            },
+            {
+              "wallMs": 38.8125,
+              "cpuMs": 55.087,
+              "rssMb": 38.203125
+            },
+            {
+              "wallMs": 39.057875,
+              "cpuMs": 53.029,
+              "rssMb": 37.125
+            },
+            {
+              "wallMs": 40.689499999999995,
+              "cpuMs": 56.967,
+              "rssMb": 37.921875
+            },
+            {
+              "wallMs": 40.715084000000004,
+              "cpuMs": 57.873,
+              "rssMb": 39.03125
+            },
+            {
+              "wallMs": 40.001209,
+              "cpuMs": 55.85,
+              "rssMb": 38.734375
+            },
+            {
+              "wallMs": 45.783625,
+              "cpuMs": 62.85,
+              "rssMb": 37.28125
+            },
+            {
+              "wallMs": 39.10808299999999,
+              "cpuMs": 55.038,
+              "rssMb": 38.90625
+            },
+            {
+              "wallMs": 37.433375,
+              "cpuMs": 53.359,
+              "rssMb": 38.734375
+            },
+            {
+              "wallMs": 36.048042,
+              "cpuMs": 49.665,
+              "rssMb": 37.875
+            },
+            {
+              "wallMs": 36.501792,
+              "cpuMs": 51.196,
+              "rssMb": 38.921875
+            },
+            {
+              "wallMs": 37.911542000000004,
+              "cpuMs": 54.225,
+              "rssMb": 37.921875
+            },
+            {
+              "wallMs": 36.458458,
+              "cpuMs": 49.969,
+              "rssMb": 37.921875
+            }
+          ],
+          "aot": [
+            {
+              "wallMs": 12.905166000000001,
+              "cpuMs": 10.488,
+              "rssMb": 24.515625
+            },
+            {
+              "wallMs": 12.913250000000001,
+              "cpuMs": 10.568,
+              "rssMb": 24.515625
+            },
+            {
+              "wallMs": 16.091209,
+              "cpuMs": 11.408,
+              "rssMb": 24.515625
+            },
+            {
+              "wallMs": 12.765708,
+              "cpuMs": 10.342,
+              "rssMb": 24.515625
+            },
+            {
+              "wallMs": 12.05975,
+              "cpuMs": 9.659,
+              "rssMb": 24.5
+            },
+            {
+              "wallMs": 13.266833,
+              "cpuMs": 10.739,
+              "rssMb": 24.5
+            },
+            {
+              "wallMs": 14.458165999999999,
+              "cpuMs": 12.288,
+              "rssMb": 24.515625
+            },
+            {
+              "wallMs": 12.838209,
+              "cpuMs": 10.372,
+              "rssMb": 24.5
+            },
+            {
+              "wallMs": 13.130958999999999,
+              "cpuMs": 10.607,
+              "rssMb": 24.5
+            },
+            {
+              "wallMs": 12.827207999999999,
+              "cpuMs": 10.163,
+              "rssMb": 24.484375
+            },
+            {
+              "wallMs": 12.39,
+              "cpuMs": 10.06,
+              "rssMb": 24.515625
+            },
+            {
+              "wallMs": 11.942625,
+              "cpuMs": 9.627,
+              "rssMb": 24.5
+            },
+            {
+              "wallMs": 11.877374999999999,
+              "cpuMs": 9.642,
+              "rssMb": 24.484375
+            },
+            {
+              "wallMs": 13.340083,
+              "cpuMs": 11.059,
+              "rssMb": 24.484375
+            },
+            {
+              "wallMs": 12.247625,
+              "cpuMs": 9.833,
+              "rssMb": 24.484375
+            }
+          ]
+        },
+        "search --json": {
+          "jit": [
+            {
+              "wallMs": 68.474209,
+              "cpuMs": 86.904,
+              "rssMb": 59.3125
+            },
+            {
+              "wallMs": 68.43204200000001,
+              "cpuMs": 87.514,
+              "rssMb": 57.515625
+            },
+            {
+              "wallMs": 70.08725,
+              "cpuMs": 89.906,
+              "rssMb": 59.109375
+            },
+            {
+              "wallMs": 69.83624999999999,
+              "cpuMs": 88.028,
+              "rssMb": 58.359375
+            },
+            {
+              "wallMs": 66.216708,
+              "cpuMs": 86.551,
+              "rssMb": 58.234375
+            },
+            {
+              "wallMs": 66.888542,
+              "cpuMs": 86.079,
+              "rssMb": 59.34375
+            },
+            {
+              "wallMs": 69.965834,
+              "cpuMs": 89.18,
+              "rssMb": 58.15625
+            },
+            {
+              "wallMs": 64.500667,
+              "cpuMs": 82.862,
+              "rssMb": 57.140625
+            },
+            {
+              "wallMs": 69.72975,
+              "cpuMs": 89.207,
+              "rssMb": 59.734375
+            },
+            {
+              "wallMs": 65.71675,
+              "cpuMs": 83.578,
+              "rssMb": 58.359375
+            },
+            {
+              "wallMs": 70.798208,
+              "cpuMs": 88.51,
+              "rssMb": 59
+            },
+            {
+              "wallMs": 66.23858399999999,
+              "cpuMs": 85.626,
+              "rssMb": 57.875
+            },
+            {
+              "wallMs": 64.027833,
+              "cpuMs": 82.968,
+              "rssMb": 58.828125
+            },
+            {
+              "wallMs": 65.70525,
+              "cpuMs": 85.371,
+              "rssMb": 58.640625
+            },
+            {
+              "wallMs": 73.66945799999999,
+              "cpuMs": 93.663,
+              "rssMb": 57.25
+            }
+          ],
+          "aot": [
+            {
+              "wallMs": 37.163624999999996,
+              "cpuMs": 34.696,
+              "rssMb": 37.734375
+            },
+            {
+              "wallMs": 35.408958,
+              "cpuMs": 32.131,
+              "rssMb": 37.734375
+            },
+            {
+              "wallMs": 34.868207999999996,
+              "cpuMs": 32.498,
+              "rssMb": 37.734375
+            },
+            {
+              "wallMs": 35.106291999999996,
+              "cpuMs": 31.508,
+              "rssMb": 37.734375
+            },
+            {
+              "wallMs": 35.021457999999996,
+              "cpuMs": 31.546,
+              "rssMb": 37.71875
+            },
+            {
+              "wallMs": 35.163333,
+              "cpuMs": 31.677,
+              "rssMb": 37.71875
+            },
+            {
+              "wallMs": 35.216667,
+              "cpuMs": 31.479,
+              "rssMb": 37.71875
+            },
+            {
+              "wallMs": 35.463041,
+              "cpuMs": 31.987,
+              "rssMb": 37.71875
+            },
+            {
+              "wallMs": 35.111041,
+              "cpuMs": 31.597,
+              "rssMb": 37.75
+            },
+            {
+              "wallMs": 34.766124999999995,
+              "cpuMs": 31.161,
+              "rssMb": 37.71875
+            },
+            {
+              "wallMs": 34.943292,
+              "cpuMs": 32.226,
+              "rssMb": 37.71875
+            },
+            {
+              "wallMs": 35.190667,
+              "cpuMs": 31.611,
+              "rssMb": 37.71875
+            },
+            {
+              "wallMs": 36.03675,
+              "cpuMs": 32.41,
+              "rssMb": 37.734375
+            },
+            {
+              "wallMs": 36.337417,
+              "cpuMs": 32.952,
+              "rssMb": 37.71875
+            },
+            {
+              "wallMs": 37.1255,
+              "cpuMs": 33.598,
+              "rssMb": 37.71875
+            }
+          ]
+        },
+        "show": {
+          "jit": [
+            {
+              "wallMs": 80.63541599999999,
+              "cpuMs": 102.965,
+              "rssMb": 60.390625
+            },
+            {
+              "wallMs": 87.445833,
+              "cpuMs": 110.069,
+              "rssMb": 58.0625
+            },
+            {
+              "wallMs": 83.09087500000001,
+              "cpuMs": 104.482,
+              "rssMb": 58.890625
+            },
+            {
+              "wallMs": 74.289667,
+              "cpuMs": 95.64,
+              "rssMb": 59.515625
+            },
+            {
+              "wallMs": 77.408625,
+              "cpuMs": 96.739,
+              "rssMb": 58.078125
+            },
+            {
+              "wallMs": 81.85154100000001,
+              "cpuMs": 105.199,
+              "rssMb": 60.046875
+            },
+            {
+              "wallMs": 86.811542,
+              "cpuMs": 106.769,
+              "rssMb": 59.203125
+            },
+            {
+              "wallMs": 73.464833,
+              "cpuMs": 95.482,
+              "rssMb": 59.859375
+            },
+            {
+              "wallMs": 78.24133300000001,
+              "cpuMs": 101.889,
+              "rssMb": 58.625
+            },
+            {
+              "wallMs": 76.881209,
+              "cpuMs": 102.122,
+              "rssMb": 60.375
+            },
+            {
+              "wallMs": 65.904417,
+              "cpuMs": 83.917,
+              "rssMb": 59.75
+            },
+            {
+              "wallMs": 79.68166699999999,
+              "cpuMs": 100.844,
+              "rssMb": 58.234375
+            },
+            {
+              "wallMs": 73.079167,
+              "cpuMs": 93.92,
+              "rssMb": 58.328125
+            },
+            {
+              "wallMs": 68.9,
+              "cpuMs": 91.449,
+              "rssMb": 58.828125
+            },
+            {
+              "wallMs": 71.51025000000001,
+              "cpuMs": 90.859,
+              "rssMb": 59.625
+            }
+          ],
+          "aot": [
+            {
+              "wallMs": 48.042917,
+              "cpuMs": 42.847,
+              "rssMb": 38.703125
+            },
+            {
+              "wallMs": 44.235875,
+              "cpuMs": 40.869,
+              "rssMb": 38.734375
+            },
+            {
+              "wallMs": 43.249791,
+              "cpuMs": 40.299,
+              "rssMb": 38.71875
+            },
+            {
+              "wallMs": 41.347249999999995,
+              "cpuMs": 37.732,
+              "rssMb": 38.6875
+            },
+            {
+              "wallMs": 44.0875,
+              "cpuMs": 39.984,
+              "rssMb": 38.703125
+            },
+            {
+              "wallMs": 44.569084000000004,
+              "cpuMs": 41.411,
+              "rssMb": 38.6875
+            },
+            {
+              "wallMs": 45.758541,
+              "cpuMs": 41.611,
+              "rssMb": 38.6875
+            },
+            {
+              "wallMs": 51.71275,
+              "cpuMs": 40.089,
+              "rssMb": 38.65625
+            },
+            {
+              "wallMs": 43.046417000000005,
+              "cpuMs": 36.98,
+              "rssMb": 38.703125
+            },
+            {
+              "wallMs": 41.988708,
+              "cpuMs": 35.193,
+              "rssMb": 38.703125
+            },
+            {
+              "wallMs": 40.170333,
+              "cpuMs": 36.299,
+              "rssMb": 38.65625
+            },
+            {
+              "wallMs": 39.458000000000006,
+              "cpuMs": 35.927,
+              "rssMb": 38.6875
+            },
+            {
+              "wallMs": 40.076208,
+              "cpuMs": 36.94,
+              "rssMb": 38.671875
+            },
+            {
+              "wallMs": 46.298708,
+              "cpuMs": 42.388,
+              "rssMb": 38.6875
+            },
+            {
+              "wallMs": 36.460334,
+              "cpuMs": 33.018,
+              "rssMb": 38.65625
+            }
+          ]
+        },
+        "stats --json": {
+          "jit": [
+            {
+              "wallMs": 136.507667,
+              "cpuMs": 198.267,
+              "rssMb": 76.21875
+            },
+            {
+              "wallMs": 152.766375,
+              "cpuMs": 220.02,
+              "rssMb": 78.6875
+            },
+            {
+              "wallMs": 172.283166,
+              "cpuMs": 239.893,
+              "rssMb": 77.09375
+            },
+            {
+              "wallMs": 193.013625,
+              "cpuMs": 252.064,
+              "rssMb": 75.359375
+            },
+            {
+              "wallMs": 163.738375,
+              "cpuMs": 231.521,
+              "rssMb": 77.9375
+            },
+            {
+              "wallMs": 166.991166,
+              "cpuMs": 239.078,
+              "rssMb": 76.25
+            },
+            {
+              "wallMs": 160.285917,
+              "cpuMs": 230.085,
+              "rssMb": 77.453125
+            },
+            {
+              "wallMs": 145.301541,
+              "cpuMs": 211.059,
+              "rssMb": 77.15625
+            },
+            {
+              "wallMs": 142.9755,
+              "cpuMs": 205.362,
+              "rssMb": 76.421875
+            },
+            {
+              "wallMs": 142.521833,
+              "cpuMs": 207.819,
+              "rssMb": 78.078125
+            },
+            {
+              "wallMs": 145.246417,
+              "cpuMs": 208.205,
+              "rssMb": 77.828125
+            },
+            {
+              "wallMs": 149.365917,
+              "cpuMs": 215.704,
+              "rssMb": 76.890625
+            },
+            {
+              "wallMs": 148.84954199999999,
+              "cpuMs": 214.627,
+              "rssMb": 78.078125
+            },
+            {
+              "wallMs": 151.01737500000002,
+              "cpuMs": 214.312,
+              "rssMb": 77.28125
+            },
+            {
+              "wallMs": 152.266583,
+              "cpuMs": 217.061,
+              "rssMb": 78.03125
+            }
+          ],
+          "aot": [
+            {
+              "wallMs": 105.944333,
+              "cpuMs": 100.172,
+              "rssMb": 48.765625
+            },
+            {
+              "wallMs": 110.4485,
+              "cpuMs": 104.511,
+              "rssMb": 48.796875
+            },
+            {
+              "wallMs": 105.99716699999999,
+              "cpuMs": 101.172,
+              "rssMb": 48.765625
+            },
+            {
+              "wallMs": 104.617334,
+              "cpuMs": 99.139,
+              "rssMb": 48.734375
+            },
+            {
+              "wallMs": 133.95866700000002,
+              "cpuMs": 116.719,
+              "rssMb": 48.984375
+            },
+            {
+              "wallMs": 104.700667,
+              "cpuMs": 100.239,
+              "rssMb": 48.75
+            },
+            {
+              "wallMs": 114.715708,
+              "cpuMs": 104.688,
+              "rssMb": 48.796875
+            },
+            {
+              "wallMs": 86.372709,
+              "cpuMs": 82.787,
+              "rssMb": 48.734375
+            },
+            {
+              "wallMs": 99.505958,
+              "cpuMs": 94.943,
+              "rssMb": 48.765625
+            },
+            {
+              "wallMs": 97.149,
+              "cpuMs": 93.005,
+              "rssMb": 48.765625
+            },
+            {
+              "wallMs": 91.84762500000001,
+              "cpuMs": 88.772,
+              "rssMb": 48.75
+            },
+            {
+              "wallMs": 100.518834,
+              "cpuMs": 96.37,
+              "rssMb": 48.765625
+            },
+            {
+              "wallMs": 92.718208,
+              "cpuMs": 89.849,
+              "rssMb": 48.765625
+            },
+            {
+              "wallMs": 96.18425,
+              "cpuMs": 92.801,
+              "rssMb": 48.78125
+            },
+            {
+              "wallMs": 94.616125,
+              "cpuMs": 91.143,
+              "rssMb": 48.75
+            }
+          ]
+        },
+        "patch --json": {
+          "jit": [
+            {
+              "wallMs": 495.45920900000004,
+              "cpuMs": 667.769,
+              "rssMb": 149.703125
+            },
+            {
+              "wallMs": 489.099584,
+              "cpuMs": 658.185,
+              "rssMb": 150.46875
+            },
+            {
+              "wallMs": 431.29675,
+              "cpuMs": 602.251,
+              "rssMb": 153.109375
+            },
+            {
+              "wallMs": 496.683125,
+              "cpuMs": 663.33,
+              "rssMb": 152.125
+            },
+            {
+              "wallMs": 421.84804199999996,
+              "cpuMs": 584.146,
+              "rssMb": 149.96875
+            },
+            {
+              "wallMs": 449.208333,
+              "cpuMs": 606.102,
+              "rssMb": 150.765625
+            },
+            {
+              "wallMs": 447.154,
+              "cpuMs": 605.947,
+              "rssMb": 149.234375
+            },
+            {
+              "wallMs": 425.6945,
+              "cpuMs": 585.251,
+              "rssMb": 146.390625
+            },
+            {
+              "wallMs": 447.999958,
+              "cpuMs": 610.096,
+              "rssMb": 151.453125
+            },
+            {
+              "wallMs": 455.048459,
+              "cpuMs": 627.504,
+              "rssMb": 151.328125
+            },
+            {
+              "wallMs": 418.96854199999996,
+              "cpuMs": 584.937,
+              "rssMb": 154.6875
+            },
+            {
+              "wallMs": 448.27525,
+              "cpuMs": 620.596,
+              "rssMb": 153.625
+            },
+            {
+              "wallMs": 464.565,
+              "cpuMs": 631.203,
+              "rssMb": 153.421875
+            },
+            {
+              "wallMs": 490.725209,
+              "cpuMs": 648.326,
+              "rssMb": 147.6875
+            },
+            {
+              "wallMs": 469.36424999999997,
+              "cpuMs": 625.8,
+              "rssMb": 147.65625
+            }
+          ],
+          "aot": [
+            {
+              "wallMs": 362.027917,
+              "cpuMs": 360.948,
+              "rssMb": 91.5
+            },
+            {
+              "wallMs": 342.49466700000005,
+              "cpuMs": 337.432,
+              "rssMb": 89.984375
+            },
+            {
+              "wallMs": 345.136833,
+              "cpuMs": 344.516,
+              "rssMb": 91.390625
+            },
+            {
+              "wallMs": 377.366667,
+              "cpuMs": 374.544,
+              "rssMb": 89.359375
+            },
+            {
+              "wallMs": 319.210167,
+              "cpuMs": 314.726,
+              "rssMb": 90.125
+            },
+            {
+              "wallMs": 354.940625,
+              "cpuMs": 353.979,
+              "rssMb": 90.53125
+            },
+            {
+              "wallMs": 323.950125,
+              "cpuMs": 323.24,
+              "rssMb": 89.34375
+            },
+            {
+              "wallMs": 317.530667,
+              "cpuMs": 316.841,
+              "rssMb": 90
+            },
+            {
+              "wallMs": 330.822,
+              "cpuMs": 328.419,
+              "rssMb": 88.265625
+            },
+            {
+              "wallMs": 345.235709,
+              "cpuMs": 345.027,
+              "rssMb": 89.796875
+            },
+            {
+              "wallMs": 362.757958,
+              "cpuMs": 353.919,
+              "rssMb": 89.671875
+            },
+            {
+              "wallMs": 396.25325,
+              "cpuMs": 393.697,
+              "rssMb": 89.71875
+            },
+            {
+              "wallMs": 328.349625,
+              "cpuMs": 323.949,
+              "rssMb": 89.4375
+            },
+            {
+              "wallMs": 354.62516700000003,
+              "cpuMs": 354.094,
+              "rssMb": 90.140625
+            },
+            {
+              "wallMs": 436.08183299999996,
+              "cpuMs": 429.782,
+              "rssMb": 89.1875
+            }
+          ]
+        }
+      },
+      "equivalence": [
+        {
+          "call": "--version",
+          "same": true
+        },
+        {
+          "call": "--help",
+          "same": true
+        },
+        {
+          "call": "manifest --json",
+          "same": true
+        },
+        {
+          "call": "status --json",
+          "same": true
+        },
+        {
+          "call": "vaults list --json",
+          "same": true
+        },
+        {
+          "call": "search bench marker0007 --limit 10 --json",
+          "same": true
+        },
+        {
+          "call": "show bench finding-0001",
+          "same": true
+        },
+        {
+          "call": "stats bench --json",
+          "same": true
+        },
+        {
+          "call": "specs list --json",
+          "same": true
+        },
+        {
+          "call": "patch bench finding-4998 --old Revision 0. --new Revision 1. --json",
+          "same": true
+        }
+      ],
+      "gate": {
+        "--version": {
+          "jitP50": 39.057875,
+          "aotP50": 12.838209,
+          "changePct": -67.1302931867133,
+          "thresholdPct": -25,
+          "met": null
+        },
+        "search --json": {
+          "jitP50": 68.43204200000001,
+          "aotP50": 35.190667,
+          "changePct": -48.575746139505824,
+          "thresholdPct": -25,
+          "met": true
+        },
+        "show": {
+          "jitP50": 77.408625,
+          "aotP50": 43.249791,
+          "changePct": -44.127943107114994,
+          "thresholdPct": -25,
+          "met": true
+        },
+        "stats --json": {
+          "jitP50": 151.01737500000002,
+          "aotP50": 100.518834,
+          "changePct": -33.43889469671951,
+          "thresholdPct": -25,
+          "met": null
+        },
+        "patch --json": {
+          "jitP50": 449.208333,
+          "aotP50": 345.235709,
+          "changePct": -23.145746942321306,
+          "thresholdPct": -25,
+          "met": null
+        },
+        "mcp start to tools/list": {
+          "jitP50": 67.63012499999604,
+          "aotP50": 14.93591600000218,
+          "changePct": -77.91529144740889,
+          "thresholdPct": -25,
+          "met": true
+        }
+      },
+      "drift": [],
+      "mcpDrift": [],
+      "mcpSessions": {
+        "jit": [
+          {
+            "status": 0,
+            "startMs": 69.06579199999396,
+            "idleRssMb": 59.03125,
+            "peakRssMb": 103.09375,
+            "searchMs": [
+              23.731291000003694,
+              22.91029100000742,
+              25.237415999989025,
+              26.137333000006038,
+              24.65404199999466,
+              24.534124999991036,
+              23.256375000011758,
+              24.917499999995925,
+              23.151958000002196,
+              23.988291999994544
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 65.86595900000248,
+            "idleRssMb": 59.75,
+            "peakRssMb": 103.796875,
+            "searchMs": [
+              23.65837499999907,
+              22.726125000001048,
+              25.129083000007086,
+              24.197915999990073,
+              26.167583000002196,
+              22.45945799999754,
+              22.633333999998285,
+              23.002499999987776,
+              22.623541000008117,
+              23.176624999992782
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 65.75504200000432,
+            "idleRssMb": 59.65625,
+            "peakRssMb": 102.546875,
+            "searchMs": [
+              22.178167000005487,
+              22.882666999998037,
+              26.920167000003858,
+              23.894249999997555,
+              24.205083999986527,
+              26.456500000000233,
+              24.202582999991137,
+              23.218708000000333,
+              23.404542000003858,
+              25.426875000004657
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 64.33525000000373,
+            "idleRssMb": 58.875,
+            "peakRssMb": 103.828125,
+            "searchMs": [
+              21.630791000003228,
+              22.875333000003593,
+              22.412000000011176,
+              28.12987499999872,
+              24.109083999996074,
+              25.041208000009647,
+              22.92545799999789,
+              22.936916000006022,
+              23.573332999993,
+              22.910541999997804
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 68.1981250000099,
+            "idleRssMb": 60.34375,
+            "peakRssMb": 102.265625,
+            "searchMs": [
+              24.621291999996174,
+              22.466542000009213,
+              24.25587500000256,
+              25.727375000002212,
+              22.70233400000143,
+              23.340374999999767,
+              22.40175000000454,
+              22.844542000006186,
+              23.28641700001026,
+              25.93575000000419
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 67.63012499999604,
+            "idleRssMb": 60.984375,
+            "peakRssMb": 106.265625,
+            "searchMs": [
+              24.67204099999799,
+              28.06354200000351,
+              31.210875000004307,
+              29.643665999989025,
+              31.10358300000371,
+              27.276624999998603,
+              25.811375000004773,
+              30.590499999991152,
+              30.30212500000198,
+              31.500416000009864
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 74.12791700000525,
+            "idleRssMb": 57.84375,
+            "peakRssMb": 101.84375,
+            "searchMs": [
+              24.34383300000627,
+              24.963166999994428,
+              22.573000000003958,
+              26.686707999993814,
+              23.356667000000016,
+              25.72129099999438,
+              24.558583000005456,
+              26.559124999999767,
+              25.828999999997905,
+              26.158625000010943
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 65.74329099999159,
+            "idleRssMb": 60.515625,
+            "peakRssMb": 105.15625,
+            "searchMs": [
+              23.607207999986713,
+              25.267416999995476,
+              24.74124999999185,
+              23.036250000004657,
+              24.595916999998735,
+              23.04612499999348,
+              24.035583000004408,
+              24.703374999997322,
+              23.08008400000108,
+              22.475166999996873
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 64.8177919999871,
+            "idleRssMb": 61.015625,
+            "peakRssMb": 103.3125,
+            "searchMs": [
+              23.68987499999639,
+              27.465750000003027,
+              23.478082999994513,
+              25.74337500000547,
+              24.26774999999907,
+              27.73333299999649,
+              31.252082999999402,
+              26.99275000000489,
+              25.50779099999636,
+              25.02666699999827
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 71.07958299999882,
+            "idleRssMb": 59.171875,
+            "peakRssMb": 102.71875,
+            "searchMs": [
+              24.825041999996756,
+              22.395374999992782,
+              24.136916999996174,
+              23.107875000001513,
+              24.235583000001498,
+              22.428584000008414,
+              24.225917000003392,
+              37.18329200000153,
+              26.912707999988925,
+              28.261291999995592
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 70.85708400000294,
+            "idleRssMb": 60.421875,
+            "peakRssMb": 104.71875,
+            "searchMs": [
+              24.363666999997804,
+              22.68187499999476,
+              25.15662500000326,
+              23.868207999999868,
+              23.178916999997455,
+              24.478082999994513,
+              24.51350000000093,
+              24.102665999991586,
+              22.94945899999584,
+              25.860458000010112
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 71.14616699999897,
+            "idleRssMb": 58.265625,
+            "peakRssMb": 104.078125,
+            "searchMs": [
+              26.512333000006038,
+              24.79341700000805,
+              26.376040999995894,
+              25.844458000006853,
+              24.435207999995328,
+              27.29937500000233,
+              26.18887499999255,
+              24.94541699999536,
+              24.477499999993597,
+              26.124416000006022
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 68.84937499999069,
+            "idleRssMb": 58.171875,
+            "peakRssMb": 100.171875,
+            "searchMs": [
+              22.303874999997788,
+              26.39345800000592,
+              25.00250000000233,
+              23.7412089999998,
+              23.378624999997555,
+              25.683959000001778,
+              29.38195799999812,
+              25.474499999996624,
+              24.36966699999175,
+              23.881458000003477
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 66.89445799999521,
+            "idleRssMb": 59.515625,
+            "peakRssMb": 102.078125,
+            "searchMs": [
+              27.01249999999709,
+              24.346042000004672,
+              24.666416000007303,
+              22.424291999996058,
+              22.784417000002577,
+              23.414792000010493,
+              22.33816700000898,
+              24.401459000000614,
+              23.064708999998402,
+              25.6222909999924
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 64.97395800000231,
+            "idleRssMb": 60.0625,
+            "peakRssMb": 105.15625,
+            "searchMs": [
+              26.587457999994513,
+              27.09191699999792,
+              29.34733300001244,
+              27.214583000008133,
+              28.816791999997804,
+              28.214999999996508,
+              23.61041700000351,
+              24.44724999999744,
+              24.590500000005704,
+              24.17729199999303
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          }
+        ],
+        "aot": [
+          {
+            "status": 0,
+            "startMs": 14.93591600000218,
+            "idleRssMb": 29.140625,
+            "peakRssMb": 60.28125,
+            "searchMs": [
+              21.98270799999591,
+              21.301250000004075,
+              20.80525000000489,
+              20.867749999990338,
+              20.97225000000617,
+              21.174042000013287,
+              23.246458999987226,
+              21.826249999998254,
+              21.342792000010377,
+              21.49924999999348
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 14.675958000007086,
+            "idleRssMb": 29.125,
+            "peakRssMb": 60.609375,
+            "searchMs": [
+              25.38612500000454,
+              25.551624999992782,
+              24.000957999989623,
+              23.70100000000093,
+              22.931166000009398,
+              22.086167000001296,
+              22.86783300001116,
+              21.844499999991967,
+              22.147417000000132,
+              22.115334000001894
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 13.428166999990935,
+            "idleRssMb": 29.125,
+            "peakRssMb": 63.21875,
+            "searchMs": [
+              20.391540999989957,
+              20.948875000001863,
+              20.814124999989872,
+              20.552375000013853,
+              20.596749999996973,
+              21.33687500000815,
+              21.536208999998053,
+              21.963040999995428,
+              22.309542000002693,
+              21.27333300000464
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 13.633583000002545,
+            "idleRssMb": 29.109375,
+            "peakRssMb": 60.296875,
+            "searchMs": [
+              23.15754200000083,
+              26.522375000000466,
+              22.704708000004757,
+              22.654375000012806,
+              23.723499999992782,
+              22.722042000008514,
+              23.34758299999521,
+              21.976041999994777,
+              21.76325000000361,
+              22.154332999998587
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 16.743875000000116,
+            "idleRssMb": 29.125,
+            "peakRssMb": 56.859375,
+            "searchMs": [
+              30.23537500000384,
+              33.114291999998386,
+              27.492250000010245,
+              30.6929999999993,
+              28.83041699999012,
+              27.42041700000118,
+              27.622666000010213,
+              25.6773749999993,
+              26.068917000011425,
+              22.80929100001231
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 13.847667000009096,
+            "idleRssMb": 29.109375,
+            "peakRssMb": 60.109375,
+            "searchMs": [
+              20.667333999997936,
+              22.04504199999792,
+              21.52912500000093,
+              21.04099999999744,
+              21.703000000008615,
+              21.04366600001231,
+              21.266457999998238,
+              21.708916000003228,
+              22.678291999996873,
+              22.35845800000243
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 22.154457999989972,
+            "idleRssMb": 29.15625,
+            "peakRssMb": 60.578125,
+            "searchMs": [
+              21.302790999994613,
+              21.391208000000915,
+              20.91483400001016,
+              29.334165999986,
+              22.349417000004905,
+              27.85479199999827,
+              23.02333300000464,
+              24.01637500000652,
+              23.940375000005588,
+              23.722125000000233
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 17.21112500000163,
+            "idleRssMb": 29.109375,
+            "peakRssMb": 56.875,
+            "searchMs": [
+              24.311249999998836,
+              25.75708399999712,
+              24.59404199999699,
+              26.710167000012007,
+              26.411250000004657,
+              26.403833000003942,
+              22.011499999993248,
+              21.540082999999868,
+              23.017124999998487,
+              28.031833999993978
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 17.53116700000828,
+            "idleRssMb": 29.109375,
+            "peakRssMb": 56.875,
+            "searchMs": [
+              21.723583999992115,
+              22.612708000000566,
+              20.781041999987792,
+              21.305374999996275,
+              22.56204100001196,
+              20.982041999988724,
+              22.063457999989623,
+              21.62887500000943,
+              20.99358399999619,
+              20.633499999996275
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 15.00204200000735,
+            "idleRssMb": 29.109375,
+            "peakRssMb": 60.4375,
+            "searchMs": [
+              24.555999999996857,
+              24.4163750000007,
+              22.138083999991068,
+              22.473750000004657,
+              23.205374999990454,
+              23.79795799999556,
+              25.464374999995925,
+              24.34833300000173,
+              22.82270800000697,
+              22.678916999997455
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 18.677708999995957,
+            "idleRssMb": 29.125,
+            "peakRssMb": 60.421875,
+            "searchMs": [
+              21.9857500000071,
+              22.648874999998952,
+              22.169791000007535,
+              22.789667000004556,
+              22.00558299999102,
+              23.453374999997322,
+              22.97041700000409,
+              21.871291999996174,
+              21.64208299999882,
+              21.920542000007117
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 14.719083999996656,
+            "idleRssMb": 29.09375,
+            "peakRssMb": 60.5,
+            "searchMs": [
+              24.745750000001863,
+              23.636833000011393,
+              21.846458999993047,
+              21.22120800000266,
+              21.883249999998952,
+              22.94725000001199,
+              25.488541999991867,
+              24.18187499999476,
+              23.93791599999531,
+              22.13087500000256
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 14.530749999990803,
+            "idleRssMb": 29.078125,
+            "peakRssMb": 60.296875,
+            "searchMs": [
+              22.180707999999868,
+              22.04708400000527,
+              21.72116700001061,
+              22.110166999991634,
+              22.373124999998254,
+              21.693874999997206,
+              20.915750000000116,
+              21.176999999996042,
+              21.91020899999421,
+              22.0679999999993
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 14.201375000004191,
+            "idleRssMb": 29.125,
+            "peakRssMb": 60.4375,
+            "searchMs": [
+              23.599915999991936,
+              23.482166000001598,
+              22.886375000001863,
+              22.809874999991735,
+              22.500166999991052,
+              23.47500000000582,
+              23.66012500000943,
+              22.785707999995793,
+              23.400917000006302,
+              22.177708999995957
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 18.45100000000093,
+            "idleRssMb": 29.09375,
+            "peakRssMb": 60.234375,
+            "searchMs": [
+              22.3382500000007,
+              22.62658399999782,
+              21.855999999999767,
+              22.2336670000077,
+              22.67141699999047,
+              22.827624999990803,
+              23.195249999989755,
+              23.81495800000266,
+              24.181207999994513,
+              21.660624999989523
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          }
+        ]
+      },
+      "equivalenceHolds": true
+    },
+    {
+      "schema": 1,
+      "issue": 453,
+      "measuredAt": "2026-12-19T07:11:45.849Z",
+      "platform": "linux",
+      "arch": "x64",
+      "cpus": 224,
+      "kernel": "6.8.0-149-generic",
+      "commit": "515aed04396570e252c099a6b4f5f00191f365b5",
+      "version": "0.25.0",
+      "bun": "1.5.0",
+      "runs": 15,
+      "warmup": 2,
+      "fixture": {
+        "kind": "synthetic",
+        "notes": 5000,
+        "bodiesPrivate": false,
+        "generator": "scripts/aot-measure.ts, note recipe from scripts/release-performance.ts"
+      },
+      "variants": {
+        "jit": "bun --smol bin/vmem.js (the shebang's command)",
+        "aot": "bun compile bin/vmem.js, moved out of its build tree"
+      },
+      "checkAot": {
+        "status": 0,
+        "exit": 0,
+        "findings": [
+          {
+            "code": "TS100173",
+            "severity": "warning",
+            "count": 1,
+            "files": [
+              "node_modules/@staix/agent-mem/src/hooks.ts"
+            ],
+            "example": "This looks for \"node_modules/@staix/agent-mem/src/session-brief-worker.ts\" on disk, and once the program is moved, there is nothing there. Ship it next to the executable and find it through process.execPath",
+            "class": "fixable in source",
+            "because": "in @staix/agent-mem, not here: its hooks worker must ship beside the executable and be found through process.execPath; it is not on the measured paths"
+          },
+          {
+            "code": "TS100175",
+            "severity": "warning",
+            "count": 1,
+            "files": [
+              "node_modules/@staix/agent-mem/src/sync-placement-writer-context.ts"
+            ],
+            "example": "This passes \"node_modules/@staix/agent-mem\" on to code that may list or read its contents, but the executable contains only some of its files. Once the executable is moved, the others are missing. Embed the folder with --asset node_modules/@staix/agent-mem",
+            "class": "needs a build flag",
+            "because": "`--asset node_modules/.bun/@staix+agent-mem@<version>/node_modules/@staix/agent-mem` embeds the folder agent-mem lists at run time; a dependency finding, reached only on the amem paths"
+          },
+          {
+            "code": "TS100058",
+            "severity": "warning",
+            "count": 6,
+            "files": [
+              "src/config.ts",
+              "src/log-filter.ts",
+              "src/pii.ts",
+              "src/skills-mine.ts"
+            ],
+            "example": "the pattern of this regular expression isn't a constant, so it may be compiled when the program runs",
+            "class": "fixable in source",
+            "because": "build the pattern from a constant, or precompile it; the run-time RegExp constructor works and does not block the build"
+          },
+          {
+            "code": "TS100098",
+            "severity": "warning",
+            "count": 30,
+            "files": [
+              "src/skills-install.ts"
+            ],
+            "example": "This reads \"skills/_shared/vault-adapter.md\", but the executable has no file at that path. Embed it with --asset skills/_shared/vault-adapter.md",
+            "class": "needs a build flag",
+            "because": "`--asset skills` embeds the read paths; measured: `skills export` installs 14 skills from that build and 0 from the plain one"
+          }
+        ],
+        "output": "node_modules/@staix/agent-mem/src/hooks.ts(198,58): warning TS100173: This looks for \"node_modules/@staix/agent-mem/src/session-brief-worker.ts\" on disk, and once the program is moved, there is nothing there. Ship it next to the executable and find it through process.execPath\nnode_modules/@staix/agent-mem/src/sync-placement-writer-context.ts(242,54): warning TS100175: This passes \"node_modules/@staix/agent-mem\" on to code that may list or read its contents, but the executable contains only some of its files. Once the executable is moved, the others are missing. Embed the folder with --asset node_modules/@staix/agent-mem\nsrc/config.ts(117,17): warning TS100058: the pattern of this regular expression isn't a constant, so it may be compiled when the program runs\nsrc/log-filter.ts(35,64): warning TS100058: the pattern of this regular expression isn't a constant, so it may be compiled when the program runs\nsrc/pii.ts(97,15): warning TS100058: the pattern of this regular expression isn't a constant, so it may be compiled when the program runs\nsrc/pii.ts(98,52): warning TS100058: the pattern of this regular expression isn't a constant, so it may be compiled when the program runs\nsrc/skills-install.ts(22,23): warning TS100098: This reads \"skills/_shared/vault-adapter.md\", but the executable has no file at that path. Embed it with --asset skills/_shared/vault-adapter.md\nsrc/skills-install.ts(22,23): warning TS100098: This reads \"skills/skill-mine\", but the executable has no file at that path. Embed it with --asset skills/skill-mine\nsrc/skills-install.ts(22,23): warning TS100098: This reads \"skills/vault-connect\", but the executable has no file at that path. Embed it with --asset skills/vault-connect\nsrc/skills-install.ts(22,23): warning TS100098: This reads \"skills/vault-enrich\", but the executable has no file at that path. Embed it with --asset skills/vault-enrich\nsrc/skills-install.ts(22,23): warning TS100098: This reads \"skills/vault-extract\", but the executable has no file at that path. Embed it with --asset skills/vault-extract\nsrc/skills-install.ts(22,23): warning TS100098: This reads \"skills/vault-graph\", but the executable has no file at that path. Embed it with --asset skills/vault-graph\nsrc/skills-install.ts(22,23): warning TS100098: This reads \"skills/vault-learn\", but the executable has no file at that path. Embed it with --asset skills/vault-learn\nsrc/skills-install.ts(22,23): warning TS100098: This reads \"skills/vault-lint\", but the executable has no file at that path. Embed it with --asset skills/vault-lint\nsrc/skills-install.ts(22,23): warning TS100098: This reads \"skills/vault-refactor\", but the executable has no file at that path. Embed it with --asset skills/vault-refactor\nsrc/skills-install.ts(22,23): warning TS100098: This reads \"skills/vault-remember\", but the executable has no file at that path. Embed it with --asset skills/vault-remember\nsrc/skills-install.ts(22,23): warning TS100098: This reads \"skills/vault-rethink\", but the executable has no file at that path. Embed it with --asset skills/vault-rethink\nsrc/skills-install.ts(22,23): warning TS100098: This reads \"skills/vault-stats\", but the executable has no file at that path. Embed it with --asset skills/vault-stats\nsrc/skills-install.ts(22,23): warning TS100098: This reads \"skills/vault-sync\", but the executable has no file at that path. Embed it with --asset skills/vault-sync\nsrc/skills-install.ts(22,23): warning TS100098: This reads \"skills/vault-update\", but the executable has no file at that path. Embed it with --asset skills/vault-update\nsrc/skills-install.ts(22,23): warning TS100098: This reads \"skills/vmem-status\", but the executable has no file at that path. Embed it with --asset skills/vmem-status\nsrc/skills-install.ts(29,52): warning TS100098: This reads \"skills/_shared/vault-adapter.md\", but the executable has no file at that path. Embed it with --asset skills/_shared/vault-adapter.md\nsrc/skills-install.ts(39,33): warning TS100098: This reads \"skills/skill-mine\", but the executable has no file at that path. Embed it with --asset skills/skill-mine\nsrc/skills-install.ts(39,33): warning TS100098: This reads \"skills/vault-connect\", but the executable has no file at that path. Embed it with --asset skills/vault-connect\nsrc/skills-install.ts(39,33): warning TS100098: This reads \"skills/vault-enrich\", but the executable has no file at that path. Embed it with --asset skills/vault-enrich\nsrc/skills-install.ts(39,33): warning TS100098: This reads \"skills/vault-extract\", but the executable has no file at that path. Embed it with --asset skills/vault-extract\nsrc/skills-install.ts(39,33): warning TS100098: This reads \"skills/vault-graph\", but the executable has no file at that path. Embed it with --asset skills/vault-graph\nsrc/skills-install.ts(39,33): warning TS100098: This reads \"skills/vault-learn\", but the executable has no file at that path. Embed it with --asset skills/vault-learn\nsrc/skills-install.ts(39,33): warning TS100098: This reads \"skills/vault-lint\", but the executable has no file at that path. Embed it with --asset skills/vault-lint\nsrc/skills-install.ts(39,33): warning TS100098: This reads \"skills/vault-refactor\", but the executable has no file at that path. Embed it with --asset skills/vault-refactor\nsrc/skills-install.ts(39,33): warning TS100098: This reads \"skills/vault-remember\", but the executable has no file at that path. Embed it with --asset skills/vault-remember\nsrc/skills-install.ts(39,33): warning TS100098: This reads \"skills/vault-rethink\", but the executable has no file at that path. Embed it with --asset skills/vault-rethink\nsrc/skills-install.ts(39,33): warning TS100098: This reads \"skills/vault-stats\", but the executable has no file at that path. Embed it with --asset skills/vault-stats\nsrc/skills-install.ts(39,33): warning TS100098: This reads \"skills/vault-sync\", but the executable has no file at that path. Embed it with --asset skills/vault-sync\nsrc/skills-install.ts(39,33): warning TS100098: This reads \"skills/vault-update\", but the executable has no file at that path. Embed it with --asset skills/vault-update\nsrc/skills-install.ts(39,33): warning TS100098: This reads \"skills/vmem-status\", but the executable has no file at that path. Embed it with --asset skills/vmem-status\nsrc/skills-mine.ts(120,33): warning TS100058: the pattern of this regular expression isn't a constant, so it may be compiled when the program runs\nsrc/skills-mine.ts(135,70): warning TS100058: the pattern of this regular expression isn't a constant, so it may be compiled when the program runs\nAOT: GetTypedArrayElement, operand 1: OperandTypeMismatch: it is undefined|i32, and number is taken\nAOT: GetTypedArrayElement, operand 1: OperandTypeMismatch: it is undefined|i32, and number is taken\n             note  2 regular expressions in @staix/agent-mem are compiled at run time\n                   4 regular expressions in @staix/mcp-stdio are compiled at run time (--explain lists them)\n✓ No type errors in 341 files, 62,266 lines, 57.5k lines/s, 8 files compiled without types\n",
+        "totalLines": 38
+      },
+      "build": {
+        "plain": {
+          "name": "plain",
+          "exe": "/tmp/vmem-aot-stage-WPEXHH/run-plain/vmem",
+          "bytes": 92502992,
+          "ms": 1082.8183090000002,
+          "status": 0,
+          "output": "   [77ms]  bundle  341 modules\n  [154ms]   check  62,266 lines  8 files compiled without types\n  [834ms] compile  <STAGE>/build-plain/vmem  92.5 MB  58.4k lines/s\n         build id  76abf3f3fc6ebd9957551311b1d1561d\nAOT: GetTypedArrayElement, operand 1: OperandTypeMismatch: it is undefined|i32, and number is taken\nAOT: GetTypedArrayElement, operand 1: OperandTypeMismatch: it is undefined|i32, and number is taken\n198 |     const child = Bun.spawn([process.execPath, \"--smol\", fileURLToPath(new URL(\"./session-brief-worker.ts\", import.meta.url))],\n                                                               ^\nwarn: TS100173: This looks for \"node_modules/@staix/agent-mem/src/session-brief-worker.ts\" on disk, and once the program is moved, there is nothing there. Ship it next to the executable and find it through process.execPath\n   at <ROOT>/node_modules/@staix/agent-mem/src/hooks.ts:198:58\n\n242 |       context ??= activePlacementWriterContext(base, ownRoot);\n                                                           ^\nwarn: TS100175: This passes \"node_modules/@staix/agent-mem\" on to code that may list or read its contents, but the executable contains only some of its files. Once the executable is moved, the others are missing. Embed the folder with --asset node_modules/@staix/agent-mem\n   at <ROOT>/node_modules/@staix/agent-mem/src/sync-placement-writer-context.ts:242:54\n\n117 |       try { new RegExp(regex, \"u\"); } catch { throw new Error(`vault.pii.patterns.${name}: invalid regular expression`); }\n                      ^\nwarn: TS100058: the pattern of this regular expression isn't a constant, so it may be compiled when the program runs\n   at <ROOT>/src/config.ts:117:17\n\n35 |     const matcher = expression === undefined ? undefined : new RegExp(`^(?:${expression})$`, \"u\");\n                                                                    ^\nwarn: TS100058: the pattern of this regular expression isn't a constant, so it may be compiled when the program runs\n   at <ROOT>/src/log-filter.ts:35:64\n\n97 |     try { new RegExp(p.regex, p.flags); } catch { out.push({ label: p.name, action: \"deny\", invalid: true, matches: () => [], detect: () => true }); continue; }\n                   ^\nwarn: TS100058: the pattern of this regular expression isn't a constant, so it may be compiled when the program runs\n   at <ROOT>/src/pii.ts:97:15\n\n98 |     out.push(regexRule(p.name, p.action, () => new RegExp(p.regex, `${p.flags}g`), v => m.allow.some(a => a.toLowerCase() === v.toLowerCase())));\n                                                        ^\nwarn: TS100058: the pattern of this regular expression isn't a constant, so it may be compiled when the program runs\n   at <ROOT>/src/pii.ts:98:52\n\n22 |   try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }\n                           ^\nwarn: TS100098: This reads \"skills/_shared/vault-adapter.md\", but the executable has no file at that path. Embed it with --asset skills/_shared/vault-adapter.md\n   at <ROOT>/src/skills-install.ts:22:23\n\n22 |   try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }\n                           ^\nwarn: TS100098: This reads \"skills/skill-mine\", but the executable has no file at that path. Embed it with --asset skills/skill-mine\n   at <ROOT>/src/skills-install.ts:22:23\n\n22 |   try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }\n                           ^\nwarn: TS100098: This reads \"skills/vault-connect\", but the executable has no file at that path. Embed it with --asset skills/vault-connect\n   at <ROOT>/src/skills-install.ts:22:23\n\n22 |   try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }\n                           ^\nwarn: TS100098: This reads \"skills/vault-enrich\", but the executable has no file at that path. Embed it with --asset skills/vault-enrich\n   at <ROOT>/src/skills-install.ts:22:23\n\n22 |   try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }\n                           ^\nwarn: TS100098: This reads \"skills/vault-extract\", but the executable has no file at that path. Embed it with --asset skills/vault-extract\n   at <ROOT>/src/skills-install.ts:22:23\n\n22 |   try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }\n                           ^\nwarn: TS100098: This reads \"skills/vault-graph\", but the executable has no file at that path. Embed it with --asset skills/vault-graph\n   at <ROOT>/src/skills-install.ts:22:23\n\n22 |   try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }\n                           ^\nwarn: TS100098: This reads \"skills/vault-learn\", but the executable has no file at that path. Embed it with --asset skills/vault-learn\n   at <ROOT>/src/skills-install.ts:22:23\n\n22 |   try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }\n                           ^\nwarn: TS100098: This reads \"skills/vault-lint\", but the executable has no file at that path. Embed it with --asset skills/vault-lint\n   at <ROOT>/src/skills-install.ts:22:23\n\n22 |   try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }\n                           ^\nwarn: TS100098: This reads \"skills/vault-refactor\", but the executable has no file at that path. Embed it with --asset skills/vault-refactor\n   at <ROOT>/src/skills-install.ts:22:23\n\n22 |   try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }\n                           ^\nwarn: TS100098: This reads \"skills/vault-remember\", but the executable has no file at that path. Embed it with --asset skills/vault-remember\n   at <ROOT>/src/skills-install.ts:22:23\n\n22 |   try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }\n                           ^\nwarn: TS100098: This reads \"skills/vault-rethink\", but the executable has no file at that path. Embed it with --asset skills/vault-rethink\n   at <ROOT>/src/skills-install.ts:22:23\n\n22 |   try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }\n                           ^\nwarn: TS100098: This reads \"skills/vault-stats\", but the executable has no file at that path. Embed it with --asset skills/vault-stats\n   at <ROOT>/src/skills-install.ts:22:23\n\n22 |   try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }\n                           ^\nwarn: TS100098: This reads \"skills/vault-sync\", but the executable has no file at that path. Embed it with --asset skills/vault-sync\n   at <ROOT>/src/skills-install.ts:22:23\n\n22 |   try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }\n                           ^\nwarn: TS100098: This reads \"skills/vault-update\", but the executable has no file at that path. Embed it with --asset skills/vault-update\n   at <ROOT>/src/skills-install.ts:22:23\n\n22 |   try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }\n                           ^\nwarn: TS100098: This reads \"skills/vmem-status\", but the executable has no file at that path. Embed it with --asset skills/vmem-status\n   at <ROOT>/src/skills-install.ts:22:23\n\n29 |     const after = fstatSync(fd), named = lstatSync(file);\n                                                        ^\nwarn: TS100098: This reads \"skills/_shared/vault-adapter.md\", but the executable has no file at that path. Embed it with --asset skills/_shared/vault-adapter.md\n   at <ROOT>/src/skills-install.ts:29:52\n\n39 |     const entries = opendirSync(dir); let children = 0;\n                                     ^\nwarn: TS100098: This reads \"skills/skill-mine\", but the executable has no file at that path. Embed it with --asset skills/skill-mine\n   at <ROOT>/src/skills-install.ts:39:33\n\n39 |     const entries = opendirSync(dir); let children = 0;\n                                     ^\nwarn: TS100098: This reads \"skills/vault-connect\", but the executable has no file at that path. Embed it with --asset skills/vault-connect\n   at <ROOT>/src/skills-install.ts:39:33\n\n39 |     const entries = opendirSync(dir); let children = 0;\n                                     ^\nwarn: TS100098: This reads \"skills/vault-enrich\", but the executable has no file at that path. Embed it with --asset skills/vault-enrich\n   at <ROOT>/src/skills-install.ts:39:33\n\n39 |     const entries = opendirSync(dir); let children = 0;\n                                     ^\nwarn: TS100098: This reads \"skills/vault-extract\", but the executable has no file at that path. Embed it with --asset skills/vault-extract\n   at <ROOT>/src/skills-install.ts:39:33\n\n39 |     const entries = opendirSync(dir); let children = 0;\n                                     ^\nwarn: TS100098: This reads \"skills/vault-graph\", but the executable has no file at that path. Embed it with --asset skills/vault-graph\n   at <ROOT>/src/skills-install.ts:39:33\n\n39 |     const entries = opendirSync(dir); let children = 0;\n                                     ^\nwarn: TS100098: This reads \"skills/vault-learn\", but the executable has no file at that path. Embed it with --asset skills/vault-learn\n   at <ROOT>/src/skills-install.ts:39:33\n\n39 |     const entries = opendirSync(dir); let children = 0;\n                                     ^\nwarn: TS100098: This reads \"skills/vault-lint\", but the executable has no file at that path. Embed it with --asset skills/vault-lint\n   at <ROOT>/src/skills-install.ts:39:33\n\n39 |     const entries = opendirSync(dir); let children = 0;\n                                     ^\nwarn: TS100098: This reads \"skills/vault-refactor\", but the executable has no file at that path. Embed it with --asset skills/vault-refactor\n   at <ROOT>/src/skills-install.ts:39:33\n\n39 |     const entries = opendirSync(dir); let children = 0;\n                                     ^\nwarn: TS100098: This reads \"skills/vault-remember\", but the executable has no file at that path. Embed it with --asset skills/vault-remember\n   at <ROOT>/src/skills-install.ts:39:33\n\n39 |     const entries = opendirSync(dir); let children = 0;\n                                     ^\nwarn: TS100098: This reads \"skills/vault-rethink\", but the executable has no file at that path. Embed it with --asset skills/vault-rethink\n   at <ROOT>/src/skills-install.ts:39:33\n\n39 |     const entries = opendirSync(dir); let children = 0;\n                                     ^\nwarn: TS100098: This reads \"skills/vault-stats\", but the executable has no file at that path. Embed it with --asset skills/vault-stats\n   at <ROOT>/src/skills-install.ts:39:33\n\n39 |     const entries = opendirSync(dir); let children = 0;\n                                     ^\nwarn: TS100098: This reads \"skills/vault-sync\", but the executable has no file at that path. Embed it with --asset skills/vault-sync\n   at <ROOT>/src/skills-install.ts:39:33\n\n39 |     const entries = opendirSync(dir); let children = 0;\n                                     ^\nwarn: TS100098: This reads \"skills/vault-update\", but the executable has no file at that path. Embed it with --asset skills/vault-update\n   at <ROOT>/src/skills-install.ts:39:33\n\n39 |     const entries = opendirSync(dir); let children = 0;\n                                     ^\nwarn: TS100098: This reads \"skills/vmem-status\", but the executable has no file at that path. Embed it with --asset skills/vmem-status\n   at <ROOT>/src/skills-install.ts:39:33\n\n120 |     masked = masked.replace(new RegExp(literal, isAscii(name) ? \"gi\" : \"g\"), \"[PERSON]\");\n                                      ^\nwarn: TS100058: the pattern of this regular expression isn't a constant, so it may be compiled when the program runs\n   at <ROOT>/src/skills-mine.ts:120:33\n\n135 |   for (const pattern of patterns) if (pattern) out = out.replace(new RegExp(pattern, \"gi\"), \"[PII]\");\n                                                                           ^\nwarn: TS100058: the pattern of this regular expression isn't a constant, so it may be compiled when the program runs\n   at <ROOT>/src/skills-mine.ts:135:70\n             note  2 regular expressions in @staix/agent-mem are compiled at run time\n                   4 regular expressions in @staix/mcp-stdio are compiled at run time (--explain lists them)\n"
+        },
+        "asset": {
+          "name": "asset",
+          "exe": "/tmp/vmem-aot-stage-WPEXHH/run-asset/vmem",
+          "bytes": 92855248,
+          "ms": 1084.1758760000002,
+          "status": 0,
+          "output": "   [82ms]  bundle  341 modules\n  [163ms]   check  62,266 lines  8 files compiled without types\n  [821ms] compile  <STAGE>/build-asset/vmem  92.9 MB  58.4k lines/s\n         build id  4828b31028fa23c7d2c06580de1301f9\nAOT: GetTypedArrayElement, operand 1: OperandTypeMismatch: it is undefined|i32, and number is taken\nAOT: GetTypedArrayElement, operand 1: OperandTypeMismatch: it is undefined|i32, and number is taken\n198 |     const child = Bun.spawn([process.execPath, \"--smol\", fileURLToPath(new URL(\"./session-brief-worker.ts\", import.meta.url))],\n                                                               ^\nwarn: TS100173: This looks for \"node_modules/@staix/agent-mem/src/session-brief-worker.ts\" on disk, and once the program is moved, there is nothing there. Ship it next to the executable and find it through process.execPath\n   at <ROOT>/node_modules/@staix/agent-mem/src/hooks.ts:198:58\n\n242 |       context ??= activePlacementWriterContext(base, ownRoot);\n                                                           ^\nwarn: TS100175: This passes \"node_modules/@staix/agent-mem\" on to code that may list or read its contents, but the executable contains only some of its files. Once the executable is moved, the others are missing. Embed the folder with --asset node_modules/@staix/agent-mem\n   at <ROOT>/node_modules/@staix/agent-mem/src/sync-placement-writer-context.ts:242:54\n\n117 |       try { new RegExp(regex, \"u\"); } catch { throw new Error(`vault.pii.patterns.${name}: invalid regular expression`); }\n                      ^\nwarn: TS100058: the pattern of this regular expression isn't a constant, so it may be compiled when the program runs\n   at <ROOT>/src/config.ts:117:17\n\n35 |     const matcher = expression === undefined ? undefined : new RegExp(`^(?:${expression})$`, \"u\");\n                                                                    ^\nwarn: TS100058: the pattern of this regular expression isn't a constant, so it may be compiled when the program runs\n   at <ROOT>/src/log-filter.ts:35:64\n\n97 |     try { new RegExp(p.regex, p.flags); } catch { out.push({ label: p.name, action: \"deny\", invalid: true, matches: () => [], detect: () => true }); continue; }\n                   ^\nwarn: TS100058: the pattern of this regular expression isn't a constant, so it may be compiled when the program runs\n   at <ROOT>/src/pii.ts:97:15\n\n98 |     out.push(regexRule(p.name, p.action, () => new RegExp(p.regex, `${p.flags}g`), v => m.allow.some(a => a.toLowerCase() === v.toLowerCase())));\n                                                        ^\nwarn: TS100058: the pattern of this regular expression isn't a constant, so it may be compiled when the program runs\n   at <ROOT>/src/pii.ts:98:52\n\n120 |     masked = masked.replace(new RegExp(literal, isAscii(name) ? \"gi\" : \"g\"), \"[PERSON]\");\n                                      ^\nwarn: TS100058: the pattern of this regular expression isn't a constant, so it may be compiled when the program runs\n   at <ROOT>/src/skills-mine.ts:120:33\n\n135 |   for (const pattern of patterns) if (pattern) out = out.replace(new RegExp(pattern, \"gi\"), \"[PII]\");\n                                                                           ^\nwarn: TS100058: the pattern of this regular expression isn't a constant, so it may be compiled when the program runs\n   at <ROOT>/src/skills-mine.ts:135:70\n             note  2 regular expressions in @staix/agent-mem are compiled at run time\n                   4 regular expressions in @staix/mcp-stdio are compiled at run time (--explain lists them)\n"
+        }
+      },
+      "assumptions": [
+        {
+          "id": "amem-version",
+          "item": "agent-mem resolved at load: src/platform.ts:4 -> createRequire(import.meta.url).resolve(\"@staix/agent-mem/platform\") (src/amem/host-api.ts:18)",
+          "plain": {
+            "statusCall": {
+              "status": 0,
+              "agentMem": "0.44.0"
+            },
+            "setup": {
+              "status": 0,
+              "entryCommand": "<STAGE>/run-plain/vmem",
+              "entryArgs": [
+                "--smol",
+                "/$bunfs/_.._/_.._/bin/vmem.js",
+                "mcp"
+              ],
+              "consoleModule": "/$bunfs/_.._/_.._/src/ui/plugin.ts",
+              "consoleChange": "refused",
+              "skills": {
+                "install": 0,
+                "refused": 14,
+                "first": "packaged skill vault-connect is unavailable or invalid; reinstall a complete vmem package"
+              }
+            },
+            "skills": {
+              "status": 1,
+              "install": 0,
+              "refused": 14,
+              "first": "packaged skill vault-connect is unavailable or invalid; reinstall a complete vmem package"
+            },
+            "spec": {
+              "status": 1,
+              "ok": false,
+              "codes": [
+                "IO"
+              ]
+            }
+          },
+          "asset": {
+            "statusCall": {
+              "status": 0,
+              "agentMem": "0.44.0"
+            },
+            "setup": {
+              "status": 0,
+              "entryCommand": "<STAGE>/run-asset/vmem",
+              "entryArgs": [
+                "--smol",
+                "/$bunfs/root/bin/vmem.js",
+                "mcp"
+              ],
+              "consoleModule": "/$bunfs/root/src/ui/plugin.ts",
+              "consoleChange": "refused",
+              "skills": {
+                "install": 14,
+                "refused": 0
+              }
+            },
+            "skills": {
+              "status": 0,
+              "install": 14,
+              "refused": 0
+            },
+            "spec": {
+              "status": 1,
+              "ok": false,
+              "codes": [
+                "IO"
+              ]
+            }
+          },
+          "signal": "status --json agentMem.version",
+          "outcome": "works unchanged"
+        },
+        {
+          "id": "own-root-entry",
+          "item": "OWN_ROOT from import.meta.url: src/setup.ts:62 OWN_ROOT, :69 defaultEntry() writes the MCP entry",
+          "plain": {
+            "statusCall": {
+              "status": 0,
+              "agentMem": "0.44.0"
+            },
+            "setup": {
+              "status": 0,
+              "entryCommand": "<STAGE>/run-plain/vmem",
+              "entryArgs": [
+                "--smol",
+                "/$bunfs/_.._/_.._/bin/vmem.js",
+                "mcp"
+              ],
+              "consoleModule": "/$bunfs/_.._/_.._/src/ui/plugin.ts",
+              "consoleChange": "refused",
+              "skills": {
+                "install": 0,
+                "refused": 14,
+                "first": "packaged skill vault-connect is unavailable or invalid; reinstall a complete vmem package"
+              }
+            },
+            "skills": {
+              "status": 1,
+              "install": 0,
+              "refused": 14,
+              "first": "packaged skill vault-connect is unavailable or invalid; reinstall a complete vmem package"
+            },
+            "spec": {
+              "status": 1,
+              "ok": false,
+              "codes": [
+                "IO"
+              ]
+            }
+          },
+          "asset": {
+            "statusCall": {
+              "status": 0,
+              "agentMem": "0.44.0"
+            },
+            "setup": {
+              "status": 0,
+              "entryCommand": "<STAGE>/run-asset/vmem",
+              "entryArgs": [
+                "--smol",
+                "/$bunfs/root/bin/vmem.js",
+                "mcp"
+              ],
+              "consoleModule": "/$bunfs/root/src/ui/plugin.ts",
+              "consoleChange": "refused",
+              "skills": {
+                "install": 14,
+                "refused": 0
+              }
+            },
+            "skills": {
+              "status": 0,
+              "install": 14,
+              "refused": 0
+            },
+            "spec": {
+              "status": 1,
+              "ok": false,
+              "codes": [
+                "IO"
+              ]
+            }
+          },
+          "signal": "setup codex --json entry.args",
+          "outcome": "needs a code change"
+        },
+        {
+          "id": "own-root-console",
+          "item": "OWN_ROOT from import.meta.url: src/setup.ts:193 consoleManifest(), :203 plugin module path, hashed from disk",
+          "plain": {
+            "statusCall": {
+              "status": 0,
+              "agentMem": "0.44.0"
+            },
+            "setup": {
+              "status": 0,
+              "entryCommand": "<STAGE>/run-plain/vmem",
+              "entryArgs": [
+                "--smol",
+                "/$bunfs/_.._/_.._/bin/vmem.js",
+                "mcp"
+              ],
+              "consoleModule": "/$bunfs/_.._/_.._/src/ui/plugin.ts",
+              "consoleChange": "refused",
+              "skills": {
+                "install": 0,
+                "refused": 14,
+                "first": "packaged skill vault-connect is unavailable or invalid; reinstall a complete vmem package"
+              }
+            },
+            "skills": {
+              "status": 1,
+              "install": 0,
+              "refused": 14,
+              "first": "packaged skill vault-connect is unavailable or invalid; reinstall a complete vmem package"
+            },
+            "spec": {
+              "status": 1,
+              "ok": false,
+              "codes": [
+                "IO"
+              ]
+            }
+          },
+          "asset": {
+            "statusCall": {
+              "status": 0,
+              "agentMem": "0.44.0"
+            },
+            "setup": {
+              "status": 0,
+              "entryCommand": "<STAGE>/run-asset/vmem",
+              "entryArgs": [
+                "--smol",
+                "/$bunfs/root/bin/vmem.js",
+                "mcp"
+              ],
+              "consoleModule": "/$bunfs/root/src/ui/plugin.ts",
+              "consoleChange": "refused",
+              "skills": {
+                "install": 14,
+                "refused": 0
+              }
+            },
+            "skills": {
+              "status": 0,
+              "install": 14,
+              "refused": 0
+            },
+            "spec": {
+              "status": 1,
+              "ok": false,
+              "codes": [
+                "IO"
+              ]
+            }
+          },
+          "signal": "setup codex --json console.module",
+          "outcome": "needs a code change"
+        },
+        {
+          "id": "package-root-skills",
+          "item": "PACKAGE_ROOT from import.meta.url: src/skills-install.ts:13 reads skills/ from disk",
+          "plain": {
+            "statusCall": {
+              "status": 0,
+              "agentMem": "0.44.0"
+            },
+            "setup": {
+              "status": 0,
+              "entryCommand": "<STAGE>/run-plain/vmem",
+              "entryArgs": [
+                "--smol",
+                "/$bunfs/_.._/_.._/bin/vmem.js",
+                "mcp"
+              ],
+              "consoleModule": "/$bunfs/_.._/_.._/src/ui/plugin.ts",
+              "consoleChange": "refused",
+              "skills": {
+                "install": 0,
+                "refused": 14,
+                "first": "packaged skill vault-connect is unavailable or invalid; reinstall a complete vmem package"
+              }
+            },
+            "skills": {
+              "status": 1,
+              "install": 0,
+              "refused": 14,
+              "first": "packaged skill vault-connect is unavailable or invalid; reinstall a complete vmem package"
+            },
+            "spec": {
+              "status": 1,
+              "ok": false,
+              "codes": [
+                "IO"
+              ]
+            }
+          },
+          "asset": {
+            "statusCall": {
+              "status": 0,
+              "agentMem": "0.44.0"
+            },
+            "setup": {
+              "status": 0,
+              "entryCommand": "<STAGE>/run-asset/vmem",
+              "entryArgs": [
+                "--smol",
+                "/$bunfs/root/bin/vmem.js",
+                "mcp"
+              ],
+              "consoleModule": "/$bunfs/root/src/ui/plugin.ts",
+              "consoleChange": "refused",
+              "skills": {
+                "install": 14,
+                "refused": 0
+              }
+            },
+            "skills": {
+              "status": 0,
+              "install": 14,
+              "refused": 0
+            },
+            "spec": {
+              "status": 1,
+              "ok": false,
+              "codes": [
+                "IO"
+              ]
+            }
+          },
+          "signal": "skills export --json actions",
+          "outcome": "works with a named flag"
+        },
+        {
+          "id": "inbox-worker",
+          "item": "Worker URL from import.meta.url: src/ui/inbox.ts:55 starts inbox-worker.ts",
+          "plain": {
+            "statusCall": {
+              "status": 0,
+              "agentMem": "0.44.0"
+            },
+            "setup": {
+              "status": 0,
+              "entryCommand": "<STAGE>/run-plain/vmem",
+              "entryArgs": [
+                "--smol",
+                "/$bunfs/_.._/_.._/bin/vmem.js",
+                "mcp"
+              ],
+              "consoleModule": "/$bunfs/_.._/_.._/src/ui/plugin.ts",
+              "consoleChange": "refused",
+              "skills": {
+                "install": 0,
+                "refused": 14,
+                "first": "packaged skill vault-connect is unavailable or invalid; reinstall a complete vmem package"
+              }
+            },
+            "skills": {
+              "status": 1,
+              "install": 0,
+              "refused": 14,
+              "first": "packaged skill vault-connect is unavailable or invalid; reinstall a complete vmem package"
+            },
+            "spec": {
+              "status": 1,
+              "ok": false,
+              "codes": [
+                "IO"
+              ]
+            }
+          },
+          "asset": {
+            "statusCall": {
+              "status": 0,
+              "agentMem": "0.44.0"
+            },
+            "setup": {
+              "status": 0,
+              "entryCommand": "<STAGE>/run-asset/vmem",
+              "entryArgs": [
+                "--smol",
+                "/$bunfs/root/bin/vmem.js",
+                "mcp"
+              ],
+              "consoleModule": "/$bunfs/root/src/ui/plugin.ts",
+              "consoleChange": "refused",
+              "skills": {
+                "install": 14,
+                "refused": 0
+              }
+            },
+            "skills": {
+              "status": 0,
+              "install": 14,
+              "refused": 0
+            },
+            "spec": {
+              "status": 1,
+              "ok": false,
+              "codes": [
+                "IO"
+              ]
+            }
+          },
+          "signal": "no CLI path",
+          "outcome": "not exercised"
+        },
+        {
+          "id": "spec-gitlink-worker",
+          "item": "self re-spawn with process.execPath and its own .ts path: src/spec-gitlinks.ts:63, reached by vmem spec create",
+          "plain": {
+            "statusCall": {
+              "status": 0,
+              "agentMem": "0.44.0"
+            },
+            "setup": {
+              "status": 0,
+              "entryCommand": "<STAGE>/run-plain/vmem",
+              "entryArgs": [
+                "--smol",
+                "/$bunfs/_.._/_.._/bin/vmem.js",
+                "mcp"
+              ],
+              "consoleModule": "/$bunfs/_.._/_.._/src/ui/plugin.ts",
+              "consoleChange": "refused",
+              "skills": {
+                "install": 0,
+                "refused": 14,
+                "first": "packaged skill vault-connect is unavailable or invalid; reinstall a complete vmem package"
+              }
+            },
+            "skills": {
+              "status": 1,
+              "install": 0,
+              "refused": 14,
+              "first": "packaged skill vault-connect is unavailable or invalid; reinstall a complete vmem package"
+            },
+            "spec": {
+              "status": 1,
+              "ok": false,
+              "codes": [
+                "IO"
+              ]
+            }
+          },
+          "asset": {
+            "statusCall": {
+              "status": 0,
+              "agentMem": "0.44.0"
+            },
+            "setup": {
+              "status": 0,
+              "entryCommand": "<STAGE>/run-asset/vmem",
+              "entryArgs": [
+                "--smol",
+                "/$bunfs/root/bin/vmem.js",
+                "mcp"
+              ],
+              "consoleModule": "/$bunfs/root/src/ui/plugin.ts",
+              "consoleChange": "refused",
+              "skills": {
+                "install": 14,
+                "refused": 0
+              }
+            },
+            "skills": {
+              "status": 0,
+              "install": 14,
+              "refused": 0
+            },
+            "spec": {
+              "status": 1,
+              "ok": false,
+              "codes": [
+                "IO"
+              ]
+            }
+          },
+          "signal": "spec create --json ok",
+          "outcome": "needs a code change"
+        }
+      ],
+      "probes": {
+        "jit": {
+          "statusCall": {
+            "status": 0,
+            "agentMem": "0.44.0"
+          },
+          "setup": {
+            "status": 0,
+            "entryCommand": "<BUN>",
+            "entryArgs": [
+              "--smol",
+              "<ROOT>/bin/vmem.js",
+              "mcp"
+            ],
+            "consoleModule": "<ROOT>/src/ui/plugin.ts",
+            "consoleChange": "add",
+            "skills": {
+              "install": 14,
+              "refused": 0
+            }
+          },
+          "skills": {
+            "status": 0,
+            "install": 14,
+            "refused": 0
+          },
+          "spec": {
+            "status": 0,
+            "ok": true,
+            "codes": []
+          }
+        },
+        "plain": {
+          "statusCall": {
+            "status": 0,
+            "agentMem": "0.44.0"
+          },
+          "setup": {
+            "status": 0,
+            "entryCommand": "<STAGE>/run-plain/vmem",
+            "entryArgs": [
+              "--smol",
+              "/$bunfs/_.._/_.._/bin/vmem.js",
+              "mcp"
+            ],
+            "consoleModule": "/$bunfs/_.._/_.._/src/ui/plugin.ts",
+            "consoleChange": "refused",
+            "skills": {
+              "install": 0,
+              "refused": 14,
+              "first": "packaged skill vault-connect is unavailable or invalid; reinstall a complete vmem package"
+            }
+          },
+          "skills": {
+            "status": 1,
+            "install": 0,
+            "refused": 14,
+            "first": "packaged skill vault-connect is unavailable or invalid; reinstall a complete vmem package"
+          },
+          "spec": {
+            "status": 1,
+            "ok": false,
+            "codes": [
+              "IO"
+            ]
+          }
+        },
+        "asset": {
+          "statusCall": {
+            "status": 0,
+            "agentMem": "0.44.0"
+          },
+          "setup": {
+            "status": 0,
+            "entryCommand": "<STAGE>/run-asset/vmem",
+            "entryArgs": [
+              "--smol",
+              "/$bunfs/root/bin/vmem.js",
+              "mcp"
+            ],
+            "consoleModule": "/$bunfs/root/src/ui/plugin.ts",
+            "consoleChange": "refused",
+            "skills": {
+              "install": 14,
+              "refused": 0
+            }
+          },
+          "skills": {
+            "status": 0,
+            "install": 14,
+            "refused": 0
+          },
+          "spec": {
+            "status": 1,
+            "ok": false,
+            "codes": [
+              "IO"
+            ]
+          }
+        }
+      },
+      "samples": {
+        "--version": {
+          "jit": [
+            {
+              "wallMs": 46.995241,
+              "cpuMs": 61.898,
+              "rssMb": 28
+            },
+            {
+              "wallMs": 48.64479,
+              "cpuMs": 65.813,
+              "rssMb": 28
+            },
+            {
+              "wallMs": 47.813334000000005,
+              "cpuMs": 64.291,
+              "rssMb": 26.25
+            },
+            {
+              "wallMs": 46.941112000000004,
+              "cpuMs": 62.889,
+              "rssMb": 28
+            },
+            {
+              "wallMs": 47.51948,
+              "cpuMs": 63.458,
+              "rssMb": 28
+            },
+            {
+              "wallMs": 47.251393,
+              "cpuMs": 62.6,
+              "rssMb": 28
+            },
+            {
+              "wallMs": 48.845636999999996,
+              "cpuMs": 62.428,
+              "rssMb": 28
+            },
+            {
+              "wallMs": 48.732738,
+              "cpuMs": 66.203,
+              "rssMb": 26.25
+            },
+            {
+              "wallMs": 47.20738,
+              "cpuMs": 61.481,
+              "rssMb": 28
+            },
+            {
+              "wallMs": 47.253617,
+              "cpuMs": 61.368,
+              "rssMb": 28
+            },
+            {
+              "wallMs": 46.544359,
+              "cpuMs": 61.407,
+              "rssMb": 28
+            },
+            {
+              "wallMs": 47.529001,
+              "cpuMs": 62.776,
+              "rssMb": 28
+            },
+            {
+              "wallMs": 47.113513000000005,
+              "cpuMs": 60.915,
+              "rssMb": 28
+            },
+            {
+              "wallMs": 47.130114999999996,
+              "cpuMs": 61.987,
+              "rssMb": 29.75
+            },
+            {
+              "wallMs": 47.322093,
+              "cpuMs": 62.378,
+              "rssMb": 26.25
+            }
+          ],
+          "aot": [
+            {
+              "wallMs": 8.96391,
+              "cpuMs": 8.683,
+              "rssMb": 29.75
+            },
+            {
+              "wallMs": 8.249429,
+              "cpuMs": 7.821,
+              "rssMb": 29.75
+            },
+            {
+              "wallMs": 9.105360000000001,
+              "cpuMs": 8.633,
+              "rssMb": 29.75
+            },
+            {
+              "wallMs": 8.478521,
+              "cpuMs": 8.059,
+              "rssMb": 29.75
+            },
+            {
+              "wallMs": 9.091886,
+              "cpuMs": 8.676,
+              "rssMb": 29.75
+            },
+            {
+              "wallMs": 8.630704,
+              "cpuMs": 8.185,
+              "rssMb": 29.75
+            },
+            {
+              "wallMs": 8.739599,
+              "cpuMs": 8.46,
+              "rssMb": 29.75
+            },
+            {
+              "wallMs": 8.660172000000001,
+              "cpuMs": 8.346,
+              "rssMb": 29.75
+            },
+            {
+              "wallMs": 8.785053999999999,
+              "cpuMs": 8.509,
+              "rssMb": 29.75
+            },
+            {
+              "wallMs": 8.059794,
+              "cpuMs": 7.656,
+              "rssMb": 29.75
+            },
+            {
+              "wallMs": 9.181519999999999,
+              "cpuMs": 8.766,
+              "rssMb": 29.75
+            },
+            {
+              "wallMs": 8.397169,
+              "cpuMs": 8.132,
+              "rssMb": 29.75
+            },
+            {
+              "wallMs": 8.736509000000002,
+              "cpuMs": 8.472,
+              "rssMb": 29.75
+            },
+            {
+              "wallMs": 8.20818,
+              "cpuMs": 7.948,
+              "rssMb": 29.75
+            },
+            {
+              "wallMs": 8.999634,
+              "cpuMs": 8.474,
+              "rssMb": 29.75
+            }
+          ]
+        },
+        "search --json": {
+          "jit": [
+            {
+              "wallMs": 80.313735,
+              "cpuMs": 100.487,
+              "rssMb": 45.5
+            },
+            {
+              "wallMs": 83.16493700000001,
+              "cpuMs": 104.99,
+              "rssMb": 47.25
+            },
+            {
+              "wallMs": 80.108409,
+              "cpuMs": 104.476,
+              "rssMb": 45.5
+            },
+            {
+              "wallMs": 80.512816,
+              "cpuMs": 103.978,
+              "rssMb": 45.5
+            },
+            {
+              "wallMs": 82.18528699999999,
+              "cpuMs": 103.972,
+              "rssMb": 47.25
+            },
+            {
+              "wallMs": 81.55368299999999,
+              "cpuMs": 104.291,
+              "rssMb": 47.25
+            },
+            {
+              "wallMs": 78.992262,
+              "cpuMs": 101.155,
+              "rssMb": 43.75
+            },
+            {
+              "wallMs": 81.769331,
+              "cpuMs": 104.545,
+              "rssMb": 47.25
+            },
+            {
+              "wallMs": 78.958538,
+              "cpuMs": 100.877,
+              "rssMb": 45.5
+            },
+            {
+              "wallMs": 80.566095,
+              "cpuMs": 102.922,
+              "rssMb": 47.25
+            },
+            {
+              "wallMs": 79.77134600000001,
+              "cpuMs": 99.222,
+              "rssMb": 47.25
+            },
+            {
+              "wallMs": 81.16141900000001,
+              "cpuMs": 102.028,
+              "rssMb": 47.25
+            },
+            {
+              "wallMs": 81.990543,
+              "cpuMs": 103.655,
+              "rssMb": 47.25
+            },
+            {
+              "wallMs": 80.020204,
+              "cpuMs": 103.802,
+              "rssMb": 45.5
+            },
+            {
+              "wallMs": 82.800099,
+              "cpuMs": 104.444,
+              "rssMb": 45.5
+            }
+          ],
+          "aot": [
+            {
+              "wallMs": 34.755539,
+              "cpuMs": 34.291,
+              "rssMb": 43.75
+            },
+            {
+              "wallMs": 33.140024000000004,
+              "cpuMs": 32.643,
+              "rssMb": 43.75
+            },
+            {
+              "wallMs": 34.103142,
+              "cpuMs": 33.676,
+              "rssMb": 43.75
+            },
+            {
+              "wallMs": 32.986784,
+              "cpuMs": 32.47,
+              "rssMb": 43.75
+            },
+            {
+              "wallMs": 34.389492000000004,
+              "cpuMs": 33.918,
+              "rssMb": 43.75
+            },
+            {
+              "wallMs": 33.094759,
+              "cpuMs": 32.668,
+              "rssMb": 43.75
+            },
+            {
+              "wallMs": 34.453507,
+              "cpuMs": 33.985,
+              "rssMb": 43.75
+            },
+            {
+              "wallMs": 32.862342,
+              "cpuMs": 32.431,
+              "rssMb": 43.75
+            },
+            {
+              "wallMs": 34.381757,
+              "cpuMs": 33.892,
+              "rssMb": 43.75
+            },
+            {
+              "wallMs": 32.963583,
+              "cpuMs": 32.459,
+              "rssMb": 43.75
+            },
+            {
+              "wallMs": 35.162456000000006,
+              "cpuMs": 34.657,
+              "rssMb": 43.75
+            },
+            {
+              "wallMs": 33.149736000000004,
+              "cpuMs": 32.675,
+              "rssMb": 43.75
+            },
+            {
+              "wallMs": 33.970922,
+              "cpuMs": 33.545,
+              "rssMb": 43.75
+            },
+            {
+              "wallMs": 33.415653,
+              "cpuMs": 32.963,
+              "rssMb": 43.75
+            },
+            {
+              "wallMs": 33.548483000000004,
+              "cpuMs": 33.075,
+              "rssMb": 43.75
+            }
+          ]
+        },
+        "show": {
+          "jit": [
+            {
+              "wallMs": 83.672015,
+              "cpuMs": 107.005,
+              "rssMb": 47.25
+            },
+            {
+              "wallMs": 83.43101,
+              "cpuMs": 106.376,
+              "rssMb": 43.75
+            },
+            {
+              "wallMs": 85.00657299999999,
+              "cpuMs": 107.02,
+              "rssMb": 47.25
+            },
+            {
+              "wallMs": 85.813267,
+              "cpuMs": 109.848,
+              "rssMb": 45.5
+            },
+            {
+              "wallMs": 82.389335,
+              "cpuMs": 106.076,
+              "rssMb": 45.5
+            },
+            {
+              "wallMs": 85.78201,
+              "cpuMs": 109.626,
+              "rssMb": 47.25
+            },
+            {
+              "wallMs": 83.592963,
+              "cpuMs": 106.826,
+              "rssMb": 47.25
+            },
+            {
+              "wallMs": 85.729479,
+              "cpuMs": 107.681,
+              "rssMb": 47.25
+            },
+            {
+              "wallMs": 83.77849400000001,
+              "cpuMs": 107.617,
+              "rssMb": 47.25
+            },
+            {
+              "wallMs": 83.953636,
+              "cpuMs": 108.281,
+              "rssMb": 47.25
+            },
+            {
+              "wallMs": 83.781625,
+              "cpuMs": 107.689,
+              "rssMb": 43.75
+            },
+            {
+              "wallMs": 84.07679300000001,
+              "cpuMs": 105.799,
+              "rssMb": 47.25
+            },
+            {
+              "wallMs": 85.66628,
+              "cpuMs": 108.256,
+              "rssMb": 45.5
+            },
+            {
+              "wallMs": 84.14474899999999,
+              "cpuMs": 107.052,
+              "rssMb": 47.25
+            },
+            {
+              "wallMs": 82.672286,
+              "cpuMs": 104.612,
+              "rssMb": 47.25
+            }
+          ],
+          "aot": [
+            {
+              "wallMs": 36.880961,
+              "cpuMs": 36.428,
+              "rssMb": 43.75
+            },
+            {
+              "wallMs": 35.331354,
+              "cpuMs": 34.879,
+              "rssMb": 43.75
+            },
+            {
+              "wallMs": 37.129994,
+              "cpuMs": 36.632,
+              "rssMb": 43.75
+            },
+            {
+              "wallMs": 34.833781,
+              "cpuMs": 34.411,
+              "rssMb": 43.75
+            },
+            {
+              "wallMs": 37.156732000000005,
+              "cpuMs": 36.719,
+              "rssMb": 43.75
+            },
+            {
+              "wallMs": 35.801818999999995,
+              "cpuMs": 35.339,
+              "rssMb": 43.75
+            },
+            {
+              "wallMs": 35.548127,
+              "cpuMs": 35.136,
+              "rssMb": 43.75
+            },
+            {
+              "wallMs": 35.042469000000004,
+              "cpuMs": 34.495,
+              "rssMb": 43.75
+            },
+            {
+              "wallMs": 36.309895000000004,
+              "cpuMs": 35.816,
+              "rssMb": 43.75
+            },
+            {
+              "wallMs": 35.905116,
+              "cpuMs": 35.424,
+              "rssMb": 43.75
+            },
+            {
+              "wallMs": 36.961107999999996,
+              "cpuMs": 36.449,
+              "rssMb": 43.75
+            },
+            {
+              "wallMs": 36.091350999999996,
+              "cpuMs": 35.613,
+              "rssMb": 43.75
+            },
+            {
+              "wallMs": 36.418861,
+              "cpuMs": 35.986,
+              "rssMb": 43.75
+            },
+            {
+              "wallMs": 35.186459000000006,
+              "cpuMs": 34.751,
+              "rssMb": 43.75
+            },
+            {
+              "wallMs": 36.450493,
+              "cpuMs": 35.998,
+              "rssMb": 43.75
+            }
+          ]
+        },
+        "stats --json": {
+          "jit": [
+            {
+              "wallMs": 203.534396,
+              "cpuMs": 288.295,
+              "rssMb": 63
+            },
+            {
+              "wallMs": 207.479678,
+              "cpuMs": 290.821,
+              "rssMb": 64.75
+            },
+            {
+              "wallMs": 209.78671,
+              "cpuMs": 290.718,
+              "rssMb": 59.5
+            },
+            {
+              "wallMs": 210.206314,
+              "cpuMs": 296.052,
+              "rssMb": 61.25
+            },
+            {
+              "wallMs": 212.44339599999998,
+              "cpuMs": 294.267,
+              "rssMb": 61.25
+            },
+            {
+              "wallMs": 207.906566,
+              "cpuMs": 291.259,
+              "rssMb": 59.5
+            },
+            {
+              "wallMs": 220.752005,
+              "cpuMs": 311.594,
+              "rssMb": 61.25
+            },
+            {
+              "wallMs": 209.116862,
+              "cpuMs": 294.2,
+              "rssMb": 59.5
+            },
+            {
+              "wallMs": 207.11645800000002,
+              "cpuMs": 291.345,
+              "rssMb": 59.5
+            },
+            {
+              "wallMs": 211.00974,
+              "cpuMs": 297.922,
+              "rssMb": 64.75
+            },
+            {
+              "wallMs": 207.918597,
+              "cpuMs": 294.331,
+              "rssMb": 59.5
+            },
+            {
+              "wallMs": 218.057194,
+              "cpuMs": 305.62,
+              "rssMb": 63
+            },
+            {
+              "wallMs": 211.102576,
+              "cpuMs": 292.947,
+              "rssMb": 63
+            },
+            {
+              "wallMs": 212.00709999999998,
+              "cpuMs": 294.035,
+              "rssMb": 63
+            },
+            {
+              "wallMs": 208.905725,
+              "cpuMs": 293.856,
+              "rssMb": 61.25
+            }
+          ],
+          "aot": [
+            {
+              "wallMs": 131.59440999999998,
+              "cpuMs": 131.807,
+              "rssMb": 54.25
+            },
+            {
+              "wallMs": 134.40400899999997,
+              "cpuMs": 134.692,
+              "rssMb": 54.25
+            },
+            {
+              "wallMs": 129.05414399999998,
+              "cpuMs": 129.392,
+              "rssMb": 54.25
+            },
+            {
+              "wallMs": 128.56133,
+              "cpuMs": 128.844,
+              "rssMb": 54.25
+            },
+            {
+              "wallMs": 130.54024,
+              "cpuMs": 130.877,
+              "rssMb": 54.25
+            },
+            {
+              "wallMs": 132.513784,
+              "cpuMs": 132.802,
+              "rssMb": 54.25
+            },
+            {
+              "wallMs": 137.779844,
+              "cpuMs": 138.294,
+              "rssMb": 54.25
+            },
+            {
+              "wallMs": 138.299465,
+              "cpuMs": 138.514,
+              "rssMb": 54.25
+            },
+            {
+              "wallMs": 131.021863,
+              "cpuMs": 131.301,
+              "rssMb": 54.25
+            },
+            {
+              "wallMs": 131.08846499999999,
+              "cpuMs": 131.37,
+              "rssMb": 54.25
+            },
+            {
+              "wallMs": 138.373016,
+              "cpuMs": 138.502,
+              "rssMb": 54.25
+            },
+            {
+              "wallMs": 129.29583499999998,
+              "cpuMs": 129.406,
+              "rssMb": 54.25
+            },
+            {
+              "wallMs": 134.36278199999998,
+              "cpuMs": 134.734,
+              "rssMb": 54.25
+            },
+            {
+              "wallMs": 129.89528199999998,
+              "cpuMs": 130.316,
+              "rssMb": 54.25
+            },
+            {
+              "wallMs": 132.080486,
+              "cpuMs": 132.29,
+              "rssMb": 54.25
+            }
+          ]
+        },
+        "patch --json": {
+          "jit": [
+            {
+              "wallMs": 495.184946,
+              "cpuMs": 717.939,
+              "rssMb": 131.2265625
+            },
+            {
+              "wallMs": 488.154292,
+              "cpuMs": 699.834,
+              "rssMb": 124.25
+            },
+            {
+              "wallMs": 477.77968799999996,
+              "cpuMs": 701.861,
+              "rssMb": 124.25
+            },
+            {
+              "wallMs": 508.44518800000003,
+              "cpuMs": 726.794,
+              "rssMb": 126.97265625
+            },
+            {
+              "wallMs": 489.567444,
+              "cpuMs": 707.301,
+              "rssMb": 124.25
+            },
+            {
+              "wallMs": 500.137465,
+              "cpuMs": 717.161,
+              "rssMb": 129.13671875
+            },
+            {
+              "wallMs": 496.279351,
+              "cpuMs": 718.21,
+              "rssMb": 127.75
+            },
+            {
+              "wallMs": 512.5783,
+              "cpuMs": 752.198,
+              "rssMb": 124.25
+            },
+            {
+              "wallMs": 521.997558,
+              "cpuMs": 741.669,
+              "rssMb": 125.66796875
+            },
+            {
+              "wallMs": 515.395754,
+              "cpuMs": 740.343,
+              "rssMb": 129.5
+            },
+            {
+              "wallMs": 519.629425,
+              "cpuMs": 746.091,
+              "rssMb": 131.90234375
+            },
+            {
+              "wallMs": 508.38887,
+              "cpuMs": 735.337,
+              "rssMb": 129.234375
+            },
+            {
+              "wallMs": 503.219576,
+              "cpuMs": 734.096,
+              "rssMb": 131.25
+            },
+            {
+              "wallMs": 503.343211,
+              "cpuMs": 733.202,
+              "rssMb": 125.15625
+            },
+            {
+              "wallMs": 497.727582,
+              "cpuMs": 731.236,
+              "rssMb": 133
+            }
+          ],
+          "aot": [
+            {
+              "wallMs": 320.67117399999995,
+              "cpuMs": 315.6,
+              "rssMb": 80.5
+            },
+            {
+              "wallMs": 317.38095,
+              "cpuMs": 313.621,
+              "rssMb": 80.5
+            },
+            {
+              "wallMs": 329.550977,
+              "cpuMs": 322.916,
+              "rssMb": 80.5
+            },
+            {
+              "wallMs": 326.980616,
+              "cpuMs": 320.835,
+              "rssMb": 82.25
+            },
+            {
+              "wallMs": 323.55559600000004,
+              "cpuMs": 320.548,
+              "rssMb": 80.5
+            },
+            {
+              "wallMs": 320.83267900000004,
+              "cpuMs": 316.622,
+              "rssMb": 80.5
+            },
+            {
+              "wallMs": 328.75988700000005,
+              "cpuMs": 325.684,
+              "rssMb": 80.5
+            },
+            {
+              "wallMs": 332.711773,
+              "cpuMs": 325.386,
+              "rssMb": 82.25
+            },
+            {
+              "wallMs": 328.805658,
+              "cpuMs": 324.167,
+              "rssMb": 80.5
+            },
+            {
+              "wallMs": 337.327745,
+              "cpuMs": 332.401,
+              "rssMb": 78.75
+            },
+            {
+              "wallMs": 339.796355,
+              "cpuMs": 327.592,
+              "rssMb": 80.5
+            },
+            {
+              "wallMs": 332.978679,
+              "cpuMs": 327.714,
+              "rssMb": 80.5
+            },
+            {
+              "wallMs": 329.92515099999997,
+              "cpuMs": 326.166,
+              "rssMb": 78.75
+            },
+            {
+              "wallMs": 332.796952,
+              "cpuMs": 333.281,
+              "rssMb": 80.5
+            },
+            {
+              "wallMs": 333.056763,
+              "cpuMs": 329.961,
+              "rssMb": 82.25
+            }
+          ]
+        }
+      },
+      "equivalence": [
+        {
+          "call": "--version",
+          "same": true
+        },
+        {
+          "call": "--help",
+          "same": true
+        },
+        {
+          "call": "manifest --json",
+          "same": true
+        },
+        {
+          "call": "status --json",
+          "same": true
+        },
+        {
+          "call": "vaults list --json",
+          "same": true
+        },
+        {
+          "call": "search bench marker0007 --limit 10 --json",
+          "same": true
+        },
+        {
+          "call": "show bench finding-0001",
+          "same": true
+        },
+        {
+          "call": "stats bench --json",
+          "same": true
+        },
+        {
+          "call": "specs list --json",
+          "same": true
+        },
+        {
+          "call": "patch bench finding-4998 --old Revision 0. --new Revision 1. --json",
+          "same": true
+        }
+      ],
+      "gate": {
+        "--version": {
+          "jitP50": 47.253617,
+          "aotP50": 8.736509000000002,
+          "changePct": -81.51144916589135,
+          "thresholdPct": -25,
+          "met": null
+        },
+        "search --json": {
+          "jitP50": 80.566095,
+          "aotP50": 33.548483000000004,
+          "changePct": -58.359055381795535,
+          "thresholdPct": -25,
+          "met": true
+        },
+        "show": {
+          "jitP50": 83.953636,
+          "aotP50": 36.091350999999996,
+          "changePct": -57.0103777280117,
+          "thresholdPct": -25,
+          "met": true
+        },
+        "stats --json": {
+          "jitP50": 209.78671,
+          "aotP50": 131.59440999999998,
+          "changePct": -37.27228478867895,
+          "thresholdPct": -25,
+          "met": null
+        },
+        "patch --json": {
+          "jitP50": 503.219576,
+          "aotP50": 329.550977,
+          "changePct": -34.511495037704975,
+          "thresholdPct": -25,
+          "met": null
+        },
+        "mcp start to tools/list": {
+          "jitP50": 93.97850900000776,
+          "aotP50": 11.242126999997708,
+          "changePct": -88.03755547984191,
+          "thresholdPct": -25,
+          "met": true
+        }
+      },
+      "drift": [],
+      "mcpDrift": [],
+      "mcpSessions": {
+        "jit": [
+          {
+            "status": 0,
+            "startMs": 95.00485499999922,
+            "idleRssMb": 49.4375,
+            "peakRssMb": 95.5078125,
+            "searchMs": [
+              24.178291999996873,
+              22.723102000003564,
+              21.566272000003664,
+              22.884085999998206,
+              22.922538999999233,
+              20.857772000003024,
+              23.20657800000481,
+              20.2090790000002,
+              22.65097799999785,
+              27.203317999999854
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 94.65943900000275,
+            "idleRssMb": 49.11328125,
+            "peakRssMb": 95.7890625,
+            "searchMs": [
+              21.162739000006695,
+              24.596640999996453,
+              20.949298999999883,
+              22.57882700000482,
+              21.12356500000169,
+              24.78668900000048,
+              21.26601999999548,
+              23.253114999999525,
+              20.618835000001127,
+              21.44110499999806
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 93.81217100000504,
+            "idleRssMb": 49.51953125,
+            "peakRssMb": 97.48046875,
+            "searchMs": [
+              24.82098799999949,
+              22.58641699999862,
+              24.621231000004627,
+              22.01700300000084,
+              23.68129900000349,
+              22.03004299999884,
+              24.77588200000173,
+              21.62169300000096,
+              23.3052730000054,
+              21.957272999999986
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 93.37043899999117,
+            "idleRssMb": 49.33203125,
+            "peakRssMb": 94.8125,
+            "searchMs": [
+              21.242196999999578,
+              23.57760899999994,
+              21.645283000005293,
+              22.537956000000122,
+              20.787232000002405,
+              24.037131000004592,
+              20.82650399999693,
+              22.835116000002017,
+              20.710619000004954,
+              23.66900799999712
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 93.97850900000776,
+            "idleRssMb": 49.31640625,
+            "peakRssMb": 96,
+            "searchMs": [
+              22.11095299999579,
+              23.8218579999957,
+              21.35551999999734,
+              24.04870800000208,
+              20.839617999998154,
+              23.46644699999888,
+              20.799563999986276,
+              23.11689699999988,
+              19.845186000005924,
+              20.672031999987666
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 94.9190319999907,
+            "idleRssMb": 49.55078125,
+            "peakRssMb": 95.8203125,
+            "searchMs": [
+              22.757941999996547,
+              25.23694799999066,
+              23.121538000006694,
+              25.003584999998566,
+              23.137043000009726,
+              26.790179000003263,
+              22.78807599999709,
+              22.115829999995185,
+              24.28236100000504,
+              22.01596000000427
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 98.2998959999968,
+            "idleRssMb": 49.01171875,
+            "peakRssMb": 95.4296875,
+            "searchMs": [
+              23.93715900000825,
+              24.095323999994434,
+              21.52007899999444,
+              24.618916999999783,
+              21.088325999997323,
+              25.1624540000048,
+              21.932717000003322,
+              21.599977999998373,
+              23.92993299999216,
+              21.81952900000033
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 96.58600399999705,
+            "idleRssMb": 49.3125,
+            "peakRssMb": 94.8203125,
+            "searchMs": [
+              25.398960999998963,
+              21.771218000008957,
+              23.547435999993468,
+              21.084083999987342,
+              24.42952299999888,
+              20.84286200000497,
+              23.156222999998135,
+              24.68740200001048,
+              23.5680629999988,
+              22.55034099999466
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 93.12052599999879,
+            "idleRssMb": 49.23828125,
+            "peakRssMb": 93.94140625,
+            "searchMs": [
+              23.863861000005272,
+              24.533681000000797,
+              23.138999999995576,
+              37.12591699999757,
+              48.01033499999903,
+              52.32829099999799,
+              50.34712200000649,
+              49.515425999998115,
+              45.3002809999889,
+              25.366660999992746
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 92.39013800000248,
+            "idleRssMb": 49.44921875,
+            "peakRssMb": 96.4375,
+            "searchMs": [
+              25.083482999994885,
+              21.195472000006703,
+              23.04932399999234,
+              20.945395000002463,
+              22.361653000014485,
+              20.89000300000771,
+              25.337592000010773,
+              21.398088000001735,
+              22.45258399999875,
+              21.372841000003973
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 93.95208299999649,
+            "idleRssMb": 49.3359375,
+            "peakRssMb": 101.28125,
+            "searchMs": [
+              27.336318000001484,
+              25.10995399999956,
+              26.6902609999961,
+              24.12830299999041,
+              27.32240799999272,
+              23.885190999993938,
+              28.008883999995305,
+              23.8939160000009,
+              24.39482099999441,
+              21.62535200000275
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 93.04599899999448,
+            "idleRssMb": 49.86328125,
+            "peakRssMb": 95.82421875,
+            "searchMs": [
+              20.931646999990335,
+              22.160622000010335,
+              20.763145000004442,
+              24.485117999996874,
+              21.321716000005836,
+              23.176244000002043,
+              21.1943489999976,
+              23.87905299999693,
+              21.38003800000297,
+              21.650554000007105
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 94.48751099999936,
+            "idleRssMb": 49.42578125,
+            "peakRssMb": 97.12890625,
+            "searchMs": [
+              20.416701000009198,
+              23.478627000004053,
+              20.59003500000108,
+              24.10341699999117,
+              20.669716999997036,
+              24.13375900000392,
+              21.27127900000778,
+              22.026356000002124,
+              24.409015999990515,
+              22.488935999994283
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 94.87969799998973,
+            "idleRssMb": 49.14453125,
+            "peakRssMb": 96.5703125,
+            "searchMs": [
+              21.818912000002456,
+              23.83809900000051,
+              21.32796999999846,
+              24.946767000001273,
+              20.78806999999506,
+              22.14802699998836,
+              19.970793000000413,
+              22.965142000000924,
+              20.418616999988444,
+              22.40691999999399
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 93.46595100000559,
+            "idleRssMb": 49.1328125,
+            "peakRssMb": 95.765625,
+            "searchMs": [
+              21.16991300000518,
+              22.30989000000409,
+              22.889972999997553,
+              21.709708000009414,
+              27.40560600000026,
+              22.036519000001135,
+              23.605088999989675,
+              21.59860199999821,
+              24.229673000008916,
+              21.23098100000061
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          }
+        ],
+        "aot": [
+          {
+            "status": 0,
+            "startMs": 11.242126999997708,
+            "idleRssMb": 37.46484375,
+            "peakRssMb": 70.515625,
+            "searchMs": [
+              19.29129699999612,
+              20.65695499999856,
+              19.543833999996423,
+              19.620789000000514,
+              21.508736999996472,
+              20.006522999996378,
+              20.960872999996354,
+              19.6740690000006,
+              20.908916000000318,
+              19.48618400000123
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 11.207978999998886,
+            "idleRssMb": 37.51171875,
+            "peakRssMb": 71.03515625,
+            "searchMs": [
+              19.509166999996523,
+              21.057099999998172,
+              19.5503549999994,
+              20.12300200000027,
+              20.7446409999975,
+              19.099733999995806,
+              20.059901000000536,
+              19.33743599999434,
+              20.343611000003875,
+              19.25373899999977
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 11.860292000004847,
+            "idleRssMb": 37.3984375,
+            "peakRssMb": 70.32421875,
+            "searchMs": [
+              19.173541000003752,
+              20.189635000002454,
+              19.252929999995104,
+              19.22651500000211,
+              20.125437999995484,
+              18.96220600000379,
+              19.714183000003686,
+              19.113069999999425,
+              21.17358200000308,
+              19.522917000002053
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 11.592358000001695,
+            "idleRssMb": 37.47265625,
+            "peakRssMb": 70.63671875,
+            "searchMs": [
+              19.92744399998628,
+              21.16365999999107,
+              19.74303699999291,
+              19.547405999997864,
+              21.43803599999228,
+              19.56222500000149,
+              20.443570000003092,
+              19.153896000003442,
+              20.576660000006086,
+              19.211439000006067
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 10.855747999987216,
+            "idleRssMb": 37.4375,
+            "peakRssMb": 71.0390625,
+            "searchMs": [
+              19.491221999996924,
+              20.141826999999466,
+              18.84332600000198,
+              19.104429999992135,
+              20.172013999996125,
+              19.075420000008307,
+              20.08806199999526,
+              19.189429999998538,
+              20.466276999999536,
+              18.681761999992887
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 10.920910999993794,
+            "idleRssMb": 37.33984375,
+            "peakRssMb": 70.578125,
+            "searchMs": [
+              20.45093700000143,
+              22.126187999994727,
+              19.674293000003672,
+              20.556397000007564,
+              21.278009999994538,
+              19.324869999996736,
+              21.372195000003558,
+              21.171346999995876,
+              22.0856930000009,
+              20.672552999996697
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 11.246916000003694,
+            "idleRssMb": 37.65625,
+            "peakRssMb": 70.890625,
+            "searchMs": [
+              20.396976999996696,
+              21.63336600000912,
+              19.93741399999999,
+              19.64935200000764,
+              20.397420000008424,
+              18.69618800000171,
+              20.21121100000164,
+              19.21788799999922,
+              20.415711999987252,
+              19.34524199999578
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 11.587174999993294,
+            "idleRssMb": 37.34765625,
+            "peakRssMb": 70.99609375,
+            "searchMs": [
+              19.540296999999555,
+              20.391631999998935,
+              19.238758000006783,
+              19.463755000004312,
+              20.172882000013487,
+              19.166342999989865,
+              20.615852000002633,
+              20.334376999991946,
+              23.734686999989208,
+              22.78645400000096
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 11.213374999992084,
+            "idleRssMb": 37.359375,
+            "peakRssMb": 71.26171875,
+            "searchMs": [
+              20.46009400000912,
+              21.558691999991424,
+              19.383570999998483,
+              21.152413000003435,
+              21.269784999996773,
+              19.971795999997994,
+              21.839374999995925,
+              20.60886500000197,
+              21.928318999998737,
+              21.2621300000028
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 11.276089999999385,
+            "idleRssMb": 37.390625,
+            "peakRssMb": 70.2578125,
+            "searchMs": [
+              21.648071000003256,
+              23.27240799998981,
+              22.036845999988145,
+              21.959525999991456,
+              23.007245000000694,
+              22.37630899999931,
+              23.662706999995862,
+              21.226899999994203,
+              21.47105300000112,
+              20.364763999998104
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 10.850869000001694,
+            "idleRssMb": 37.47265625,
+            "peakRssMb": 70.4453125,
+            "searchMs": [
+              19.05149199999869,
+              21.035903999989387,
+              19.526605000006384,
+              20.316087999992305,
+              21.886982999989414,
+              19.36827400000766,
+              20.141878000009456,
+              18.971629000006942,
+              20.723233999990043,
+              19.00394999999844
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 11.21360299999651,
+            "idleRssMb": 37.51953125,
+            "peakRssMb": 71.28125,
+            "searchMs": [
+              19.285474000003887,
+              20.522300999989966,
+              18.906085000009625,
+              19.404254000008223,
+              20.331453999999212,
+              18.927012000000104,
+              19.950385999996797,
+              19.301923999999417,
+              21.045729999998002,
+              19.68553800000518
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 11.361698000007891,
+            "idleRssMb": 37.51953125,
+            "peakRssMb": 70.2734375,
+            "searchMs": [
+              20.43568100000266,
+              21.854743999996572,
+              20.640886000008322,
+              20.28839600000356,
+              22.687455000006594,
+              19.76153200000408,
+              20.142276999991736,
+              19.55552799999714,
+              20.634378999995533,
+              19.21485199999006
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 11.318421999996644,
+            "idleRssMb": 37.2734375,
+            "peakRssMb": 70.6015625,
+            "searchMs": [
+              18.868860999995377,
+              20.242195999991964,
+              20.85389899999427,
+              19.017597999991267,
+              19.865620999989915,
+              18.840811999994912,
+              20.10240299999714,
+              19.122687999988557,
+              21.044997999997577,
+              19.926871999996365
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          },
+          {
+            "status": 0,
+            "startMs": 10.747059000001173,
+            "idleRssMb": 37.3515625,
+            "peakRssMb": 70.3203125,
+            "searchMs": [
+              20.99308000000019,
+              21.563154000003124,
+              20.310922999997274,
+              20.429828000007547,
+              21.315985000008368,
+              19.565134000004036,
+              20.984765999994124,
+              19.26170099999581,
+              20.68911300000036,
+              19.234749999988708
+            ],
+            "hits": [
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1,
+              1
+            ],
+            "toolsHash": "dce018b06952a1ed",
+            "transcriptHash": "86d3e84ccb8c992a",
+            "stderr": "",
+            "written": [],
+            "transcriptBytes": 65311,
+            "toolsBytes": 57845
+          }
+        ]
+      },
+      "equivalenceHolds": true
+    }
+  ]
+}
