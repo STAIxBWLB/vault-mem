@@ -977,7 +977,7 @@ async function checkMode(): Promise<void> {
           (headerDifference(started.header, patched.header) ?? "the headers hold different lines");
       }
       const named = writtenName(pairs[variant].root, text => mask(text, pairs[variant]))(noteFile(variant), true);
-      const row = observation.written.find(entry => entry.startsWith(`${named}=`));
+      const row = observation.written.find(entry => entry.startsWith(`${named.replace(/%/g, "%25").replace(/=/g, "%3D")}=`));
       if (row === undefined) return `${variant} changed no file for ${noteRel} in its own listing`;
       if (row.endsWith("=removed")) return `${variant} removed ${noteRel} instead of rewriting it`;
       return undefined;

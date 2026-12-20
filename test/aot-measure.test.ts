@@ -520,6 +520,21 @@ test("a snapshot difference is named per path, a rewrite and a removal told apar
   const after = new Map([["a.md", "1"], ["b.md", "9"], ["d.md", "4"]]);
   expect(changes(before, after)).toEqual(["b.md=9", "c.md=removed", "d.md=4"]);
   expect(changes(before, before)).toEqual([]);
+  // The first `=` ends the name: a name holding one is encoded, so it cannot read as a shorter name with another value.
+  const linked = changes(new Map(), new Map([["p", "link:q=dir"]])), dir = changes(new Map(), new Map([["p=link:q", "dir"]]));
+  expect(linked).toEqual(["p=link:q=dir"]);
+  expect(dir).toEqual(["p%3Dlink:q=dir"]);
+  expect(changes(new Map(), new Map([["100%", "1"]]))).toEqual(["100%25=1"]);
+});
+
+test("a fixture name masks only the leading fixture root", () => {
+  const name = writtenName("/fx", text => text);
+  expect(name("/fx/vault/copy/fx/note.md", true)).toBe("<FX>/vault/copy/fx/note.md");
+  expect(name("/fx", true)).toBe("<FX>");
+  expect(name("/fxother/a.md", true)).toBe("/fxother/a.md");
+  expect(name("/fx/a.md", false)).toBe("new:/fx/a.md");
+  // An arm root embedded deeper in the path stays as it was, so it is not folded into the other arm's own name.
+  expect(writtenName("/s/fx-jit", text => text)("/s/fx-jit/vault/s/fx-jit/a.md", true)).toBe("<FX>/vault/s/fx-jit/a.md");
 });
 
 test("the six rows the measured builds produce are the ones the receipt cites", () => {

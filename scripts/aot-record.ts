@@ -434,13 +434,15 @@ export function callEnd(result: { exitCode: number | null; signalCode?: string |
 /**
  * What a later snapshot holds that an earlier one did not, or holds under a different digest, path by path. `name` is
  * told whether the path was in the earlier snapshot, so a caller can name an entry the call created differently from
- * one it rewrote or removed.
+ * one it rewrote or removed. A `%` or `=` in a name is percent-encoded, so the first `=` always ends the name: a name
+ * holding one could otherwise read as another name whose value, a link target say, held the rest.
  */
 export function changes(before: Map<string, string>, after: Map<string, string>,
   name: (path: string, existed: boolean) => string = path => path): string[] {
   const out: string[] = [];
-  for (const [path, hash] of after) if (before.get(path) !== hash) out.push(`${name(path, before.has(path))}=${hash}`);
-  for (const path of before.keys()) if (!after.has(path)) out.push(`${name(path, true)}=removed`);
+  const named = (path: string, existed: boolean) => name(path, existed).replace(/%/g, "%25").replace(/=/g, "%3D");
+  for (const [path, hash] of after) if (before.get(path) !== hash) out.push(`${named(path, before.has(path))}=${hash}`);
+  for (const path of before.keys()) if (!after.has(path)) out.push(`${named(path, true)}=removed`);
   return out.sort();
 }
 
@@ -453,7 +455,9 @@ export function changes(before: Map<string, string>, after: Map<string, string>,
  * other arm created.
  */
 export function writtenName(root: string, mask: (text: string) => string): (path: string, existed: boolean) => string {
-  return (path, existed) => existed ? path.split(root).join("<FX>") : `new:${mask(path)}`;
+  // Only the leading root is replaced: a later copy of the root inside the path is part of the fixture-relative name.
+  return (path, existed) => !existed ? `new:${mask(path)}`
+    : path === root || path.startsWith(`${root}/`) ? `<FX>${path.slice(root.length)}` : path;
 }
 
 /**
