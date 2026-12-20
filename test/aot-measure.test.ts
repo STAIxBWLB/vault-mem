@@ -802,7 +802,10 @@ test("the write detail masks the unencoded name of an existing file", () => {
   // The comparison key stays encoded and exact.
   expect(jit).toEqual([expect.stringMatching(/^<FX>\/vault\/run%3D2s\.md=/)]);
   const shown = writtenDifference(jit, aot);
-  expect(shown).toContain("run=<DUR>.md");
+  expect(shown).toContain('"<FX>/vault/run=<DUR>.md"=');
+  // Two links with distinct keys do not display as one row.
+  expect(writtenDifference(["a%3Dlink:b=link:c"], ["a=link:b=link:c"]))
+    .toBe('files written differ: "a=link:b"=link:c (jit 1, aot 0), a=link:b=link:c (jit 0, aot 1)');
   expect(shown).not.toMatch(/[23]s\.md/);
 });
 

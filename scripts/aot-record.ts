@@ -480,10 +480,12 @@ export function writtenName(root: string, mask: (text: string) => string,
   };
   const group = (base: string, dir: string): string => {
     if (after === undefined || after.get(dir) !== "dir") return "";
-    const rows: string[] = [];
-    for (const [path, hash] of after) if (path.startsWith(`${dir}/`)) rows.push(`${below(base, dir, path)}=${hash}`);
+    const rows: [string, string][] = [];
+    for (const [path, hash] of after) if (path.startsWith(`${dir}/`)) rows.push([below(base, dir, path), hash]);
     if (rows.length === 0) return "";
-    return `<G:${createHash("sha256").update(rows.sort().join("\n")).digest("hex").slice(0, 8)}>`;
+    // Serialized as JSON tuples, so a newline or `=` in a name or link target cannot make one entry read as two.
+    rows.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+    return `<G:${createHash("sha256").update(JSON.stringify(rows)).digest("hex").slice(0, 8)}>`;
   };
   // Only the leading root is replaced: a later copy of the root inside the path is part of the fixture-relative name.
   return (path, existed) => {
@@ -518,7 +520,10 @@ export function writtenDifference(jit: readonly string[], aot: readonly string[]
   const shown = (entry: string) => {
     const cut = entry.indexOf("=");
     const name = (cut < 0 ? entry : entry.slice(0, cut)).replace(/%3D/g, "=").replace(/%25/g, "%");
-    return maskText(name, []) + (cut < 0 ? "" : maskText(entry.slice(cut), []));
+    // A decoded name holding `=` (or starting with a quote) is quoted, so it cannot read as a shorter name and a value.
+    const masked = maskText(name, []);
+    const quoted = masked.includes("=") || masked.startsWith('"') ? JSON.stringify(masked) : masked;
+    return quoted + (cut < 0 ? "" : maskText(entry.slice(cut), []));
   };
   const count = (list: readonly string[]) => {
     const counts = new Map<string, number>();
