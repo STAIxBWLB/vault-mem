@@ -769,6 +769,46 @@ test("a child created under different existing timestamp-named directories is no
   expect(writtenDifference(jit, aot)).not.toBe("");
 });
 
+test("children grouped differently under created timestamp-named directories are not the same write", () => {
+  // Each call creates two timestamp-named directories. JIT writes both children into the first, AOT one into each:
+  // masked below the existing parent, both flattened to the same rows (#472).
+  const arm = (split: boolean) => {
+    const root = mkdtempSync(join(dir, "arm-")), fx = { root, vault: join(root, "vault"), state: join(root, "state") };
+    mkdirSync(fx.vault); mkdirSync(join(fx.state, "indexes"), { recursive: true });
+    const mask = (text: string) => maskText(text, [[root, "<FX>"]]);
+    const before = fixtureSnapshot(fx, mask);
+    const a = join(fx.vault, "2026-03-01T10:00:00Z"), b = join(fx.vault, "2026-03-01T10:00:01Z");
+    mkdirSync(a); mkdirSync(b);
+    writeFileSync(join(a, "one.md"), "x"); writeFileSync(join(split ? b : a, "two.md"), "y");
+    return fixtureWrites(before, fx, mask);
+  };
+  expect(writtenDifference(arm(false), arm(true))).not.toBe("");
+  // The same grouping in both arms still compares equal.
+  expect(writtenDifference(arm(true), arm(true))).toBe("");
+});
+
+test("the write detail masks the unencoded name of an existing file", () => {
+  // `changes` encodes `=` as `%3D`; masking after encoding lost the boundary before the duration (#472).
+  const arm = (name: string) => {
+    const root = mkdtempSync(join(dir, "arm-")), fx = { root, vault: join(root, "vault"), state: join(root, "state") };
+    mkdirSync(fx.vault); mkdirSync(join(fx.state, "indexes"), { recursive: true });
+    writeFileSync(join(fx.vault, name), "old");
+    const mask = (text: string) => maskText(text, [[root, "<FX>"]]);
+    const before = fixtureSnapshot(fx, mask);
+    writeFileSync(join(fx.vault, name), "new");
+    return fixtureWrites(before, fx, mask);
+  };
+  const jit = arm("run=2s.md"), aot = arm("run=3s.md");
+  // The comparison key stays encoded and exact.
+  expect(jit).toEqual([expect.stringMatching(/^<FX>\/vault\/run%3D2s\.md=/)]);
+  const shown = writtenDifference(jit, aot);
+  expect(shown).toContain('"<FX>/vault/run=<DUR>.md"=');
+  // Two links with distinct keys do not display as one row.
+  expect(writtenDifference(["a%3Dlink:b=link:c"], ["a=link:b=link:c"]))
+    .toBe('files written differ: "a=link:b"=link:c (jit 1, aot 0), a=link:b=link:c (jit 0, aot 1)');
+  expect(shown).not.toMatch(/[23]s\.md/);
+});
+
 test("a snapshot sees an empty directory created or removed, and still skips the derived indexes", () => {
   const root = mkdtempSync(join(dir, "dirs-")), mask = (text: string) => text;
   mkdirSync(join(root, "indexes"));
