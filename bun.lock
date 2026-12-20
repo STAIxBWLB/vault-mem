@@ -26,7 +26,7 @@
 
     "@staix/agent-hosts": ["@staix/agent-hosts@0.7.0", "", {}, "sha512-cJjDGolr9oln9Ot52ljQlo7OM/1tmN+coFv67cih5yGLYvJcgkzVfUiXkcgffIswwxfLdvqOfkCVD4Zep8uLcg=="],
 
-    "@staix/agent-mem": ["@staix/agent-mem@0.44.0", "", { "dependencies": { "@staix/cli-output": "0.1.4", "@staix/mcp-stdio": "0.5.0" }, "bin": { "amem": "bin/amem.js" } }, "sha512-uCyi2qHwDf19nHEBkEPg4xVV5Pzka+mceXNdp3/GYO+b323ySItvtfr1IWnIWrCkG7ihMGc1y/s74gWgzzgmEg=="],
+    "@staix/agent-mem": ["@staix/agent-mem@0.64.1", "", { "dependencies": { "@staix/cli-output": "0.1.6", "@staix/mcp-stdio": "1.2.1" }, "bin": { "amem": "bin/amem.js" } }, "sha512-uEXWv/reTNiVWWUKmkzuw3COm/KucOOC1GXGi6xal8uKRxYTI7/v7JDPl+D9RV4yJEOLTF3NaiLpqvAsrQ6jkA=="],
 
     "@staix/cli-output": ["@staix/cli-output@0.1.6", "", {}, "sha512-K6A1plpFQIeZigtCTevbOJwWYJpn4UjP6XhDFqbrXwK3DMejZA3s5skxLDzorkqDv5t45KpbwkLoznK8HiKuUA=="],
 
@@ -47,10 +47,6 @@
     "@staix/agent-console/@staix/cli-output": ["@staix/cli-output@0.1.4", "", {}, "sha512-2Ko8ReyjGwYHJMwuBnql5Zbhn6pWQLdw01rJjCT/jn1N0OTU8dTTwhhhF+tHjeOWhm0aJhOXEL8Qm74E0LGR5g=="],
 
     "@staix/agent-decide/@staix/agent-hosts": ["@staix/agent-hosts@0.6.0", "", {}, "sha512-umaokwQ4dI/driQ1uLo04zhIuEsQDlKUY2Ax+5tV6cxBQCa4spDdwd//bCwEkgP1hH5CLnMIkPK2nMSNmrUOaw=="],
-
-    "@staix/agent-mem/@staix/cli-output": ["@staix/cli-output@0.1.4", "", {}, "sha512-2Ko8ReyjGwYHJMwuBnql5Zbhn6pWQLdw01rJjCT/jn1N0OTU8dTTwhhhF+tHjeOWhm0aJhOXEL8Qm74E0LGR5g=="],
-
-    "@staix/agent-mem/@staix/mcp-stdio": ["@staix/mcp-stdio@0.5.0", "", {}, "sha512-xw1+S3FvJbwnSYCog975j/dnitbIyXRF43BeyOQC4pLcBlwpH+FyU1gV1KigCsD1KHZsOEF1erp3t6VUDDoHIA=="],
 
     "@types/node/undici-types": ["undici-types@8.9.0", "", {}, "sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg=="],
   }

@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { releaseTag } from "../scripts/release-tag.ts";
+import { lockedAgentMemProblem, releaseTag } from "../scripts/release-tag.ts";
 
 function fixture(body: (root: string, git: (...args: string[]) => string, remote: string) => void): void {
   const dir = mkdtempSync(join(tmpdir(), "vmem-release-tag-"));
@@ -98,3 +98,37 @@ test("release tag refuses existing local tags at another commit or without annot
     expect(() => releaseTag(root, true)).toThrow("not an annotated tag");
   });
 }, 30_000);
+
+test("release tag refuses a bun.lock that pins an agent-mem older than the newest published in range", () => {
+  const dir = mkdtempSync(join(tmpdir(), "vmem-release-lock-"));
+  try {
+    writeFileSync(join(dir, "package.json"), '{"dependencies":{"@staix/agent-mem":">=0.33.0 <1.0.0"}}');
+    const lock = (version: string) => writeFileSync(join(dir, "bun.lock"), `{\n  "packages": {\n    "@staix/agent-mem": ["@staix/agent-mem@${version}", "", {}, "sha512-x"],\n  }\n}\n`);
+    const ranges: string[] = [];
+    const published = (range: string) => { ranges.push(range); return ["0.44.0", "0.64.1", "0.9.0"]; };
+    lock("0.44.0");
+    const stale = lockedAgentMemProblem(dir, published);
+    expect(stale).toContain("bun.lock pins @staix/agent-mem 0.44.0, older than 0.64.1");
+    expect(stale).toContain("bun update @staix/agent-mem");
+    expect(ranges).toEqual([">=0.33.0 <1.0.0"]);
+    lock("0.64.1");
+    expect(lockedAgentMemProblem(dir, published)).toBe("");
+    expect(lockedAgentMemProblem(dir, () => { throw new Error("npm error code E404\nmore"); }))
+      .toBe("Cannot look up the published @staix/agent-mem versions in >=0.33.0 <1.0.0 (npm error code E404). Check registry access, then retry.");
+    expect(lockedAgentMemProblem(dir, () => [])).toContain("No published @staix/agent-mem version matches");
+    writeFileSync(join(dir, "bun.lock"), "{}");
+    expect(lockedAgentMemProblem(dir, published)).toContain("Cannot read the @staix/agent-mem range");
+    rmSync(join(dir, "bun.lock"));
+    expect(lockedAgentMemProblem(dir, published)).toContain("Cannot read the @staix/agent-mem range");
+    lock("0.64.1");
+    for (const manifest of ["{", "null"]) {
+      writeFileSync(join(dir, "package.json"), manifest);
+      expect(lockedAgentMemProblem(dir, published)).toContain("Cannot read the @staix/agent-mem range");
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("the repository's own bun.lock pins the agent-mem version its compiled release bundles", () => {
+  const root = join(import.meta.dir, "..");
+  expect(lockedAgentMemProblem(root, () => ["0.64.1"])).toBe("");
+});

@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- The compiled executable bundles agent-mem 0.64.1, the version the npm installation resolves; 0.26.0's compiled build bundled 0.44.0 from a stale lockfile (#469).
+- Development: `bun run release:tag` refuses to tag while `bun.lock` pins an agent-mem older than the newest published in the declared range, since the compiled release bundles the locked version (#469).
+
 ## [0.26.0] - 2026-12-20
 
 - N-1: 0.25.0 and 0.26.0 share the note and spec index files, the proposal store and archive format, the enrichment sidecar format and config format 7, so both can run against the same vmem home in either order. CLI commands and MCP tool names and arguments are unchanged. 0.26.0 requires Bun 1.5.0 or later, which 0.25.0 also accepts. A compiled 0.26.0 executable registers itself as the `vmem` MCP command; the npm installation of either version registers its Bun entry.
