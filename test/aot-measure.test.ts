@@ -5,7 +5,7 @@ import { join } from "node:path";
 import {
   ASSUMPTION_IDS, EQUIVALENCE_NAMES, MCP_CALLS, MCP_SEARCH_LIMIT, MCP_WARMUP, MIN_RUNS, TIMED_OPS, assumptionOutcome,
   callEnd, changes, classifyCheck, decodeText, derive, frameProblem, howEnded, initializeProblem, maskText, mergeRecords,
-  readPlatformRecord, searchBasis,
+  mcpDriftOf, readPlatformRecord, searchBasis,
   type CheckFinding, type Probes, type Sample, type SessionMetric,
 } from "../scripts/aot-record.ts";
 
@@ -177,7 +177,7 @@ test("a record whose MCP sessions wrote a file while reporting no drift is refus
     for (const row of [...sessions.jit, ...sessions.aot]) row.written = ["notes/finding-0000.md"];
   });
   expect(() => readPlatformRecord(save("silent-write.json", copy)))
-    .toThrow(/records mcp jit run 0 wrote notes\/finding-0000\.md but its mcpDrift is empty/);
+    .toThrow(/records mcp jit run 3 wrote notes\/finding-0000\.md but its mcpDrift is empty/);
 });
 
 test("a record whose MCP sessions change together from run to run is refused", () => {
@@ -187,7 +187,7 @@ test("a record whose MCP sessions change together from run to run is refused", (
     sessions.aot[1]!.toolsHash = "0123456789abcdef";
   });
   expect(() => readPlatformRecord(save("round-drift.json", copy)))
-    .toThrow(/MCP jit run 1 has toolsHash "0123456789abcdef" where run 0 has "dce018b06952a1ed", and its mcpDrift does not name that run/);
+    .toThrow(/MCP jit run 4 has toolsHash "0123456789abcdef" where run 3 has "dce018b06952a1ed", and its mcpDrift does not name that run/);
 });
 
 test("a record whose MCP session exited nonzero is refused, because it never ran the calls it timed", () => {
@@ -216,7 +216,7 @@ test("a record whose MCP arms search a different fixture on one run is refused",
     sessions.aot[2]!.hits[5] = 3;
   });
   expect(() => readPlatformRecord(save("mcp-arm-hits.json", copy)))
-    .toThrow(/MCP run 2 has hits \[2,2,2,2,2,2,2,2,2,2\] on jit and \[2,2,2,2,2,3,2,2,2,2\] on aot; rerun `/);
+    .toThrow(/MCP run 5 has hits \[2,2,2,2,2,2,2,2,2,2\] on jit and \[2,2,2,2,2,3,2,2,2,2\] on aot, and its mcpDrift does not name that run; rerun `/);
 });
 
 test("a hit count that is a fraction or above the limit answers a call the session did not make", () => {
@@ -247,7 +247,9 @@ test("a drift the record names in mcpDrift is a failed verdict, not a record con
       row.transcriptHash = "0011223344556677";
       row.written = ["notes/finding-0000.md"];
     }
-    record.mcpDrift = ["mcp jit run 1 drifted", "mcp aot run 1 drifted"];
+    // The lines the producer writes for stored session 1 under build()'s three warm-ups (mcpDriftOf numbering).
+    record.mcpDrift = ["mcp jit run 4 drifted", "mcp jit run 4 wrote notes/finding-0000.md", "mcp aot run 4 drifted",
+      "mcp aot run 4 wrote notes/finding-0000.md"];
     record.equivalenceHolds = false;
   });
   const saved = readPlatformRecord(save("recorded-drift.json", copy));
@@ -461,10 +463,10 @@ test("a frame is a response with an id or a notification naming a method, and a 
   expect(frameProblem("[vmem] warmed the cache")).toBe("is not JSON");
 });
 
-test("a notification's params is an object or an array, and anything else is not an envelope", () => {
-  // `params` is `{}`, `[]` or absent in the notifications a server sends; a string there was read as a well-formed
-  // frame, so a malformed envelope passed as one this session simply had not asked for.
-  expect(frameProblem('{"jsonrpc":"2.0","method":"notifications/x","params":[]}')).toBeUndefined();
+test("a notification's params is an object, and anything else is not an envelope", () => {
+  // `params` is `{}` or absent in the notifications a server sends; a string there was read as a well-formed frame, so a
+  // malformed envelope passed as one this session simply had not asked for. An array is refused by #461.
+  expect(frameProblem('{"jsonrpc":"2.0","method":"notifications/x","params":{}}')).toBeUndefined();
   expect(frameProblem('{"jsonrpc":"2.0","method":"notifications/x"}')).toBeUndefined();
   expect(frameProblem('{"jsonrpc":"2.0","method":"notifications/x","params":"progress"}'))
     .toBe('names "notifications/x" and carries params that are not an object');
@@ -527,4 +529,127 @@ test("the six rows the measured builds produce are the ones the receipt cites", 
     "own-root-console": "needs a code change", "package-root-skills": "works with a named flag",
     "inbox-worker": "works unchanged", "spec-gitlink-worker": "needs a code change",
   });
+});
+
+// #461: each case below is a record the merge accepted before that issue, and each is refused or read as the code change
+// it needs after it.
+test("an MCP entry is the ordered argv defaultEntry writes, so a reordered or extra flag launches nothing", () => {
+  // src/setup.ts defaultEntry writes `<bun> --smol <root>/bin/vmem.js mcp` for the package and `<vmem> mcp` for the
+  // executable. Bun reads `<module> --smol` as an argument to the module, and an extra flag is one the entry never had.
+  const jitEntry = (entryArgs: string[]) => tamper(build(), record => {
+    (record.probes as { jit: Probes }).jit.setup.entryArgs = entryArgs;
+  });
+  for (const [name, entryArgs] of [["reordered", ["<ROOT>/bin/vmem.js", "--smol", "mcp"]],
+    ["extra-flag", ["--smol", "--hot", "<ROOT>/bin/vmem.js", "mcp"]]] as const) {
+    expect(() => readPlatformRecord(save(`jit-entry-${name}.json`, jitEntry([...entryArgs]))))
+      .toThrow(/assumption own-root-entry has no outcome to compare against: .*entryArgs/);
+  }
+  // A moved executable is not a Bun launcher: handed `--smol <module> mcp` it parses `--smol` as its own flag.
+  const moduleBeside = (probes: Probes): Probes =>
+    ({ ...probes, setup: { ...probes.setup, entryArgs: ["--smol", "/opt/vmem/bin/vmem.js", "mcp"] } });
+  expect(assumptionOutcome("own-root-entry", jitProbes(), moduleBeside(selfLaunched()), moduleBeside(selfLaunched())))
+    .toBe("needs a code change");
+});
+
+test("an error line keeps its severity when a warning with the same code came first", () => {
+  const output = ["src/a.ts(1,1): warning TS100058: RegExp literals cannot be created by AOT.",
+    "src/b.ts(2,2): error TS100058: RegExp literals cannot be created by AOT.", ""].join("\n");
+  expect(classifyCheck(output).findings.map(row => `${row.code} ${row.severity} ${String(row.count)}`))
+    .toEqual(["TS100058 error 2"]);
+  const copy = tamper(build(), record => {
+    const checkAot = record.checkAot as { output: string; totalLines: number; findings: CheckFinding[] };
+    checkAot.output = CHECK_OUTPUT + output;
+    const reading = classifyCheck(checkAot.output);
+    checkAot.totalLines = reading.totalLines;
+    checkAot.findings = reading.findings;
+  });
+  expect(() => readPlatformRecord(save("mixed-severity.json", copy))).toThrow(/error/);
+});
+
+test("a failed-gate receipt the producer wrote with two warm-ups merges, and an unnamed difference is still refused", () => {
+  // The producer numbers every session it ran, warm-ups included, and compares each with its arm's first session, a
+  // warm-up the record does not keep. Stored session 0 drifting is therefore named as run 2, not run 0.
+  const warmup = 2;
+  const baseline = build();
+  const stored = baseline.mcpSessions as { jit: Record<string, unknown>[]; aot: Record<string, unknown>[] };
+  const key = (row: Record<string, unknown>) => JSON.stringify([row.status, row.transcriptHash, row.stderr, row.written, row.toolsHash]);
+  const copy = tamper(baseline, record => {
+    record.warmup = warmup;
+    const sessions = record.mcpSessions as typeof stored;
+    for (const arm of ["jit", "aot"] as const) sessions[arm][0]!.transcriptHash = "0011223344556677";
+    // Run 1 of the AOT arm alone differs, so the producer also names the two arms of that run as differing.
+    sessions.aot[1]!.stderr = "warn";
+    const runs = [...Array.from({ length: warmup }, () => ({ jit: stored.jit[1]!, aot: stored.aot[1]! })),
+      ...sessions.jit.map((row, index) => ({ jit: row, aot: sessions.aot[index]! }))];
+    record.mcpDrift = mcpDriftOf(runs.map(run => ({
+      jit: { key: key(run.jit), written: run.jit.written as string[] },
+      aot: { key: key(run.aot), written: run.aot.written as string[] } })));
+    record.equivalenceHolds = false;
+  });
+  expect(copy.mcpDrift).toEqual(["mcp jit run 2 drifted", "mcp aot run 2 drifted", "mcp aot run 3 drifted",
+    "mcp run 3: jit and aot stdout differ"]);
+  expect(readPlatformRecord(save("drift-warmup.json", copy)).equivalenceHolds).toBe(false);
+  // A difference the producer did not name is still a record contradicting itself.
+  const unnamed = tamper(copy, record => {
+    for (const arm of ["jit", "aot"] as const) (record.mcpSessions as typeof stored)[arm][4]!.toolsHash = "0123456789abcdef";
+  });
+  expect(() => readPlatformRecord(save("drift-unnamed.json", unnamed)))
+    .toThrow(/MCP jit run 6 has toolsHash "0123456789abcdef" where run 3 has "dce018b06952a1ed", and its mcpDrift does not name that run/);
+});
+
+test("skill counts and a successful inbox page are nonnegative whole numbers", () => {
+  const cases: [string, (probes: Probes) => void, RegExp][] = [
+    ["skills-negative", probes => { probes.skills.install = -1; }, /plain probes: skills/],
+    ["skills-fraction", probes => { probes.skills.refused = 0.5; }, /plain probes: skills/],
+    ["setup-skills", probes => { probes.setup.skills.install = Number.NaN; }, /plain probes: setup/],
+    ["inbox-null", probes => { probes.inbox.rows = null; }, /plain probes: inbox/],
+    ["inbox-negative", probes => { probes.inbox.more = -2; }, /plain probes: inbox/],
+  ];
+  for (const [name, change, refusal] of cases) {
+    const copy = tamper(build(), record => {
+      const probes = record.probes as { plain: Probes };
+      change(probes.plain);
+      for (const row of record.assumptions as { plain: Probes }[]) row.plain = probes.plain;
+    });
+    expect(() => readPlatformRecord(save(`counts-${name}.json`, copy))).toThrow(refusal);
+  }
+  // A worker that never started has no page, so its failure representation stays a record the merge reads.
+  const unstarted = tamper(build(), record => {
+    const probes = record.probes as { plain: Probes };
+    Object.assign(probes.plain.inbox, { status: 1, started: false, rows: null, more: null, error: "worker missing" });
+    for (const row of record.assumptions as { plain: Probes; outcome: string; id: string }[]) row.plain = probes.plain;
+    const rows = record.assumptions as { id: string; outcome: string }[];
+    rows.find(row => row.id === "inbox-worker")!.outcome = "works with a named flag";
+  });
+  expect(() => readPlatformRecord(save("counts-unstarted.json", unstarted))).not.toThrow();
+});
+
+test("an equivalence row's detail follows its verdict", () => {
+  // The producer writes a detail only for a difference, so a same row with one, or a differing row without one, is a
+  // record its producer did not write.
+  const sameWithDetail = tamper(build(), record => {
+    (record.equivalence as { same: boolean; detail?: string }[])[0]!.detail = "exit 0 vs 1";
+  });
+  expect(() => readPlatformRecord(save("equivalence-same-detail.json", sameWithDetail)))
+    .toThrow(/equivalence row --version is same but carries a detail/);
+  const differsBare = tamper(build(), record => {
+    (record.equivalence as { same: boolean }[])[0]!.same = false;
+    record.equivalenceHolds = false;
+  });
+  expect(() => readPlatformRecord(save("equivalence-bare-difference.json", differsBare)))
+    .toThrow(/equivalence row --version differs but names no detail/);
+});
+
+test("a response frame carries only an id and a result or an error, and a notification's params is an object", () => {
+  // The pinned MCP client rejects a response that also names a method or params, and a notification whose params is an
+  // array, so --check refuses each instead of comparing the result beside it.
+  expect(frameProblem('{"jsonrpc":"2.0","id":2,"result":{"tools":[]},"method":"tools/list"}'))
+    .toBe("answers id 2 and names a method or params");
+  expect(frameProblem('{"jsonrpc":"2.0","id":2,"result":{},"params":{}}')).toBe("answers id 2 and names a method or params");
+  expect(frameProblem('{"jsonrpc":"2.0","id":2}')).toBe("answers id 2 with neither a result nor an error");
+  expect(frameProblem('{"jsonrpc":"2.0","id":2,"result":{},"error":{"code":1,"message":"x"}}'))
+    .toBe("answers id 2 with both a result and an error");
+  expect(frameProblem('{"jsonrpc":"2.0","id":2,"error":{"code":-32601,"message":"no"}}')).toBeUndefined();
+  expect(frameProblem('{"jsonrpc":"2.0","method":"notifications/x","params":[]}'))
+    .toBe('names "notifications/x" and carries params that are not an object');
 });

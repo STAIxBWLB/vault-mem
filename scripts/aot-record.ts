@@ -77,6 +77,7 @@ const finite = (value: unknown) => typeof value === "number" && Number.isFinite(
 // trivial call, so it is held to nonnegative only.
 const positive = (value: unknown) => finite(value) && (value as number) > 0;
 const nonnegative = (value: unknown) => finite(value) && (value as number) >= 0;
+const count = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0;
 // A session's tool list and transcript are recorded as the first 16 hex digits of their SHA-256, so an empty string or a
 // word is not a hash a run wrote and proves nothing about what the session printed.
 const digest16 = (value: unknown): boolean => typeof value === "string" && /^[0-9a-f]{16}$/.test(value);
@@ -111,9 +112,6 @@ const consoleModule = (value: unknown): boolean => {
   if (/^<(?:ROOT|FX|STAGE)>\/src\/ui\/plugin\.ts$/.test(value)) return true;
   return value.startsWith("/") && value.endsWith(CONSOLE_MODULE) && value.length > CONSOLE_MODULE.length;
 };
-// A path-shaped argument: it may sit inside the embedded `$bunfs`, which a compiled build names and no host can read.
-const pathShaped = (value: unknown): value is string =>
-  typeof value === "string" && value.trim() !== "" && !/\s/.test(value);
 const basename = (path: string): string => path.slice(path.lastIndexOf("/") + 1);
 // The launcher an entry names, per arm: the on-disk package's entry runs Bun (masked to `<BUN>` where a measurement reads
 // it, src/setup.ts defaultEntry), and a compiled arm's entry runs the executable the build step moved.
@@ -123,30 +121,20 @@ const vmemExecutable = (value: unknown): boolean => onDisk(value) && basename(va
 // `<root>/bin/vmem.js`: the module Bun runs for the on-disk package.
 const packageModule = (value: string): boolean =>
   basename(value) === "vmem.js" && basename(value.slice(0, value.lastIndexOf("/"))) === "bin";
-// What an entry runs, after its launcher's own flags: the last word must be the subcommand and at most one argument is
-// left, the thing it runs. `vmem status mcp` passes the word to a subcommand, so it leaves two and is not this shape.
-const launched = (entryArgs: unknown): string[] | undefined => {
-  if (!strings(entryArgs) || entryArgs.at(-1) !== "mcp") return undefined;
-  const target = entryArgs.slice(0, -1).filter(arg => !arg.startsWith("-"));
-  return target.length <= 1 && target.every(pathShaped) ? target : undefined;
-};
-// An MCP entry a host can load, in the shape its own arm records: the on-disk package runs its module under the same
-// `--smol` its shebang names (`<bun> --smol <root>/bin/vmem.js mcp`), and a compiled build either runs itself
-// (`<root>/vmem mcp`) or names the module beside it. The launcher and the module are both part of the entry, so a
-// command that is none of these -- `/bin/false` with the right words after it -- launches nothing and is not this
-// evidence. A module inside the build's own `$bunfs` resolves for the code embedded in the executable and for nothing a
-// host spawns, so an entry naming it starts no server: that is the shape the measured plain build writes, and the row
-// reports the code change it needs.
+// An MCP entry a host can load is the ordered argv src/setup.ts defaultEntry writes for its arm, word for word: the
+// on-disk package runs its module under the `--smol` its shebang names (`<bun> --smol <root>/bin/vmem.js mcp`), and a
+// moved executable runs itself (`<root>/vmem mcp`). Order is part of the entry: Bun reads `<module> --smol` as an argument
+// to the module, an extra flag is one the entry never had, and an executable handed `--smol <module> mcp` parses
+// `--smol` as its own flag. The launcher is part of it too, so `/bin/false` with the right words after it launches
+// nothing. A module inside the build's own `$bunfs` resolves for the code embedded in the executable and for nothing a
+// host spawns, so an entry naming it starts no server.
 const launchesMcp = (setup: Probes["setup"], shape: "module" | "compiled"): boolean => {
-  const target = launched(setup.entryArgs);
-  if (target === undefined) return false;
-  const module = target[0];
-  if (module !== undefined && !(packageModule(module) && onDisk(module))) return false;
-  if (shape === "module") {
-    return bunLauncher(setup.entryCommand) && Array.isArray(setup.entryArgs) && setup.entryArgs.includes("--smol") &&
-      module !== undefined;
-  }
-  return vmemExecutable(setup.entryCommand);
+  const args = setup.entryArgs;
+  if (!strings(args)) return false;
+  if (shape === "compiled") return vmemExecutable(setup.entryCommand) && args.length === 1 && args[0] === "mcp";
+  const module = args[1];
+  return bunLauncher(setup.entryCommand) && args.length === 3 && args[0] === "--smol" && args[2] === "mcp" &&
+    module !== undefined && packageModule(module) && onDisk(module);
 };
 // The host registration behind that entry: `setup codex --json` builds the entry before it plans the write, and it exits
 // 0 while skill installation can still make progress, so a well-shaped entry can sit beside an action that installed
@@ -183,6 +171,9 @@ export function classifyCheck(output: string): { findings: CheckFinding[]; total
   const groups = new Map<string, { code: string; severity: string; count: number; files: string[]; example: string }>();
   const add = (code: string, severity: string, file: string, example: string) => {
     const group = groups.get(code) ?? { code, severity, count: 0, files: [], example };
+    // A code is grouped once, and its severity is the worst any of its lines carries: an error printed after a warning
+    // with the same code still fails the check, where keeping the first line's severity read the group as a warning.
+    if (severity === "error" && group.severity !== "error") { group.severity = "error"; group.example = example; }
     group.count++;
     if (file && !group.files.includes(file)) group.files.push(file);
     groups.set(code, group);
@@ -230,20 +221,29 @@ export function maskText(text: string, substitutions: [string, string][]): strin
 // response carrying a numeric id, or a notification naming a method with no result. A result that answers no id is a
 // frame this session never asked for, so a server printing one beside its answers is named instead of skipped.
 //
-// A notification's envelope is checked too: `params` is an object or an array when it is there at all, so a server that
-// sends a string there is named instead of read as a well-formed notification this session never solicited.
+// A notification's envelope is checked too: `params` is an object when it is there at all, because the pinned MCP client
+// rejects an array or a string there, so a server that sends one is named instead of read as a well-formed notification.
 export function frameProblem(line: string): string | undefined {
   let message: unknown;
   try { message = JSON.parse(line); } catch { return "is not JSON"; }
   if (message === null || typeof message !== "object" || Array.isArray(message)) return "is not a JSON-RPC 2.0 object";
   const frame = message as { jsonrpc?: unknown; id?: unknown; method?: unknown; params?: unknown; result?: unknown; error?: unknown };
   if (frame.jsonrpc !== "2.0") return "is not JSON-RPC 2.0";
-  if (frame.id !== undefined) return typeof frame.id === "number" ? undefined : "carries an id that is not a number";
+  if (frame.id !== undefined) {
+    if (typeof frame.id !== "number") return "carries an id that is not a number";
+    // A response is an id with exactly one of result and error. The pinned MCP client rejects one that also names a
+    // method or params, and the comparison reads only the result, so the rest of the envelope is checked here.
+    const id = `answers id ${String(frame.id)}`;
+    if (frame.method !== undefined || frame.params !== undefined) return `${id} and names a method or params`;
+    if (frame.result === undefined && frame.error === undefined) return `${id} with neither a result nor an error`;
+    if (frame.result !== undefined && frame.error !== undefined) return `${id} with both a result and an error`;
+    return undefined;
+  }
   if (typeof frame.method !== "string") return "answers no id and names no method";
   if (frame.result !== undefined || frame.error !== undefined) {
     return `names ${JSON.stringify(frame.method)} and carries a result without an id`;
   }
-  if (frame.params !== undefined && !object(frame.params) && !Array.isArray(frame.params)) {
+  if (frame.params !== undefined && !object(frame.params)) {
     return `names ${JSON.stringify(frame.method)} and carries params that are not an object`;
   }
   return undefined;
@@ -339,7 +339,7 @@ export const REFERENCE_PROBES: Record<string, { pass: (jit: Probes) => boolean; 
   "amem-version": { pass: jit => jit.statusCall.status === 0 && typeof jit.statusCall.agentMem === "string" && jit.statusCall.agentMem !== "",
     needs: "a JIT status call that exits 0 and names an agent-mem version" },
   "own-root-entry": { pass: jit => jit.setup.status === 0 && hostRegistered(jit.setup) && launchesMcp(jit.setup, "module"),
-    needs: "a JIT setup write that exits 0, registers its host action and installs the `mcp` entry as `<bun> --smol <root>/bin/vmem.js mcp`" },
+    needs: "a JIT setup write that exits 0, registers its host action and installs the `mcp` entry as a Bun launcher with entryArgs exactly `--smol <root>/bin/vmem.js mcp`" },
   "own-root-console": { pass: jit => jit.setup.status === 0 && consoleModule(jit.setup.consoleModule) && consoleAction(jit.setup.consoleChange),
     needs: "a JIT setup write that registers the console entry (`add`, `replace` or `unchanged`) with the module src/setup.ts builds, `<root>/src/ui/plugin.ts`" },
   "package-root-skills": { pass: jit => jit.skills.status === 0 && jit.skills.install > 0 && jit.skills.refused === 0,
@@ -427,10 +427,18 @@ function probeEvidence(name: string, arm: string, value: unknown): void {
     throw new Error(`${name} records a ${arm} host action of ${JSON.stringify(setup.hostChange)}; record the action the ` +
       `setup dry run plans, one of ${SETUP_ACTIONS.join(", ")}, then measure again`);
   }
-  if (!object(skills) || !("status" in skills) || !finite(skills.install) || !finite(skills.refused)) throw missing("skills");
+  // Skill counts are actions a run counted, so each is a whole number of zero or more; a fraction or a negative count
+  // reports nothing an export or a setup dry run did.
+  const counts = (value: unknown): boolean => object(value) && count(value.install) && count(value.refused);
+  if (!counts(setup.skills)) throw missing("setup.skills install and refused as whole counts");
+  if (!object(skills) || !("status" in skills) || !counts(skills)) throw missing("skills install and refused as whole counts");
   if (!object(spec) || !("status" in spec) || !("ok" in spec)) throw missing("spec");
   if (!object(inbox) || !("status" in inbox) || !("rows" in inbox) || !("more" in inbox) ||
     typeof inbox.started !== "boolean" || typeof inbox.control !== "string") throw missing("inbox");
+  // A worker that started and exited 0 answered a page, so its rows and more are whole counts; one that did not start
+  // has no page, and its failure representation (null, or a count it printed before failing) stays readable.
+  const page = (value: unknown) => inbox.status === 0 && inbox.started ? count(value) : value === null || count(value);
+  if (!page(inbox.rows) || !page(inbox.more)) throw missing("inbox rows and more as whole counts on a started worker's page");
 }
 
 // AC1, AC2 and AC4 each leave something in a record beyond timings; a merge that took only samples would publish a
@@ -571,6 +579,16 @@ export function evidenceOf(name: string, record: Record<string, unknown>): boole
     const entry = row as Record<string, unknown>;
     return object(row) && typeof entry.call === "string" && typeof entry.same === "boolean";
   })) throw new Error(`${name} carries no equivalence rows with a call and a verdict; ${revisit}`);
+  // The producer writes a detail only for a difference, so a same row carrying one or a differing row without one is a
+  // row it did not write: the verdict and its explanation would disagree in the receipt.
+  for (const row of equivalence as { call: string; same: boolean; detail?: unknown }[]) {
+    if (row.same && "detail" in row) {
+      throw new Error(`${name} equivalence row ${row.call} is same but carries a detail; ${revisit}`);
+    }
+    if (!row.same && (typeof row.detail !== "string" || row.detail.trim() === "")) {
+      throw new Error(`${name} equivalence row ${row.call} differs but names no detail; ${revisit}`);
+    }
+  }
   const calls = (equivalence as { call: string }[]).map(row => row.call);
   if (misplaced(calls, EQUIVALENCE_NAMES)) {
     throw new Error(`${name} compares ${calls.join(", ")} instead of the calls #453 names: ` +
@@ -660,36 +678,48 @@ export function readPlatformRecord(name: string): PlatformRecord {
       }
     }
   }
-  // AC4 compares the arms, so a record must agree with itself: the jit and aot session of one run carry the same
-  // return code, transcript, tool list, stderr, hits and written files, or its equivalence rows mean nothing.
+  // The drift lines are the producer's (mcpDriftOf): it numbers every session it ran, warm-ups included, so stored
+  // session i is producer run i + warmup, and every message here uses that numbering. A difference the record names in
+  // mcpDrift is accounted for: the run saw the session change, wrote it down and published equivalenceHolds false, which
+  // is a receipt documenting a failed gate rather than a record contradicting itself.
+  const drift = strings(record.mcpDrift) ? record.mcpDrift as string[] : [];
+  const warmup = record.warmup as number, run = (index: number) => String(index + warmup);
+  const named = (line: string) => drift.includes(line);
+  const accounted = (arm: string, index: number): boolean =>
+    drift.some(line => line.startsWith(`mcp ${arm} run ${run(index)} `));
+  const FIELDS = ["status", "transcriptHash", "toolsHash", "stderr", "hits", "written"] as const;
+  // AC4 compares the arms, so the jit and aot session of one run carry the same return code, transcript, tool list,
+  // stderr, hits and written files unless the producer named that run's arms as differing.
   for (const index of sessions.jit.keys()) {
-    for (const field of ["status", "transcriptHash", "toolsHash", "stderr", "hits", "written"] as const) {
+    if (named(`mcp run ${run(index)}: jit and aot stdout differ`)) continue;
+    for (const field of FIELDS) {
       const jit = (sessions.jit[index] as Record<string, unknown>)[field], aot = (sessions.aot[index] as Record<string, unknown>)[field];
       if (JSON.stringify(jit) !== JSON.stringify(aot)) {
-        throw new Error(`${name} MCP run ${index} has ${field} ${JSON.stringify(jit)} on jit and ${JSON.stringify(aot)} on aot; ${revisit}`);
+        throw new Error(`${name} MCP run ${run(index)} has ${field} ${JSON.stringify(jit)} on jit and ${JSON.stringify(aot)} on aot, ` +
+          `and its mcpDrift does not name that run; ${revisit}`);
       }
     }
   }
-  // The arms agreeing is not enough: a record whose sessions wrote a file still calls that drift in `mcpDrift`, so a
-  // write with an empty list is a record contradicting its own verdict. And two runs of one arm are one measurement
-  // repeated, so the fields a run reproduces are held to run 0 in both arms. A difference the record names in mcpDrift is
-  // accounted for: the run saw the session change, wrote the change down and published equivalenceHolds false, which is
-  // a receipt documenting a failed gate rather than a record contradicting itself.
-  const drift = strings(record.mcpDrift) ? record.mcpDrift as string[] : [];
-  const accounted = (arm: string, index: number): boolean =>
-    drift.some(line => line.startsWith(`mcp ${arm} run ${String(index)} `));
+  // A session that wrote a file is drift the producer names (`mcp <arm> run <n> wrote ...`), and the runs of one arm are
+  // one measurement repeated: the producer's reference is a warm-up the record does not keep, so the stored sessions the
+  // drift list does not name must agree with each other, and a named one may differ.
   for (const arm of ["jit", "aot"] as const) {
-    const rows = sessions[arm]!.map(row => row as Record<string, unknown>), first = rows[0]!;
+    const rows = sessions[arm]!.map(row => row as Record<string, unknown>);
+    let reference: number | undefined;
     rows.forEach((row, index) => {
       const written = row.written as string[];
-      if (written.length > 0 && drift.length === 0) {
-        throw new Error(`${name} records mcp ${arm} run ${String(index)} wrote ${written.join(", ")} but its mcpDrift is empty; ` +
+      if (written.length > 0 && !named(`mcp ${arm} run ${run(index)} wrote ${written.join(",")}`)) {
+        throw new Error(`${name} records mcp ${arm} run ${run(index)} wrote ${written.join(", ")} but its mcpDrift ` +
+          `${drift.length === 0 ? "is empty" : "does not name that write"}; ` +
           "rerun the measurement so the session list and mcpDrift describe the same run");
       }
-      for (const field of ["status", "transcriptHash", "toolsHash", "stderr", "hits", "written"] as const) {
-        if (JSON.stringify(row[field]) !== JSON.stringify(first[field]) && !accounted(arm, index)) {
-          throw new Error(`${name} MCP ${arm} run ${String(index)} has ${field} ${JSON.stringify(row[field])} where run 0 has ` +
-            `${JSON.stringify(first[field])}, and its mcpDrift does not name that run; ` +
+      if (accounted(arm, index)) return;
+      if (reference === undefined) { reference = index; return; }
+      const first = rows[reference]!;
+      for (const field of FIELDS) {
+        if (JSON.stringify(row[field]) !== JSON.stringify(first[field])) {
+          throw new Error(`${name} MCP ${arm} run ${run(index)} has ${field} ${JSON.stringify(row[field])} where run ` +
+            `${run(reference)} has ${JSON.stringify(first[field])}, and its mcpDrift does not name that run; ` +
             "rerun the measurement so every run reports the same observation, or keep the run that recorded the drift");
         }
       }
@@ -737,6 +767,25 @@ export function readPlatformRecord(name: string): PlatformRecord {
       `give ${String(holds)}; ${revisit}`);
   }
   return record as unknown as PlatformRecord;
+}
+
+// The drift lines a measurement writes for its MCP sessions, from every session it ran in order, warm-ups included: run N
+// is the producer's own count, and each arm's reference is its first session, which is a warm-up whenever the run has
+// one and so is not among the sessions a record keeps. The reader in readPlatformRecord numbers stored sessions the same
+// way (stored index plus `warmup`), so the two read one numbering.
+export interface DriftSession { key: string; written: string[] }
+export function mcpDriftOf(runs: { jit: DriftSession; aot: DriftSession }[]): string[] {
+  const lines: string[] = [], reference: Partial<Record<"jit" | "aot", string>> = {};
+  runs.forEach((run, index) => {
+    for (const variant of ["jit", "aot"] as const) {
+      const { key, written } = run[variant];
+      reference[variant] ??= key;
+      if (reference[variant] !== key) lines.push(`mcp ${variant} run ${String(index)} drifted`);
+      if (written.length) lines.push(`mcp ${variant} run ${String(index)} wrote ${written.join(",")}`);
+    }
+    if (run.jit.key !== run.aot.key) lines.push(`mcp run ${String(index)}: jit and aot stdout differ`);
+  });
+  return lines;
 }
 
 // --merge joins one record per platform into the single receipt the docs cite. Both files are read through a bound and
