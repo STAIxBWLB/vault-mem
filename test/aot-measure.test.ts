@@ -1,12 +1,12 @@
 import { afterAll, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   ASSUMPTION_IDS, EQUIVALENCE_NAMES, MCP_CALLS, MCP_SEARCH_LIMIT, MCP_WARMUP, MIN_RUNS, TIMED_OPS, assumptionOutcome,
   calendarDay, callEnd, changes, classifyCheck, commitLookup, decodeText, derive, fixtureEnv, frameProblem,
   howEnded, initializeProblem, maskText, mergeRecords, mcpDriftOf, readPlatformRecord, rolloverCause, rolloverWait,
-  searchBasis, snapshotTree, streamBudget,
+  searchBasis, snapshotTree, streamBudget, writtenDifference, writtenName,
   type CheckFinding, type Probes, type Sample, type SessionMetric,
 } from "../scripts/aot-record.ts";
 
@@ -655,15 +655,23 @@ test("a response frame carries only an id and a result or an error, and a notifi
     .toBe('names "notifications/x" and carries params that are not an object');
 });
 
-test("a snapshot records a FIFO by its kind without opening it, and compares paths a mask joins by their own names", () => {
-  const root = mkdtempSync(join(dir, "snapshot-"));
+test("a snapshot records a FIFO by its kind without opening it, in a subprocess held to a deadline", () => {
+  const root = mkdtempSync(join(dir, "fifo-"));
   // Opening a FIFO for its digest blocks until a writer appears, so the walk has to name it from the directory entry.
-  const fifo = Bun.spawnSync(["mkfifo", join(root, "pipe")]);
-  expect(fifo.exitCode).toBe(0);
+  // The walk is synchronous: run in this process, a regression that opened the FIFO would hang every test (#467).
+  expect(Bun.spawnSync(["mkfifo", join(root, "pipe")]).exitCode).toBe(0);
+  const probe = `import { snapshotTree } from ${JSON.stringify(join(import.meta.dir, "..", "scripts", "aot-record.ts"))};
+console.log(snapshotTree([${JSON.stringify(root)}], [], text => text).get(${JSON.stringify(join(root, "pipe"))}));`;
+  const run = Bun.spawnSync([process.execPath, "-e", probe], { timeout: 10_000, killSignal: "SIGKILL" });
+  expect({ exit: run.exitCode, timedOut: run.exitedDueToTimeout === true, out: run.stdout.toString().trim() })
+    .toEqual({ exit: 0, timedOut: false, out: "special:fifo" });
+}, 20_000);
+
+test("a snapshot compares paths a mask joins by their own names", () => {
+  const root = mkdtempSync(join(dir, "snapshot-"));
   const named = (path: string) => maskText(path, [[root, "<ROOT>"]]), body = (text: string) => text;
   const shot = () => snapshotTree([root], [], body);
   const [a, b, c] = ["2026-01-01T00:00:00Z.md", "2026-01-02T00:00:00Z.md", "2026-01-03T00:00:00Z.md"].map(name => join(root, name));
-  expect(shot().get(join(root, "pipe"))).toBe("special:fifo");
   writeFileSync(a!, "first"); writeFileSync(b!, "second");
   const files = shot();
   // The three names mask to one, and each file is still compared with itself: a rewrite of either is a change, a swap
@@ -681,6 +689,49 @@ test("a snapshot records a FIFO by its kind without opening it, and compares pat
   rmSync(join(links, "2026-01-01T00:00:00Z.md"));
   symlinkSync("a", join(links, "2026-01-01T00:00:00Z.md")); symlinkSync("b", join(links, "2026-01-02T00:00:00Z.md"));
   expect(changes(one, snapshotTree([links], [], body))).toHaveLength(2);
+});
+
+test("two arms that rewrite different existing timestamp-named files do not read as the same write", () => {
+  // Each arm has its own fixture holding the same two siblings with the same bytes. JIT rewrites the first and AOT the
+  // second to the same new bytes: masked by time, both named one entry, and the row read `same` (#467).
+  const names = ["2026-01-01T00:00:00Z.md", "2026-01-02T00:00:00Z.md"];
+  const arm = (rewrite: string) => {
+    const root = mkdtempSync(join(dir, "arm-"));
+    for (const name of names) writeFileSync(join(root, name), "same bytes");
+    const mask = (text: string) => maskText(text, [[root, "<FX>"]]), shot = () => snapshotTree([root], [], mask);
+    const before = shot();
+    writeFileSync(join(root, rewrite), "new bytes");
+    return { written: changes(before, shot(), writtenName(root, mask)), root, mask, before: shot() };
+  };
+  const jit = arm(names[0]!), aot = arm(names[1]!);
+  expect(jit.written).toEqual([expect.stringMatching(/^<FX>\/2026-01-01T00:00:00Z\.md=/)]);
+  expect(writtenDifference(jit.written, aot.written)).toContain("2026-01-02T00:00:00Z.md");
+  // A file the call created is still masked in full, so the arms' differently timed names compare equal.
+  writeFileSync(join(jit.root, "2026-03-01T10:00:00Z.md"), "created");
+  writeFileSync(join(aot.root, "2026-03-01T10:00:07Z.md"), "created");
+  const created = (one: typeof jit) => changes(one.before, snapshotTree([one.root], [], one.mask), writtenName(one.root, one.mask));
+  expect(created(jit)).toEqual([expect.stringMatching(/^<FX>\/<TIME>\.md=/)]);
+  expect(writtenDifference(created(jit), created(aot))).toBe("");
+});
+
+test("a snapshot sees an empty directory created or removed, and still skips the derived indexes", () => {
+  const root = mkdtempSync(join(dir, "dirs-")), mask = (text: string) => text;
+  mkdirSync(join(root, "indexes"));
+  const before = snapshotTree([root], [join(root, "indexes")], mask);
+  mkdirSync(join(root, "exports"));
+  mkdirSync(join(root, "indexes", "derived"));
+  expect(changes(before, snapshotTree([root], [join(root, "indexes")], mask))).toEqual([`${join(root, "exports")}=dir`]);
+  const withDir = snapshotTree([root], [join(root, "indexes")], mask);
+  rmSync(join(root, "exports"), { recursive: true });
+  expect(changes(withDir, snapshotTree([root], [join(root, "indexes")], mask))).toEqual([`${join(root, "exports")}=removed`]);
+});
+
+test("the write difference names an entry the arms hold a different number of times", () => {
+  // Two masked entries can be equal; a membership filter dropped the entry and printed `files written differ: ` alone.
+  expect(writtenDifference(["<FX>/<TIME>.md=abc", "<FX>/<TIME>.md=abc"], ["<FX>/<TIME>.md=abc"]))
+    .toBe("files written differ: <FX>/<TIME>.md=abc (jit 2, aot 1)");
+  expect(writtenDifference(["a=1"], ["b=2"])).toBe("files written differ: a=1 (jit 1, aot 0), b=2 (jit 0, aot 1)");
+  expect(writtenDifference(["a=1", "b=2"], ["a=1", "b=2"])).toBe("");
 });
 
 test("the commit a record names is never blank, and a lookup that cannot start is a problem, not a throw", () => {

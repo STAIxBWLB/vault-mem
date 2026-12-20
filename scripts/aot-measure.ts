@@ -22,7 +22,7 @@ import { ASSUMPTION_IDS, EQUIVALENCE_CALLS, GATED_OPS, GATE_VERDICT_OPS, MCP_CAL
   MIN_RUNS, TIMED_OPS, assumptionOutcome, blankCheckOutput, callEnd, changes, classifyCheck, decodeText, derive, frameProblem,
   howEnded, initializeProblem, maskText, mergeRecords, pct, readPlatformRecord,
   FIXED_DATE, SNAPSHOT_TEXT_LIMIT, commitLookup, digestBytes, fixtureEnv, mcpDriftOf, rolloverCause, rolloverWait,
-  snapshotTree, streamBudget, type CheckFinding, type DriftSession, type PlatformRecord, type Probes, type Sample } from "./aot-record.ts";
+  snapshotTree, streamBudget, writtenDifference, writtenName, type CheckFinding, type DriftSession, type PlatformRecord, type Probes, type Sample } from "./aot-record.ts";
 
 const USAGE = ["usage:", "  bun scripts/aot-measure.ts [--runs N] [--warmup N] [--out FILE.json] [--keep-stage]",
   "  bun scripts/aot-measure.ts --probes --out FILE.json",
@@ -300,10 +300,10 @@ function dropVolatile(text: string): string {
 function snapshot(fx: Fixture): Map<string, string> {
   return snapshotTree([fx.vault, fx.state], [join(fx.state, "indexes")], text => mask(text, fx));
 }
-// What a call wrote in the fixture since `before`, compared path by path and then named by the masked path, so the two
-// entries' lists can be compared with each other.
+// What a call wrote in the fixture since `before`, compared path by path and then named the way `writtenName` says, so
+// the two entries' lists can be compared with each other.
 function writesSince(before: Map<string, string>, fx: Fixture): string[] {
-  return changes(before, snapshot(fx), path => mask(path, fx));
+  return changes(before, snapshot(fx), writtenName(fx.root, text => mask(text, fx)));
 }
 
 const probeSource = join(stage, "probe.ts");
@@ -625,12 +625,6 @@ if (PROBES) {
   process.exit(check.status === 0 ? 0 : 1);
 }
 
-/** The files one arm changed and the other did not, so a call that wrote only on one side names them. */
-function writtenDifference(jit: string[], aot: string[]): string {
-  if (JSON.stringify(jit) === JSON.stringify(aot)) return "";
-  const both = jit.filter(item => aot.includes(item));
-  return `files written differ: ${[...new Set([...jit, ...aot])].filter(item => !both.includes(item)).slice(0, 3).join(", ")}`;
-}
 // AC4: exit status, masked stdout and stderr and the vault files written, on both variants of the same fixture.
 function differences(jit: Observation, aot: Observation): string[] {
   const parts: string[] = [];
@@ -982,7 +976,8 @@ async function checkMode(): Promise<void> {
         return `${variant} rewrote the header of ${noteRel} beyond the automatic updated stamp: ` +
           (headerDifference(started.header, patched.header) ?? "the headers hold different lines");
       }
-      const row = observation.written.find(entry => entry.startsWith(`${mask(noteFile(variant), pairs[variant])}=`));
+      const named = writtenName(pairs[variant].root, text => mask(text, pairs[variant]))(noteFile(variant), true);
+      const row = observation.written.find(entry => entry.startsWith(`${named}=`));
       if (row === undefined) return `${variant} changed no file for ${noteRel} in its own listing`;
       if (row.endsWith("=removed")) return `${variant} removed ${noteRel} instead of rewriting it`;
       return undefined;

@@ -240,7 +240,8 @@ export function digestBytes(path: string): string {
 // A key used to be the masked path, so two paths the mask joins (two receipts named by their time, say) shared one:
 // keeping the last digest let a rewrite of the other read as unchanged, sorting the digests let two files swap their
 // contents unseen, and keeping them in path order still let a pair that moved one name on read as unchanged.
-// a file nor a link is named by its kind from the directory entry and never opened, because opening a FIFO blocks until
+// A directory is recorded by its kind, empty ones included, and a skipped one is neither recorded nor walked. An entry
+// that is neither a directory, a file nor a link is named by its kind from the directory entry and never opened, because opening a FIFO blocks until
 // a writer appears and a socket cannot be read at all, and skipping them hid a call that left one behind.
 export function snapshotTree(roots: readonly string[], skip: readonly string[], mask: (text: string) => string): Map<string, string> {
   const seen = new Map<string, string>();
@@ -250,6 +251,8 @@ export function snapshotTree(roots: readonly string[], skip: readonly string[], 
       const path = join(dir, entry.name);
       if (entry.isDirectory()) {
         if (skip.includes(path)) continue;
+        // A directory is an entry of its own, so a call that creates or removes an empty one is still seen (#467).
+        add(path, "dir");
         walk(path);
       } else if (entry.isSymbolicLink()) add(path, "link:" + mask(readlinkSync(path)));
       else if (!entry.isFile()) {
@@ -428,12 +431,45 @@ export function callEnd(result: { exitCode: number | null; signalCode?: string |
   return { status: timedOut ? null : result.exitCode, signal: result.signalCode ?? (timedOut ? "timeout" : null) };
 }
 
-/** What a later snapshot holds that an earlier one did not, or holds under a different digest, path by path. */
-export function changes(before: Map<string, string>, after: Map<string, string>, name = (path: string) => path): string[] {
+/**
+ * What a later snapshot holds that an earlier one did not, or holds under a different digest, path by path. `name` is
+ * told whether the path was in the earlier snapshot, so a caller can name an entry the call created differently from
+ * one it rewrote or removed.
+ */
+export function changes(before: Map<string, string>, after: Map<string, string>,
+  name: (path: string, existed: boolean) => string = path => path): string[] {
   const out: string[] = [];
-  for (const [path, hash] of after) if (before.get(path) !== hash) out.push(`${name(path)}=${hash}`);
-  for (const path of before.keys()) if (!after.has(path)) out.push(`${name(path)}=removed`);
+  for (const [path, hash] of after) if (before.get(path) !== hash) out.push(`${name(path, before.has(path))}=${hash}`);
+  for (const path of before.keys()) if (!after.has(path)) out.push(`${name(path, true)}=removed`);
   return out.sort();
+}
+
+/**
+ * How --check names a path one arm wrote, so the two arms' lists can be compared. A path that existed before the call
+ * keeps its own name with only the fixture root masked: masking its time-derived name too let JIT rewrite one of two
+ * identical timestamp-named siblings and AOT the other, and both read as the same write (#467). Only a path the call
+ * created is masked in full, since its time-derived name differs between the arms by design.
+ */
+export function writtenName(root: string, mask: (text: string) => string): (path: string, existed: boolean) => string {
+  return (path, existed) => existed ? path.split(root).join("<FX>") : mask(path);
+}
+
+/**
+ * The entries one arm wrote and the other did not, counted, so a call that wrote only on one side names them. Two
+ * masked entries can be equal, and a filter on membership alone dropped an entry both arms held a different number of
+ * times, leaving the detail empty (#467).
+ */
+export function writtenDifference(jit: readonly string[], aot: readonly string[]): string {
+  const count = (list: readonly string[]) => {
+    const counts = new Map<string, number>();
+    for (const entry of list) counts.set(entry, (counts.get(entry) ?? 0) + 1);
+    return counts;
+  };
+  const fromJit = count(jit), fromAot = count(aot);
+  const odd = [...new Set([...jit, ...aot])].sort()
+    .filter(entry => fromJit.get(entry) !== fromAot.get(entry))
+    .map(entry => `${entry} (jit ${fromJit.get(entry) ?? 0}, aot ${fromAot.get(entry) ?? 0})`);
+  return odd.length === 0 ? "" : `files written differ: ${odd.slice(0, 3).join(", ")}`;
 }
 
 // AC2: the outcome of one source assumption, decided by the plain build first and the `--asset skills` build second.
