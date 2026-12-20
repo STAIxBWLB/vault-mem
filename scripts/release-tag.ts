@@ -11,8 +11,11 @@ const versionPattern = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[0
  * range; a failed lookup refuses rather than passes.
  */
 export function lockedAgentMemProblem(cwd: string, published: (range: string) => string[]): string {
-  const range = (JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")) as { dependencies?: Record<string, unknown> }).dependencies?.["@staix/agent-mem"];
-  const locked = /"@staix\/agent-mem": \["@staix\/agent-mem@([^"]+)"/.exec(readFileSync(join(cwd, "bun.lock"), "utf8"))?.[1];
+  let range: unknown, locked: string | undefined;
+  try {
+    range = (JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")) as { dependencies?: Record<string, unknown> } | null)?.dependencies?.["@staix/agent-mem"];
+    locked = /"@staix\/agent-mem": \["@staix\/agent-mem@([^"]+)"/.exec(readFileSync(join(cwd, "bun.lock"), "utf8"))?.[1];
+  } catch { /* Refused below with the same next step as a missing entry. */ }
   if (typeof range !== "string" || !locked || !versionPattern.test(locked)) {
     return "Cannot read the @staix/agent-mem range from package.json or its locked version from bun.lock. Run bun install, commit bun.lock via a PR, then retry.";
   }

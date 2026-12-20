@@ -118,6 +118,13 @@ test("release tag refuses a bun.lock that pins an agent-mem older than the newes
     expect(lockedAgentMemProblem(dir, () => [])).toContain("No published @staix/agent-mem version matches");
     writeFileSync(join(dir, "bun.lock"), "{}");
     expect(lockedAgentMemProblem(dir, published)).toContain("Cannot read the @staix/agent-mem range");
+    rmSync(join(dir, "bun.lock"));
+    expect(lockedAgentMemProblem(dir, published)).toContain("Cannot read the @staix/agent-mem range");
+    lock("0.64.1");
+    for (const manifest of ["{", "null"]) {
+      writeFileSync(join(dir, "package.json"), manifest);
+      expect(lockedAgentMemProblem(dir, published)).toContain("Cannot read the @staix/agent-mem range");
+    }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
