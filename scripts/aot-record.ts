@@ -456,10 +456,35 @@ export function changes(before: Map<string, string>, after: Map<string, string>,
  * and masking it let JIT create a child under one timestamp-named directory and AOT under its sibling as one write.
  * Every `<` in a created name is doubled before masking, so a placeholder can only come from the mask (a directory
  * literally named `<TIME>` is not a timestamped one), and the escaped `<` still bounds the shapes the mask matches.
+ * Given the `after` snapshot, each created directory that holds entries carries a `<G:...>` tag, a digest of its
+ * entries' names and digests below it: masking flattened two created timestamp-named directories into one, so JIT
+ * writing two children into one of them and AOT one into each read as the same write (#472). The tag cannot come from
+ * a name, since every `<` in a created name is doubled.
  */
 export function writtenName(root: string, mask: (text: string) => string,
-  before: ReadonlyMap<string, string> = new Map()): (path: string, existed: boolean) => string {
+  before: ReadonlyMap<string, string> = new Map(), after?: ReadonlyMap<string, string>): (path: string, existed: boolean) => string {
   const escape = (text: string) => text.replace(/</g, "<<");
+  const memo = new Map<string, string>();
+  // One created segment, masked, with its group tag when it is a directory that holds entries.
+  const tagged = (base: string, path: string): string => {
+    const cached = memo.get(path);
+    if (cached !== undefined) return cached;
+    const named = `${mask(escape(path.slice(Math.max(path.lastIndexOf("/"), base.length))))}${group(base, path)}`;
+    memo.set(path, named);
+    return named;
+  };
+  // The created part of `path` below `top`, each segment tagged; the recursion only walks to deeper paths.
+  const below = (base: string, top: string, path: string): string => {
+    const parent = path.slice(0, path.lastIndexOf("/"));
+    return `${parent.length > top.length ? below(base, top, parent) : ""}${tagged(base, path)}`;
+  };
+  const group = (base: string, dir: string): string => {
+    if (after === undefined || after.get(dir) !== "dir") return "";
+    const rows: string[] = [];
+    for (const [path, hash] of after) if (path.startsWith(`${dir}/`)) rows.push(`${below(base, dir, path)}=${hash}`);
+    if (rows.length === 0) return "";
+    return `<G:${createHash("sha256").update(rows.sort().join("\n")).digest("hex").slice(0, 8)}>`;
+  };
   // Only the leading root is replaced: a later copy of the root inside the path is part of the fixture-relative name.
   return (path, existed) => {
     if (path !== root && !path.startsWith(`${root}/`)) return existed ? path : `new:${mask(escape(path))}`;
@@ -467,7 +492,8 @@ export function writtenName(root: string, mask: (text: string) => string,
     let kept = path.lastIndexOf("/");
     while (kept > root.length && !before.has(path.slice(0, kept))) kept = path.lastIndexOf("/", kept - 1);
     kept = Math.max(kept, root.length);
-    return `new:<FX>${escape(path.slice(root.length, kept))}${mask(escape(path.slice(kept)))}`;
+    if (after === undefined) return `new:<FX>${escape(path.slice(root.length, kept))}${mask(escape(path.slice(kept)))}`;
+    return `new:<FX>${escape(path.slice(root.length, kept))}${below(path.slice(0, kept), path.slice(0, kept), path)}`;
   };
 }
 
@@ -478,7 +504,8 @@ export function fixtureSnapshot(fx: WriteFixture, mask: (text: string) => string
 }
 /** What a call wrote in the fixture since `before`, each path named the way `writtenName` says. */
 export function fixtureWrites(before: Map<string, string>, fx: WriteFixture, mask: (text: string) => string): string[] {
-  return changes(before, fixtureSnapshot(fx, mask), writtenName(fx.root, mask, before));
+  const after = fixtureSnapshot(fx, mask);
+  return changes(before, after, writtenName(fx.root, mask, before, after));
 }
 
 /**
@@ -487,6 +514,12 @@ export function fixtureWrites(before: Map<string, string>, fx: WriteFixture, mas
  * times, leaving the detail empty (#467). Entries are compared as written, and each is masked by time only for display.
  */
 export function writtenDifference(jit: readonly string[], aot: readonly string[]): string {
+  // `changes` encodes `%` and `=` in the name; the mask runs on the decoded name, so `run%3D2s` cannot hide a duration.
+  const shown = (entry: string) => {
+    const cut = entry.indexOf("=");
+    const name = (cut < 0 ? entry : entry.slice(0, cut)).replace(/%3D/g, "=").replace(/%25/g, "%");
+    return maskText(name, []) + (cut < 0 ? "" : maskText(entry.slice(cut), []));
+  };
   const count = (list: readonly string[]) => {
     const counts = new Map<string, number>();
     for (const entry of list) counts.set(entry, (counts.get(entry) ?? 0) + 1);
@@ -495,7 +528,7 @@ export function writtenDifference(jit: readonly string[], aot: readonly string[]
   const fromJit = count(jit), fromAot = count(aot);
   const odd = [...new Set([...jit, ...aot])].sort()
     .filter(entry => fromJit.get(entry) !== fromAot.get(entry))
-    .map(entry => `${maskText(entry, [])} (jit ${fromJit.get(entry) ?? 0}, aot ${fromAot.get(entry) ?? 0})`);
+    .map(entry => `${shown(entry)} (jit ${fromJit.get(entry) ?? 0}, aot ${fromAot.get(entry) ?? 0})`);
   return odd.length === 0 ? "" : `files written differ: ${odd.slice(0, 3).join(", ")}`;
 }
 
