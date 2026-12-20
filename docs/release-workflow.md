@@ -19,7 +19,7 @@ The agent-mem runtime dependency accepts `@staix/agent-mem` in `>=0.33.0 <1.0.0`
 
 After validation, `build-executable` runs on macOS arm64 (`aarch64-apple-darwin`) and Ubuntu x64 (`x86_64-unknown-linux-gnu`) in parallel with the existing npm publication path. The npm package contains no compiled executable.
 
-1. On each runner, install the frozen dependencies with Bun 1.5.0 and run `bun scripts/aot-measure.ts --check`. A difference between the moved executable and the JIT entry fails that build. Release jobs do not repeat the [performance measurements](evidence/261219-aot-measure.json).
+1. On each runner, install the frozen dependencies with Bun 1.5.0 and run `bun scripts/aot-measure.ts --check`. A difference between the moved executable and the JIT entry fails that build. Release jobs do not repeat the [performance measurements](evidence/261220-aot-measure.json).
 2. Build `bin/vmem.js` with `--compile --aot --asset skills` and `src/ui/inbox-worker.ts` as the second entry. Check that `vmem-v<version>-<target>.tar.gz` contains only `vmem` and that the extracted executable reports the package version. Run the moved `test/compiled-workers.ts` probe against it to exercise the gitlink scan and the console inbox worker.
 3. Stage each archive with `vmem-v<version>-<target>.sha256`. The checksum line names the archive including `.tar.gz`. See [Compiled executables](../README.md#compiled-executables) for the download check.
 
