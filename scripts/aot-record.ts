@@ -484,8 +484,9 @@ export function writtenName(root: string, mask: (text: string) => string,
     for (const [path, hash] of after) if (path.startsWith(`${dir}/`)) rows.push([below(base, dir, path), hash]);
     if (rows.length === 0) return "";
     // Serialized as JSON tuples, so a newline or `=` in a name or link target cannot make one entry read as two.
-    rows.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
-    return `<G:${createHash("sha256").update(JSON.stringify(rows)).digest("hex").slice(0, 8)}>`;
+    // Sorted by the whole serialized tuple, so two entries whose masked names tie still have one order.
+    const serialized = rows.map(row => JSON.stringify(row)).sort();
+    return `<G:${createHash("sha256").update(`[${serialized.join(",")}]`).digest("hex").slice(0, 8)}>`;
   };
   // Only the leading root is replaced: a later copy of the root inside the path is part of the fixture-relative name.
   return (path, existed) => {
