@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.26.1] - 2026-12-20
+
 - The compiled executable bundles agent-mem 0.64.1, the version the npm installation resolves; 0.26.0's compiled build bundled 0.44.0 from a stale lockfile (#469).
 - Development: `bun run release:tag` refuses to tag while `bun.lock` pins an agent-mem older than the newest published in the declared range, since the compiled release bundles the locked version (#469).
 
