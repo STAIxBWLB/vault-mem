@@ -34,7 +34,7 @@ Keep `$HOME/.local/bin` on `PATH`. If another copy takes precedence, check its l
 
 The [release page](https://github.com/STAIxBWLB/vault-mem/releases) lists the assets available for each version. For a release with compiled executables, download the archive and checksum for your platform into an empty directory.
 
-| Platform | Target | [#453 measurement](docs/evidence/261219-aot-measure.json) |
+| Platform | Target | [#453 measurement](docs/evidence/261220-aot-measure.json) |
 |---|---|---|
 | macOS on Apple silicon | `aarch64-apple-darwin` | Passed |
 | Linux x64 (glibc) | `x86_64-unknown-linux-gnu` | Passed |
