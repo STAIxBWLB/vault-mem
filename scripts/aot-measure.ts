@@ -300,6 +300,11 @@ function dropVolatile(text: string): string {
 function snapshot(fx: Fixture): Map<string, string> {
   return snapshotTree([fx.vault, fx.state], [join(fx.state, "indexes")], text => mask(text, fx));
 }
+// What a call wrote in the fixture since `before`, compared path by path and then named by the masked path, so the two
+// entries' lists can be compared with each other.
+function writesSince(before: Map<string, string>, fx: Fixture): string[] {
+  return changes(before, snapshot(fx), path => mask(path, fx));
+}
 
 const probeSource = join(stage, "probe.ts");
 writeFileSync(probeSource, `
@@ -325,7 +330,7 @@ function measure(variant: Variant, fx: Fixture, args: string[]): { sample: Sampl
   return {
     sample: { wallMs: report.wallMs, cpuMs: report.cpuMs, rssMb: report.rssMb },
     obs: { status: report.status, stdout: dropVolatile(text(report.stdout)), stderr: text(report.stderr),
-      written: changes(before, snapshot(fx)) },
+      written: writesSince(before, fx) },
   };
 }
 
@@ -428,7 +433,7 @@ async function runMcp(variant: Variant, fx: Fixture): Promise<McpSession> {
     const tools = JSON.stringify(listed.result.tools);
     return { status, startMs, idleRssMb, peakRssMb, searchMs, hits, tools, toolsHash: createHash("sha256").update(tools).digest("hex").slice(0, 16),
       transcript: transcript.join("\n"), transcriptHash: createHash("sha256").update(transcript.join("\n")).digest("hex").slice(0, 16),
-      stderr: mask(await stderrText, fx), written: changes(before, snapshot(fx)) };
+      stderr: mask(await stderrText, fx), written: writesSince(before, fx) };
   } finally {
     await reap(proc);
   }
@@ -672,6 +677,11 @@ async function mcpToolsList(variant: Variant, fx: Fixture): Promise<{ status: nu
     if (!clipped.includes(stream)) {
       clipped.push(stream);
       proc.kill("SIGKILL");
+      // A child the server started can keep a pipe open after the kill, and a read still pending on it waited out the
+      // 30 s handshake timer, which then named a missing answer instead of the clipping. Cancelling both readers ends
+      // those reads at once; each reader loop then reports the clipping as the cause.
+      void reader.cancel().catch(() => undefined);
+      void errorReader.cancel().catch(() => undefined);
     }
     return text;
   };
@@ -772,7 +782,7 @@ async function mcpToolsList(variant: Variant, fx: Fixture): Promise<{ status: nu
     try {
       const [status, rest, stderr] = await closed;
       // Read after the process exited: the server is what writes, and a file it changed before answering is in this set.
-      const written = changes(before, snapshot(fx));
+      const written = writesSince(before, fx);
       // Clipped output is not read for frames: its last line is cut, and the session was killed for printing it.
       const problems = clipped.length > 0
         ? [`${clipping()}, so the session was stopped and its output clipped`]
@@ -785,7 +795,7 @@ async function mcpToolsList(variant: Variant, fx: Fixture): Promise<{ status: nu
       // A session already stopped for its output is named for that: a child holding a pipe open is what kept the
       // drain from ending, and the deadline would otherwise replace the cause with a generic timeout.
       const held = "held stdout or stderr open 10 s after stdin closed, so its output was never read to the end";
-      return { status: null, result: listed, stderr: "", written: changes(before, snapshot(fx)),
+      return { status: null, result: listed, stderr: "", written: writesSince(before, fx),
         problem: clipped.length > 0 ? `${clipping()}, so the session was stopped; it then ${held}` : held };
     } finally { clearTimeout(shutter); }
   } finally {
@@ -867,7 +877,7 @@ async function checkMode(): Promise<void> {
       const fx = pairs[variant], before = snapshot(fx);
       const result = sh([...command(variant), ...args], fx.work, fx.env, CALL_DEADLINE_MS);
       return { status: result.status, stdout: dropVolatile(mask(result.stdout, fx)), stderr: mask(result.stderr, fx),
-        written: changes(before, snapshot(fx)), ended: howEnded(result) };
+        written: writesSince(before, fx), ended: howEnded(result) };
     };
     const observed = new Map<string, Record<Variant, Observation>>();
     // The note the one write in the list patches, read before any call: the proof below compares the receipt with the
@@ -1023,7 +1033,7 @@ async function checkMode(): Promise<void> {
         // The report says which skills it installed, so the file set can be held to the skills the run claims it wrote.
         names: actions.filter(action => action.change === "install" || action.change === "replace").map(action => String(action.name)),
         // Paths are masked, so the two arms' reports are comparable word for word; the unmasked bytes stay in `files`.
-        output: mask(result.stdout, fx), stderr: mask(result.stderr, fx), files, written: changes(before, snapshot(fx)) };
+        output: mask(result.stdout, fx), stderr: mask(result.stderr, fx), files, written: writesSince(before, fx) };
     };
     const skills = { jit: exported("jit"), aot: exported("aot") };
     const skillDiff = [
@@ -1170,7 +1180,7 @@ async function checkMode(): Promise<void> {
           "--title", "Gitlink check", "--source", "fixture", "--json"], fx.work, fx.env, CALL_DEADLINE_MS);
         const repo = repository(fx);
         return { repo, observation: { status: result.status, stdout: mask(result.stdout, fx), stderr: mask(result.stderr, fx),
-          written: [...changes(before, snapshot(fx)), ...changes(repoBefore, repo).map(entry => `repo/${entry}`)],
+          written: [...writesSince(before, fx), ...changes(repoBefore, repo).map(entry => `repo/${entry}`)],
           ended: howEnded(result) } };
       };
       const crossed = call("sub/check.md", "subcheck");
@@ -1211,7 +1221,7 @@ async function checkMode(): Promise<void> {
       const workerEnd = callEnd(respawn);
       const respawned: Observation = { status: workerEnd.status, stdout: mask(respawn.stdout.toString(), fx),
         stderr: mask(respawn.stderr.toString(), fx),
-        written: changes(beforeWorker, snapshot(fx)).concat(changes(repoBeforeWorker, afterWorker).map(entry => `repo/${entry}`)),
+        written: writesSince(beforeWorker, fx).concat(changes(repoBeforeWorker, afterWorker).map(entry => `repo/${entry}`)),
         ended: howEnded({ ...workerEnd, deadline: CALL_DEADLINE_MS }) };
       // Every call is read on its own, so a file beneath the gitlink is named whether the refused create, the allowed
       // one or the worker wrote it, and a call that later removed what an earlier one left still leaves the name here.

@@ -233,20 +233,18 @@ export function digestBytes(path: string): string {
   } finally { closeSync(fd); }
   return hash.digest("hex").slice(0, 16);
 }
-// The files under `roots`, keyed by their masked path and valued by a digest of their masked text, with each directory
-// in `skip` left out. scripts/aot-measure.ts reads a fixture's vault and state through this before and after a call.
+// The files under `roots`, keyed by their own path and valued by a digest of their masked text, with each directory in
+// `skip` left out. scripts/aot-measure.ts reads a fixture's vault and state through this before and after a call, and
+// `changes` masks the names only once the two snapshots have been compared.
 //
-// Two paths the mask joins (two receipts named by their time, say) share one key, and the key keeps every digest it was
-// given in the order of the paths it masked: keeping the last one let a rewrite of the other read as unchanged, and
-// sorting the digests let two such files swap their contents unseen. An entry that is neither a directory,
+// A key used to be the masked path, so two paths the mask joins (two receipts named by their time, say) shared one:
+// keeping the last digest let a rewrite of the other read as unchanged, sorting the digests let two files swap their
+// contents unseen, and keeping them in path order still let a pair that moved one name on read as unchanged.
 // a file nor a link is named by its kind from the directory entry and never opened, because opening a FIFO blocks until
 // a writer appears and a socket cannot be read at all, and skipping them hid a call that left one behind.
 export function snapshotTree(roots: readonly string[], skip: readonly string[], mask: (text: string) => string): Map<string, string> {
-  const seen = new Map<string, [string, string][]>();
-  const add = (path: string, value: string) => {
-    const key = mask(path), values = seen.get(key);
-    if (values === undefined) seen.set(key, [[path, value]]); else values.push([path, value]);
-  };
+  const seen = new Map<string, string>();
+  const add = (path: string, value: string) => { seen.set(path, value); };
   const walk = (dir: string) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const path = join(dir, entry.name);
@@ -274,11 +272,7 @@ export function snapshotTree(roots: readonly string[], skip: readonly string[], 
     }
   };
   for (const root of roots) walk(root);
-  // Joined as a JSON array, because a link's target can hold any delimiter a plain join would use.
-  return new Map([...seen].map(([key, values]) => {
-    const ordered = values.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, value]) => value);
-    return [key, ordered.length === 1 ? ordered[0]! : JSON.stringify(ordered)];
-  }));
+  return seen;
 }
 
 // The commit a record names: the one the caller gave in AOT_MEASURE_COMMIT, or HEAD looked up by `lookup`. A failed
@@ -435,10 +429,10 @@ export function callEnd(result: { exitCode: number | null; signalCode?: string |
 }
 
 /** What a later snapshot holds that an earlier one did not, or holds under a different digest, path by path. */
-export function changes(before: Map<string, string>, after: Map<string, string>): string[] {
+export function changes(before: Map<string, string>, after: Map<string, string>, name = (path: string) => path): string[] {
   const out: string[] = [];
-  for (const [path, hash] of after) if (before.get(path) !== hash) out.push(`${path}=${hash}`);
-  for (const path of before.keys()) if (!after.has(path)) out.push(`${path}=removed`);
+  for (const [path, hash] of after) if (before.get(path) !== hash) out.push(`${name(path)}=${hash}`);
+  for (const path of before.keys()) if (!after.has(path)) out.push(`${name(path)}=removed`);
   return out.sort();
 }
 

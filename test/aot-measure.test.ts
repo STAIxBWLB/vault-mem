@@ -655,33 +655,32 @@ test("a response frame carries only an id and a result or an error, and a notifi
     .toBe('names "notifications/x" and carries params that are not an object');
 });
 
-test("a snapshot records a FIFO by its kind without opening it, and two paths one mask joins keep both digests", () => {
+test("a snapshot records a FIFO by its kind without opening it, and compares paths a mask joins by their own names", () => {
   const root = mkdtempSync(join(dir, "snapshot-"));
   // Opening a FIFO for its digest blocks until a writer appears, so the walk has to name it from the directory entry.
   const fifo = Bun.spawnSync(["mkfifo", join(root, "pipe")]);
   expect(fifo.exitCode).toBe(0);
-  writeFileSync(join(root, "2026-01-01T00:00:00Z.md"), "first");
-  writeFileSync(join(root, "2026-01-02T00:00:00Z.md"), "second");
-  const files = snapshotTree([root], [], text => maskText(text, [[root, "<ROOT>"]]));
-  expect(files.get("<ROOT>/pipe")).toBe("special:fifo");
-  // Both files mask to one key: keeping one digest let a rewrite of the other read as unchanged.
-  const joined = files.get("<ROOT>/<TIME>.md");
-  expect(JSON.parse(joined!)).toHaveLength(2);
-  writeFileSync(join(root, "2026-01-01T00:00:00Z.md"), "rewritten");
-  const after = snapshotTree([root], [], text => maskText(text, [[root, "<ROOT>"]]));
-  expect(changes(files, after)).toHaveLength(1);
-  // Swapping the two files' contents changes which path holds which digest, and that is a change too.
-  writeFileSync(join(root, "2026-01-01T00:00:00Z.md"), "second");
-  writeFileSync(join(root, "2026-01-02T00:00:00Z.md"), "rewritten");
-  const swapped = snapshotTree([root], [], text => maskText(text, [[root, "<ROOT>"]]));
-  expect(changes(after, swapped)).toHaveLength(1);
-  // One link whose target holds a comma is not two links: the values a key joins keep their boundaries.
-  const links = mkdtempSync(join(dir, "links-")), linked = (text: string) => maskText(text, [[links, "<ROOT>"]]);
+  const named = (path: string) => maskText(path, [[root, "<ROOT>"]]), body = (text: string) => text;
+  const shot = () => snapshotTree([root], [], body);
+  const [a, b, c] = ["2026-01-01T00:00:00Z.md", "2026-01-02T00:00:00Z.md", "2026-01-03T00:00:00Z.md"].map(name => join(root, name));
+  expect(shot().get(join(root, "pipe"))).toBe("special:fifo");
+  writeFileSync(a!, "first"); writeFileSync(b!, "second");
+  const files = shot();
+  // The three names mask to one, and each file is still compared with itself: a rewrite of either is a change, a swap
+  // changes both, and moving the pair one name on rewrites the middle file as well as removing one and adding one.
+  writeFileSync(a!, "rewritten");
+  expect(changes(files, shot(), named)).toEqual([expect.stringMatching(/^<ROOT>\/<TIME>\.md=/)]);
+  writeFileSync(a!, "second"); writeFileSync(b!, "first");
+  expect(changes(files, shot(), named)).toHaveLength(2);
+  rmSync(a!); writeFileSync(b!, "first"); writeFileSync(c!, "second");
+  expect(changes(files, shot(), named)).toHaveLength(3);
+  // One link whose target holds a comma is not two links.
+  const links = mkdtempSync(join(dir, "links-"));
   symlinkSync("a,link:b", join(links, "2026-01-01T00:00:00Z.md"));
-  const one = snapshotTree([links], [], linked);
+  const one = snapshotTree([links], [], body);
   rmSync(join(links, "2026-01-01T00:00:00Z.md"));
   symlinkSync("a", join(links, "2026-01-01T00:00:00Z.md")); symlinkSync("b", join(links, "2026-01-02T00:00:00Z.md"));
-  expect(changes(one, snapshotTree([links], [], linked))).toHaveLength(1);
+  expect(changes(one, snapshotTree([links], [], body))).toHaveLength(2);
 });
 
 test("the commit a record names is never blank, and a lookup that cannot start is a problem, not a throw", () => {
