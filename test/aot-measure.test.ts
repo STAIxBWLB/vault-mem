@@ -533,7 +533,7 @@ test("a fixture name masks only the leading fixture root", () => {
   expect(name("/fx", true)).toBe("<FX>");
   expect(name("/fxother/a.md", true)).toBe("/fxother/a.md");
   expect(name("/fx/a.md", false)).toBe("new:<FX>/a.md");
-  expect(name("/fx/<TIME>%.md", false)).toBe("new:<FX>/%3CTIME>%25.md");
+  expect(name("/fx/<TIME>%.md", false)).toBe("new:<FX>/<<TIME>%.md");
   // An arm root embedded deeper in the path stays as it was, so it is not folded into the other arm's own name.
   expect(writtenName("/s/fx-jit", text => text)("/s/fx-jit/vault/s/fx-jit/a.md", true)).toBe("<FX>/vault/s/fx-jit/a.md");
 });
@@ -723,7 +723,9 @@ test("two arms that rewrite different existing timestamp-named files do not read
   };
   const jit = arm(names[0]!), aot = arm(names[1]!);
   expect(jit.written).toEqual([expect.stringMatching(/^<FX>\/vault\/2026-01-01T00:00:00Z\.md=/)]);
-  expect(writtenDifference(jit.written, aot.written)).toContain("2026-01-02T00:00:00Z.md");
+  // The detail shows each entry masked, while the counts say the arms wrote different files.
+  expect(writtenDifference(jit.written, aot.written))
+    .toMatch(/^files written differ: <FX>\/vault\/<TIME>\.md=\S+ \(jit 1, aot 0\), <FX>\/vault\/<TIME>\.md=\S+ \(jit 0, aot 1\)$/);
   // A file the call created is still masked in full, so the arms' differently timed names compare equal.
   writeFileSync(join(jit.fx.vault, "2026-03-01T10:00:00Z.md"), "created");
   writeFileSync(join(aot.fx.vault, "2026-03-01T10:00:07Z.md"), "created");
@@ -732,7 +734,13 @@ test("two arms that rewrite different existing timestamp-named files do not read
   expect(writtenDifference(created(jit), created(aot))).toBe("");
   // A directory one arm created literally named like the mask is not one the other arm created with a timestamp.
   mkdirSync(join(jit.fx.vault, "<TIME>")); mkdirSync(join(aot.fx.vault, "2026-03-02T10:00:00Z"));
-  expect(writtenDifference(created(jit), created(aot))).toMatch(/%(25)?3CTIME>=dir \(jit 1, aot 0\), new:<FX>\/vault\/<TIME>=dir \(jit 0, aot 1\)/);
+  expect(writtenDifference(created(jit), created(aot)))
+    .toBe("files written differ: new:<FX>/vault/<<TIME>=dir (jit 1, aot 0), new:<FX>/vault/<TIME>=dir (jit 0, aot 1)");
+  rmSync(join(jit.fx.vault, "<TIME>"), { recursive: true }); rmSync(join(aot.fx.vault, "2026-03-02T10:00:00Z"), { recursive: true });
+  // The escape keeps the mask's boundaries: two durations in created names still compare equal.
+  mkdirSync(join(jit.fx.vault, "<2s")); mkdirSync(join(aot.fx.vault, "<3s"));
+  expect(created(jit)).toContain("new:<FX>/vault/<<<DUR>=dir");
+  expect(writtenDifference(created(jit), created(aot))).toBe("");
   // An existing file literally named like the mask is not the same entry as a timestamped file the other arm created.
   const literal = mkdtempSync(join(dir, "arm-")), stamped = mkdtempSync(join(dir, "arm-"));
   writeFileSync(join(literal, "<TIME>.md"), "old");
@@ -741,6 +749,24 @@ test("two arms that rewrite different existing timestamp-named files do not read
   writeFileSync(join(literal, "<TIME>.md"), "new"); writeFileSync(join(stamped, "2026-03-01T10:00:00Z.md"), "new");
   expect(writtenDifference(changes(rewrote, snapshotTree([literal], [], mask(literal)), writtenName(literal, mask(literal))),
     changes(fresh, snapshotTree([stamped], [], mask(stamped)), writtenName(stamped, mask(stamped))))).not.toBe("");
+});
+
+test("a child created under different existing timestamp-named directories is not the same write", () => {
+  // Both fixtures hold the same two timestamp-named directories. JIT creates a child in the first and AOT in the second:
+  // masking the existing parent too named both one entry.
+  const parents = ["2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"];
+  const arm = (parent: string) => {
+    const root = mkdtempSync(join(dir, "arm-")), fx = { root, vault: join(root, "vault"), state: join(root, "state") };
+    for (const name of parents) mkdirSync(join(fx.vault, name), { recursive: true });
+    mkdirSync(join(fx.state, "indexes"), { recursive: true });
+    const mask = (text: string) => maskText(text, [[root, "<FX>"]]);
+    const before = fixtureSnapshot(fx, mask);
+    writeFileSync(join(fx.vault, parent, "2026-03-01T10:00:00Z.md"), "created");
+    return fixtureWrites(before, fx, mask);
+  };
+  const jit = arm(parents[0]!), aot = arm(parents[1]!);
+  expect(jit).toEqual([expect.stringMatching(/^new:<FX>\/vault\/2026-01-01T00:00:00Z\/<TIME>\.md=/)]);
+  expect(writtenDifference(jit, aot)).not.toBe("");
 });
 
 test("a snapshot sees an empty directory created or removed, and still skips the derived indexes", () => {

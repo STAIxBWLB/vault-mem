@@ -449,19 +449,25 @@ export function changes(before: Map<string, string>, after: Map<string, string>,
 /**
  * How --check names a path one arm wrote, so the two arms' lists can be compared. A path that existed before the call
  * keeps its own name with only the fixture root masked: masking its time-derived name too let JIT rewrite one of two
- * identical timestamp-named siblings and AOT the other, and both read as the same write (#467). Only a path the call
- * created is masked in full, since its time-derived name differs between the arms by design, and it carries a `new:`
- * prefix: unprefixed, an existing file literally named `<TIME>.md` that one arm rewrote matched a timestamped file the
- * other arm created. Before its fixture-relative part is masked, a `%` or `<` in it is percent-encoded, so a placeholder
- * in the name can only come from the mask: a directory one arm created literally named `<TIME>` otherwise matched a
- * timestamped one the other arm created.
+ * identical timestamp-named siblings and AOT the other, and both read as the same write (#467). A path the call created
+ * carries a `new:` prefix, so an existing file literally named `<TIME>.md` that one arm rewrote does not match a
+ * timestamped file the other arm created, and only the part below its deepest ancestor in `before` is masked: its
+ * time-derived name differs between the arms by design, while an existing parent is one arm's choice of where to write,
+ * and masking it let JIT create a child under one timestamp-named directory and AOT under its sibling as one write.
+ * Every `<` in a created name is doubled before masking, so a placeholder can only come from the mask (a directory
+ * literally named `<TIME>` is not a timestamped one), and the escaped `<` still bounds the shapes the mask matches.
  */
-export function writtenName(root: string, mask: (text: string) => string): (path: string, existed: boolean) => string {
+export function writtenName(root: string, mask: (text: string) => string,
+  before: ReadonlyMap<string, string> = new Map()): (path: string, existed: boolean) => string {
+  const escape = (text: string) => text.replace(/</g, "<<");
   // Only the leading root is replaced: a later copy of the root inside the path is part of the fixture-relative name.
   return (path, existed) => {
-    if (path !== root && !path.startsWith(`${root}/`)) return existed ? path : `new:${mask(path)}`;
-    const relative = path.slice(root.length);
-    return existed ? `<FX>${relative}` : `new:<FX>${mask(relative.replace(/%/g, "%25").replace(/</g, "%3C"))}`;
+    if (path !== root && !path.startsWith(`${root}/`)) return existed ? path : `new:${mask(escape(path))}`;
+    if (existed) return `<FX>${path.slice(root.length)}`;
+    let kept = path.lastIndexOf("/");
+    while (kept > root.length && !before.has(path.slice(0, kept))) kept = path.lastIndexOf("/", kept - 1);
+    kept = Math.max(kept, root.length);
+    return `new:<FX>${escape(path.slice(root.length, kept))}${mask(escape(path.slice(kept)))}`;
   };
 }
 
@@ -472,13 +478,13 @@ export function fixtureSnapshot(fx: WriteFixture, mask: (text: string) => string
 }
 /** What a call wrote in the fixture since `before`, each path named the way `writtenName` says. */
 export function fixtureWrites(before: Map<string, string>, fx: WriteFixture, mask: (text: string) => string): string[] {
-  return changes(before, fixtureSnapshot(fx, mask), writtenName(fx.root, mask));
+  return changes(before, fixtureSnapshot(fx, mask), writtenName(fx.root, mask, before));
 }
 
 /**
  * The entries one arm wrote and the other did not, counted, so a call that wrote only on one side names them. Two
  * masked entries can be equal, and a filter on membership alone dropped an entry both arms held a different number of
- * times, leaving the detail empty (#467).
+ * times, leaving the detail empty (#467). Entries are compared as written, and each is masked by time only for display.
  */
 export function writtenDifference(jit: readonly string[], aot: readonly string[]): string {
   const count = (list: readonly string[]) => {
@@ -489,7 +495,7 @@ export function writtenDifference(jit: readonly string[], aot: readonly string[]
   const fromJit = count(jit), fromAot = count(aot);
   const odd = [...new Set([...jit, ...aot])].sort()
     .filter(entry => fromJit.get(entry) !== fromAot.get(entry))
-    .map(entry => `${entry} (jit ${fromJit.get(entry) ?? 0}, aot ${fromAot.get(entry) ?? 0})`);
+    .map(entry => `${maskText(entry, [])} (jit ${fromJit.get(entry) ?? 0}, aot ${fromAot.get(entry) ?? 0})`);
   return odd.length === 0 ? "" : `files written differ: ${odd.slice(0, 3).join(", ")}`;
 }
 
