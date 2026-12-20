@@ -809,6 +809,27 @@ test("the write detail masks the unencoded name of an existing file", () => {
   expect(shown).not.toMatch(/[23]s\.md/);
 });
 
+test("a substitution that spans created segments masks the same way on both arms", () => {
+  // The mask replaces an arm-specific two-segment path (#476). Masking one segment at a time missed it, and the
+  // difference spread into every group tag above it.
+  const arm = (token: string) => {
+    const root = mkdtempSync(join(dir, "arm-")), fx = { root, vault: join(root, "vault"), state: join(root, "state") };
+    mkdirSync(fx.vault); mkdirSync(join(fx.state, "indexes"), { recursive: true });
+    const mask = (text: string) => maskText(text, [[root, "<FX>"], [`mirror/${token}`, "<ARM>"]]);
+    const before = fixtureSnapshot(fx, mask);
+    mkdirSync(join(fx.vault, "mirror", token, "deep"), { recursive: true });
+    writeFileSync(join(fx.vault, "mirror", token, "deep", "note.md"), "same");
+    return fixtureWrites(before, fx, mask);
+  };
+  const jit = arm("arm-one"), aot = arm("arm-two");
+  expect(jit.some(row => row.startsWith("new:<FX>/vault/<ARM>"))).toBe(true);
+  expect(jit.join("\n")).not.toContain("arm-one");
+  // `mirror`'s tag cannot sit inside `<ARM>`, so it moves to the next boundary: the note still carries all three tags.
+  const note = jit.find(row => row.includes("note.md")) ?? "";
+  expect(note).toMatch(/^new:<FX>\/vault\/<ARM><G:[0-9a-f]{8}><G:[0-9a-f]{8}>\/deep<G:[0-9a-f]{8}>\/note\.md=/);
+  expect(writtenDifference(jit, aot)).toBe("");
+});
+
 test("a snapshot sees an empty directory created or removed, and still skips the derived indexes", () => {
   const root = mkdtempSync(join(dir, "dirs-")), mask = (text: string) => text;
   mkdirSync(join(root, "indexes"));

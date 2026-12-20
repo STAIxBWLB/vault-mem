@@ -459,34 +459,58 @@ export function changes(before: Map<string, string>, after: Map<string, string>,
  * Given the `after` snapshot, each created directory that holds entries carries a `<G:...>` tag, a digest of its
  * entries' names and digests below it: masking flattened two created timestamp-named directories into one, so JIT
  * writing two children into one of them and AOT one into each read as the same write (#472). The tag cannot come from
- * a name, since every `<` in a created name is doubled.
+ * a name, since every `<` in a created name is doubled. The created part is masked as one string, so a substitution
+ * spanning created segments still applies, and the tags are placed at segment boundaries afterwards (#476).
  */
 export function writtenName(root: string, mask: (text: string) => string,
   before: ReadonlyMap<string, string> = new Map(), after?: ReadonlyMap<string, string>): (path: string, existed: boolean) => string {
   const escape = (text: string) => text.replace(/</g, "<<");
-  const memo = new Map<string, string>();
-  // One created segment, masked, with its group tag when it is a directory that holds entries.
-  const tagged = (base: string, path: string): string => {
-    const cached = memo.get(path);
-    if (cached !== undefined) return cached;
-    const named = `${mask(escape(path.slice(Math.max(path.lastIndexOf("/"), base.length))))}${group(base, path)}`;
-    memo.set(path, named);
-    return named;
-  };
-  // The created part of `path` below `top`, each segment tagged; the recursion only walks to deeper paths.
-  const below = (base: string, top: string, path: string): string => {
+  // One index of `after`, children by parent, built once: a group tag walks only its own subtree (#476).
+  const children = new Map<string, string[]>();
+  for (const path of after?.keys() ?? []) {
     const parent = path.slice(0, path.lastIndexOf("/"));
-    return `${parent.length > top.length ? below(base, top, parent) : ""}${tagged(base, path)}`;
+    const list = children.get(parent);
+    if (list === undefined) children.set(parent, [path]); else list.push(path);
+  }
+  const subtree = (dir: string): string[] => {
+    const out: string[] = [], stack = [...(children.get(dir) ?? [])];
+    for (let path = stack.pop(); path !== undefined; path = stack.pop()) {
+      out.push(path);
+      stack.push(...(children.get(path) ?? []));
+    }
+    return out;
   };
+  // The created part of `path` below `base`, masked as one string, with the tag of each created directory deeper than
+  // `top` inserted where that directory's own masked name ends at a `/` (or at the end) of the masked whole. A
+  // substitution that spans a directory's boundary leaves no such place, so its tag moves to the next boundary that has
+  // one, or to the end: the tag still counts, and the substitution is still applied across the segments.
+  const named = (base: string, top: string, path: string): string => {
+    const whole = mask(escape(path.slice(base.length)));
+    let out = "", at = 0, pending = "";
+    for (let cut = path.indexOf("/", top.length + 1); ; cut = path.indexOf("/", cut + 1)) {
+      const dir = cut < 0 ? path : path.slice(0, cut);
+      pending += group(base, dir);
+      const end = cut < 0 ? whole.length : mask(escape(dir.slice(base.length))).length;
+      const fits = cut < 0 || (end >= at && whole[end] === "/" &&
+        whole.startsWith(mask(escape(dir.slice(base.length)))));
+      if (fits && pending !== "") { out += whole.slice(at, end) + pending; at = end; pending = ""; }
+      if (cut < 0) break;
+    }
+    return out + whole.slice(at);
+  };
+  const groups = new Map<string, string>();
   const group = (base: string, dir: string): string => {
     if (after === undefined || after.get(dir) !== "dir") return "";
-    const rows: [string, string][] = [];
-    for (const [path, hash] of after) if (path.startsWith(`${dir}/`)) rows.push([below(base, dir, path), hash]);
-    if (rows.length === 0) return "";
+    const cached = groups.get(dir);
+    if (cached !== undefined) return cached;
+    const rows = subtree(dir).map(path => [named(base, dir, path), after.get(path) ?? ""]);
     // Serialized as JSON tuples, so a newline or `=` in a name or link target cannot make one entry read as two.
     // Sorted by the whole serialized tuple, so two entries whose masked names tie still have one order.
     const serialized = rows.map(row => JSON.stringify(row)).sort();
-    return `<G:${createHash("sha256").update(`[${serialized.join(",")}]`).digest("hex").slice(0, 8)}>`;
+    const tag = rows.length === 0 ? ""
+      : `<G:${createHash("sha256").update(`[${serialized.join(",")}]`).digest("hex").slice(0, 8)}>`;
+    groups.set(dir, tag);
+    return tag;
   };
   // Only the leading root is replaced: a later copy of the root inside the path is part of the fixture-relative name.
   return (path, existed) => {
@@ -496,7 +520,7 @@ export function writtenName(root: string, mask: (text: string) => string,
     while (kept > root.length && !before.has(path.slice(0, kept))) kept = path.lastIndexOf("/", kept - 1);
     kept = Math.max(kept, root.length);
     if (after === undefined) return `new:<FX>${escape(path.slice(root.length, kept))}${mask(escape(path.slice(kept)))}`;
-    return `new:<FX>${escape(path.slice(root.length, kept))}${below(path.slice(0, kept), path.slice(0, kept), path)}`;
+    return `new:<FX>${escape(path.slice(root.length, kept))}${named(path.slice(0, kept), path.slice(0, kept), path)}`;
   };
 }
 
