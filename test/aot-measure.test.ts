@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -666,7 +666,7 @@ test("a snapshot records a FIFO by its kind without opening it, and two paths on
   expect(files.get("<ROOT>/pipe")).toBe("special:fifo");
   // Both files mask to one key: keeping one digest let a rewrite of the other read as unchanged.
   const joined = files.get("<ROOT>/<TIME>.md");
-  expect(joined?.split(",").length).toBe(2);
+  expect(JSON.parse(joined!)).toHaveLength(2);
   writeFileSync(join(root, "2026-01-01T00:00:00Z.md"), "rewritten");
   const after = snapshotTree([root], [], text => maskText(text, [[root, "<ROOT>"]]));
   expect(changes(files, after)).toHaveLength(1);
@@ -675,12 +675,22 @@ test("a snapshot records a FIFO by its kind without opening it, and two paths on
   writeFileSync(join(root, "2026-01-02T00:00:00Z.md"), "rewritten");
   const swapped = snapshotTree([root], [], text => maskText(text, [[root, "<ROOT>"]]));
   expect(changes(after, swapped)).toHaveLength(1);
+  // One link whose target holds a comma is not two links: the values a key joins keep their boundaries.
+  const links = mkdtempSync(join(dir, "links-")), linked = (text: string) => maskText(text, [[links, "<ROOT>"]]);
+  symlinkSync("a,link:b", join(links, "2026-01-01T00:00:00Z.md"));
+  const one = snapshotTree([links], [], linked);
+  rmSync(join(links, "2026-01-01T00:00:00Z.md"));
+  symlinkSync("a", join(links, "2026-01-01T00:00:00Z.md")); symlinkSync("b", join(links, "2026-01-02T00:00:00Z.md"));
+  expect(changes(one, snapshotTree([links], [], linked))).toHaveLength(1);
 });
 
 test("the commit a record names is never blank, and a lookup that cannot start is a problem, not a throw", () => {
   const head = { status: 0, stdout: "abc1234\n", stderr: "" };
   expect(commitLookup(undefined, () => head)).toEqual({ commit: "abc1234" });
   expect(commitLookup("def5678", () => head)).toEqual({ commit: "def5678" });
+  // A lookup that exits 0 and prints nothing named no commit, and a blank one read as named.
+  expect(commitLookup(undefined, () => ({ status: 0, stdout: " \n", stderr: "" })).problem)
+    .toMatch(/exited 0 but printed no commit/);
   expect(commitLookup("", () => head).problem).toMatch(/AOT_MEASURE_COMMIT is set but blank/);
   expect(commitLookup("  ", () => head).commit).toBeUndefined();
   const thrown = commitLookup(undefined, () => { throw new Error("spawn git ENOENT"); });
@@ -688,14 +698,14 @@ test("the commit a record names is never blank, and a lookup that cannot start i
   expect(thrown.problem).toMatch(/could not start: spawn git ENOENT/);
 });
 
-test("what an MCP session prints is counted over the session, not over what is still buffered", () => {
+test("what an MCP session prints is counted in bytes over the session, not over what is still buffered", () => {
   const budget = streamBudget(8);
-  expect(budget("stdout", "", "abcd")).toEqual({ text: "abcd", over: false });
-  // The reader consumed those lines, so the buffer is empty again; the session has still printed four characters.
-  expect(budget("stdout", "", "efgh")).toEqual({ text: "efgh", over: false });
-  expect(budget("stdout", "", "ij")).toEqual({ text: "", over: true });
-  // Each stream has its own count.
-  expect(budget("stderr", "", "abcdefghij")).toEqual({ text: "abcdefgh", over: true });
+  expect(budget("stdout", 4)).toBe(false);
+  // The reader consumed those lines, so the buffer is empty again; the session has still printed four bytes.
+  expect(budget("stdout", 4)).toBe(false);
+  expect(budget("stdout", 1)).toBe(true);
+  // Each stream has its own count, and it is charged the bytes read: three characters of Hangul are nine of them.
+  expect(budget("stderr", new TextEncoder().encode("가나다").byteLength)).toBe(true);
 });
 
 test("a pair near midnight waits past it, and one that crossed keeps its difference with the crossing named", () => {

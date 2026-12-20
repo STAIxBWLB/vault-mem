@@ -100,6 +100,9 @@ process.on("exit", () => {
 // failing row -- `did not exit (signal SIGKILL, 60 s deadline)` -- instead of a job that never finishes, and the receipt
 // that records it is still written.
 const CHECKER_DEADLINE_MS = 180_000, CALL_DEADLINE_MS = 60_000, BUILD_DEADLINE_MS = 300_000;
+// The bytes an MCP session may print on each stream. Set here, above the --check dispatch: a `const` declared below it
+// is still in its temporal dead zone when checkMode() reaches the first MCP probe.
+const MCP_STREAM_LIMIT = 8 * 1024 * 1024;
 // Every synchronous call carries its own end reading: the deadline it ran past, and the status `callEnd` derives from
 // Bun's exit code and timeout flag together.
 function sh(command: string[], cwd: string, env: Record<string, string> = process.env as Record<string, string>, deadline?: number) {
@@ -656,30 +659,29 @@ function describeDifference(jit: Observation, aot: Observation): string {
 // the answer, so a server that kept the table and lost the protocol fails instead of matching. The session's own effect
 // on the fixture is read as well. Nothing here is timed, so the measurement's session -- with its warm-up calls and its
 // RSS sampling -- stays the only session time.
-// The most characters an MCP session's stdout or stderr is read to; see `bounded` below.
-const MCP_STREAM_LIMIT = 8 * 1024 * 1024;
 async function mcpToolsList(variant: Variant, fx: Fixture): Promise<{ status: number | null; result: string; stderr: string; written: string[]; problem?: string }> {
   const before = snapshot(fx);
   const proc = spawn([...command(variant), "mcp"], { cwd: fx.work, env: fx.env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
   const reader = proc.stdout.getReader(), decoder = new TextDecoder();
   const errorReader = proc.stderr.getReader(), errorDecoder = new TextDecoder();
-  // Every stream is held to MCP_STREAM_LIMIT: a server that printed without end grew these buffers until the run ran out
-  // of memory. Past the bound the session is killed, and the clipping is named as its problem instead of compared.
+  // Every stream is held to MCP_STREAM_LIMIT bytes: a server that printed without end grew these buffers until the run ran
+  // out of memory. Past the bound the session is killed, and the clipping is named as its problem instead of compared.
   const clipped: string[] = [], budget = streamBudget(MCP_STREAM_LIMIT);
-  const bounded = (stream: string, text: string, chunk: string): string => {
-    const next = budget(stream, text, chunk);
-    if (next.over && !clipped.includes(stream)) {
+  const bounded = (stream: string, text: string, chunk: Uint8Array, decode: TextDecoder): string => {
+    if (!budget(stream, chunk.byteLength)) return text + decode.decode(chunk, { stream: true });
+    if (!clipped.includes(stream)) {
       clipped.push(stream);
       proc.kill("SIGKILL");
     }
-    return next.text;
+    return text;
   };
+  const clipping = () => `printed more than ${String(MCP_STREAM_LIMIT)} bytes on ${clipped.join(" and ")}`;
   const stderrText = (async (): Promise<string> => {
     let seen = "";
     for (;;) {
       const { value, done } = await errorReader.read();
       if (done) return seen;
-      seen = bounded("stderr", seen, errorDecoder.decode(value, { stream: true }));
+      seen = bounded("stderr", seen, value, errorDecoder);
     }
   })();
   let buffer = "";
@@ -708,11 +710,10 @@ async function mcpToolsList(variant: Variant, fx: Fixture): Promise<{ status: nu
         continue;
       }
       const { value, done } = await reader.read();
-      if (!done) buffer = bounded("stdout", buffer, decoder.decode(value, { stream: true }));
+      if (!done) buffer = bounded("stdout", buffer, value, decoder);
       // Checked before EOF: a session killed for its stderr closes stdout too, and the clipping is the cause to name.
       if (clipped.length > 0) {
-        throw new Error(`vmem mcp (${variant}) printed more than ${String(MCP_STREAM_LIMIT)} characters on ` +
-          `${clipped.join(" and ")} before answering ${method}, and was stopped`);
+        throw new Error(`vmem mcp (${variant}) ${clipping()} before answering ${method}, and was stopped`);
       }
       if (done) throw new Error(`vmem mcp (${variant}) closed stdout before answering ${method}`);
     }
@@ -723,7 +724,7 @@ async function mcpToolsList(variant: Variant, fx: Fixture): Promise<{ status: nu
     for (;;) {
       const { value, done } = await reader.read();
       if (done) return buffer + decoder.decode();
-      buffer = bounded("stdout", buffer, decoder.decode(value, { stream: true }));
+      buffer = bounded("stdout", buffer, value, decoder);
     }
   };
   const offProtocol = (rest: string): string => {
@@ -774,15 +775,18 @@ async function mcpToolsList(variant: Variant, fx: Fixture): Promise<{ status: nu
       const written = changes(before, snapshot(fx));
       // Clipped output is not read for frames: its last line is cut, and the session was killed for printing it.
       const problems = clipped.length > 0
-        ? [`printed more than ${String(MCP_STREAM_LIMIT)} characters on ${clipped.join(" and ")}, so the session was stopped and its output clipped`]
+        ? [`${clipping()}, so the session was stopped and its output clipped`]
         : [offProtocol(rest)].filter(part => part !== "").map(trailing => `printed ${trailing} after its tools/list answer`);
       return { status, result: listed, stderr: mask(stderr, fx), written, ...(problems.length === 0 ? {} : { problem: problems[0] }) };
     } catch {
       proc.kill("SIGKILL");
       await reader.cancel().catch(() => undefined);
       await errorReader.cancel().catch(() => undefined);
+      // A session already stopped for its output is named for that: a child holding a pipe open is what kept the
+      // drain from ending, and the deadline would otherwise replace the cause with a generic timeout.
+      const held = "held stdout or stderr open 10 s after stdin closed, so its output was never read to the end";
       return { status: null, result: listed, stderr: "", written: changes(before, snapshot(fx)),
-        problem: "held stdout or stderr open 10 s after stdin closed, so its output was never read to the end" };
+        problem: clipped.length > 0 ? `${clipping()}, so the session was stopped; it then ${held}` : held };
     } finally { clearTimeout(shutter); }
   } finally {
     await reap(proc);

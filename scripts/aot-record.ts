@@ -274,8 +274,11 @@ export function snapshotTree(roots: readonly string[], skip: readonly string[], 
     }
   };
   for (const root of roots) walk(root);
-  return new Map([...seen].map(([key, values]) => [key,
-    values.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, value]) => value).join(",")]));
+  // Joined as a JSON array, because a link's target can hold any delimiter a plain join would use.
+  return new Map([...seen].map(([key, values]) => {
+    const ordered = values.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, value]) => value);
+    return [key, ordered.length === 1 ? ordered[0]! : JSON.stringify(ordered)];
+  }));
 }
 
 // The commit a record names: the one the caller gave in AOT_MEASURE_COMMIT, or HEAD looked up by `lookup`. A failed
@@ -295,22 +298,24 @@ export function commitLookup(given: string | undefined,
     return { problem: `git rev-parse HEAD could not start: ${error instanceof Error ? error.message : String(error)}; ` +
       "put git on PATH, or set AOT_MEASURE_COMMIT to the commit the run measures" };
   }
-  return result.status === 0
-    ? { commit: result.stdout.trim() }
-    : { problem: `git rev-parse HEAD ${howEnded(result)}: ${result.stderr.trim() || "no stderr"}` };
+  if (result.status !== 0) return { problem: `git rev-parse HEAD ${howEnded(result)}: ${result.stderr.trim() || "no stderr"}` };
+  // A wrapper can keep git's exit status and drop its output, and an empty commit read as a named one.
+  return result.stdout.trim() === ""
+    ? { problem: "git rev-parse HEAD exited 0 but printed no commit; set AOT_MEASURE_COMMIT to the commit the run measures" }
+    : { commit: result.stdout.trim() };
 }
 
 // What an MCP session may print on each stream, counted over the whole session: a server that printed without end grew
-// the buffers until the run ran out of memory. The count is of every character read, not of the text still buffered,
-// because the reader consumes a line at a time and a buffer measure let complete frames stream past the bound. `over`
+// the buffers until the run ran out of memory. The count is of every byte read, not of the text still buffered, because
+// the reader consumes a line at a time and a buffer measure let complete frames stream past the bound; and it is taken
+// before decoding, because a count of decoded characters let multibyte output run to three times the bound. The answer
 // says the stream went past it, and the caller names that as the session's problem.
-export function streamBudget(limit: number): (stream: string, text: string, chunk: string) => { text: string; over: boolean } {
+export function streamBudget(limit: number): (stream: string, bytes: number) => boolean {
   const read = new Map<string, number>();
-  return (stream, text, chunk) => {
-    const before = read.get(stream) ?? 0, total = before + chunk.length;
+  return (stream, bytes) => {
+    const total = (read.get(stream) ?? 0) + bytes;
     read.set(stream, total);
-    if (total <= limit) return { text: text + chunk, over: false };
-    return { text: text + chunk.slice(0, Math.max(0, limit - before)), over: true };
+    return total > limit;
   };
 }
 
