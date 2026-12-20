@@ -49,7 +49,7 @@ shasum -a 256 -c vmem-v*.sha256 &&
 
 The compiled CLI includes its runtime and skills. `vmem setup` registers the executable itself for MCP. Console plugin registration still requires the npm installation (JIT), including the copy managed by Suite. Compiled `--undo` leaves that plugin in place and prints the owning installation's removal command.
 
-Suite selects compiled assets once its catalog enables them for vmem. On other targets, or when an asset is missing, Suite uses the npm entry with Bun. Both measured targets met the latency thresholds for search, show and MCP startup on the synthetic vault.
+Suite's catalog enables the compiled assets for vmem from 0.26.0. Suite then installs the executable on the two targets above and keeps the npm installation beside it for the console plugin. On other targets, or when an asset is missing, Suite uses the npm entry with Bun. Both measured targets met the latency thresholds for search, show and MCP startup on the synthetic vault.
 
 ## Quickstart
 
