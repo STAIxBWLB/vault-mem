@@ -824,6 +824,9 @@ test("a substitution that spans created segments masks the same way on both arms
   const jit = arm("arm-one"), aot = arm("arm-two");
   expect(jit.some(row => row.startsWith("new:<FX>/vault/<ARM>"))).toBe(true);
   expect(jit.join("\n")).not.toContain("arm-one");
+  // `mirror`'s tag cannot sit inside `<ARM>`, so it moves to the next boundary: the note still carries all three tags.
+  const note = jit.find(row => row.includes("note.md")) ?? "";
+  expect(note).toMatch(/^new:<FX>\/vault\/<ARM><G:[0-9a-f]{8}><G:[0-9a-f]{8}>\/deep<G:[0-9a-f]{8}>\/note\.md=/);
   expect(writtenDifference(jit, aot)).toBe("");
 });
 
