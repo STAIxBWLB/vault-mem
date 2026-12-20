@@ -6,7 +6,7 @@ import {
   ASSUMPTION_IDS, EQUIVALENCE_NAMES, MCP_CALLS, MCP_SEARCH_LIMIT, MCP_WARMUP, MIN_RUNS, TIMED_OPS, assumptionOutcome,
   calendarDay, callEnd, changes, classifyCheck, commitLookup, decodeText, derive, fixtureEnv, frameProblem,
   howEnded, initializeProblem, maskText, mergeRecords, mcpDriftOf, readPlatformRecord, rolloverCause, rolloverWait,
-  searchBasis, snapshotTree, streamBudget, writtenDifference, writtenName,
+  fixtureSnapshot, fixtureWrites, searchBasis, snapshotTree, streamBudget, writtenDifference, writtenName,
   type CheckFinding, type Probes, type Sample, type SessionMetric,
 } from "../scripts/aot-record.ts";
 
@@ -532,7 +532,8 @@ test("a fixture name masks only the leading fixture root", () => {
   expect(name("/fx/vault/copy/fx/note.md", true)).toBe("<FX>/vault/copy/fx/note.md");
   expect(name("/fx", true)).toBe("<FX>");
   expect(name("/fxother/a.md", true)).toBe("/fxother/a.md");
-  expect(name("/fx/a.md", false)).toBe("new:/fx/a.md");
+  expect(name("/fx/a.md", false)).toBe("new:<FX>/a.md");
+  expect(name("/fx/<TIME>%.md", false)).toBe("new:<FX>/%3CTIME>%25.md");
   // An arm root embedded deeper in the path stays as it was, so it is not folded into the other arm's own name.
   expect(writtenName("/s/fx-jit", text => text)("/s/fx-jit/vault/s/fx-jit/a.md", true)).toBe("<FX>/vault/s/fx-jit/a.md");
 });
@@ -709,24 +710,29 @@ test("a snapshot compares paths a mask joins by their own names", () => {
 test("two arms that rewrite different existing timestamp-named files do not read as the same write", () => {
   // Each arm has its own fixture holding the same two siblings with the same bytes. JIT rewrites the first and AOT the
   // second to the same new bytes: masked by time, both named one entry, and the row read `same` (#467).
+  // The deltas come from fixtureWrites, the function the script's writesSince calls.
   const names = ["2026-01-01T00:00:00Z.md", "2026-01-02T00:00:00Z.md"];
   const arm = (rewrite: string) => {
-    const root = mkdtempSync(join(dir, "arm-"));
-    for (const name of names) writeFileSync(join(root, name), "same bytes");
-    const mask = (text: string) => maskText(text, [[root, "<FX>"]]), shot = () => snapshotTree([root], [], mask);
-    const before = shot();
-    writeFileSync(join(root, rewrite), "new bytes");
-    return { written: changes(before, shot(), writtenName(root, mask)), root, mask, before: shot() };
+    const root = mkdtempSync(join(dir, "arm-")), fx = { root, vault: join(root, "vault"), state: join(root, "state") };
+    mkdirSync(fx.vault); mkdirSync(join(fx.state, "indexes"), { recursive: true });
+    for (const name of names) writeFileSync(join(fx.vault, name), "same bytes");
+    const mask = (text: string) => maskText(text, [[root, "<FX>"]]);
+    const before = fixtureSnapshot(fx, mask);
+    writeFileSync(join(fx.vault, rewrite), "new bytes");
+    return { written: fixtureWrites(before, fx, mask), fx, mask, before: fixtureSnapshot(fx, mask) };
   };
   const jit = arm(names[0]!), aot = arm(names[1]!);
-  expect(jit.written).toEqual([expect.stringMatching(/^<FX>\/2026-01-01T00:00:00Z\.md=/)]);
+  expect(jit.written).toEqual([expect.stringMatching(/^<FX>\/vault\/2026-01-01T00:00:00Z\.md=/)]);
   expect(writtenDifference(jit.written, aot.written)).toContain("2026-01-02T00:00:00Z.md");
   // A file the call created is still masked in full, so the arms' differently timed names compare equal.
-  writeFileSync(join(jit.root, "2026-03-01T10:00:00Z.md"), "created");
-  writeFileSync(join(aot.root, "2026-03-01T10:00:07Z.md"), "created");
-  const created = (one: typeof jit) => changes(one.before, snapshotTree([one.root], [], one.mask), writtenName(one.root, one.mask));
-  expect(created(jit)).toEqual([expect.stringMatching(/^new:<FX>\/<TIME>\.md=/)]);
+  writeFileSync(join(jit.fx.vault, "2026-03-01T10:00:00Z.md"), "created");
+  writeFileSync(join(aot.fx.vault, "2026-03-01T10:00:07Z.md"), "created");
+  const created = (one: typeof jit) => fixtureWrites(one.before, one.fx, one.mask);
+  expect(created(jit)).toEqual([expect.stringMatching(/^new:<FX>\/vault\/<TIME>\.md=/)]);
   expect(writtenDifference(created(jit), created(aot))).toBe("");
+  // A directory one arm created literally named like the mask is not one the other arm created with a timestamp.
+  mkdirSync(join(jit.fx.vault, "<TIME>")); mkdirSync(join(aot.fx.vault, "2026-03-02T10:00:00Z"));
+  expect(writtenDifference(created(jit), created(aot))).toMatch(/%(25)?3CTIME>=dir \(jit 1, aot 0\), new:<FX>\/vault\/<TIME>=dir \(jit 0, aot 1\)/);
   // An existing file literally named like the mask is not the same entry as a timestamped file the other arm created.
   const literal = mkdtempSync(join(dir, "arm-")), stamped = mkdtempSync(join(dir, "arm-"));
   writeFileSync(join(literal, "<TIME>.md"), "old");

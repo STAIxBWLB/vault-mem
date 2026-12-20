@@ -452,12 +452,27 @@ export function changes(before: Map<string, string>, after: Map<string, string>,
  * identical timestamp-named siblings and AOT the other, and both read as the same write (#467). Only a path the call
  * created is masked in full, since its time-derived name differs between the arms by design, and it carries a `new:`
  * prefix: unprefixed, an existing file literally named `<TIME>.md` that one arm rewrote matched a timestamped file the
- * other arm created.
+ * other arm created. Before its fixture-relative part is masked, a `%` or `<` in it is percent-encoded, so a placeholder
+ * in the name can only come from the mask: a directory one arm created literally named `<TIME>` otherwise matched a
+ * timestamped one the other arm created.
  */
 export function writtenName(root: string, mask: (text: string) => string): (path: string, existed: boolean) => string {
   // Only the leading root is replaced: a later copy of the root inside the path is part of the fixture-relative name.
-  return (path, existed) => !existed ? `new:${mask(path)}`
-    : path === root || path.startsWith(`${root}/`) ? `<FX>${path.slice(root.length)}` : path;
+  return (path, existed) => {
+    if (path !== root && !path.startsWith(`${root}/`)) return existed ? path : `new:${mask(path)}`;
+    const relative = path.slice(root.length);
+    return existed ? `<FX>${relative}` : `new:<FX>${mask(relative.replace(/%/g, "%25").replace(/</g, "%3C"))}`;
+  };
+}
+
+/** The part of a fixture --check reads for writes: its vault and its vmem state outside the derived indexes. */
+export interface WriteFixture { root: string; vault: string; state: string }
+export function fixtureSnapshot(fx: WriteFixture, mask: (text: string) => string): Map<string, string> {
+  return snapshotTree([fx.vault, fx.state], [join(fx.state, "indexes")], mask);
+}
+/** What a call wrote in the fixture since `before`, each path named the way `writtenName` says. */
+export function fixtureWrites(before: Map<string, string>, fx: WriteFixture, mask: (text: string) => string): string[] {
+  return changes(before, fixtureSnapshot(fx, mask), writtenName(fx.root, mask));
 }
 
 /**

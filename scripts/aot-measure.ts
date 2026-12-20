@@ -22,7 +22,7 @@ import { ASSUMPTION_IDS, EQUIVALENCE_CALLS, GATED_OPS, GATE_VERDICT_OPS, MCP_CAL
   MIN_RUNS, TIMED_OPS, assumptionOutcome, blankCheckOutput, callEnd, changes, classifyCheck, decodeText, derive, frameProblem,
   howEnded, initializeProblem, maskText, mergeRecords, pct, readPlatformRecord,
   FIXED_DATE, SNAPSHOT_TEXT_LIMIT, commitLookup, digestBytes, fixtureEnv, mcpDriftOf, rolloverCause, rolloverWait,
-  snapshotTree, streamBudget, writtenDifference, writtenName, type CheckFinding, type DriftSession, type PlatformRecord, type Probes, type Sample } from "./aot-record.ts";
+  fixtureSnapshot, fixtureWrites, snapshotTree, streamBudget, writtenDifference, writtenName, type CheckFinding, type DriftSession, type PlatformRecord, type Probes, type Sample } from "./aot-record.ts";
 
 const USAGE = ["usage:", "  bun scripts/aot-measure.ts [--runs N] [--warmup N] [--out FILE.json] [--keep-stage]",
   "  bun scripts/aot-measure.ts --probes --out FILE.json",
@@ -298,12 +298,12 @@ function dropVolatile(text: string): string {
 
 // Files written: the vault itself and the vmem state outside its derived indexes, keyed and hashed after masking.
 function snapshot(fx: Fixture): Map<string, string> {
-  return snapshotTree([fx.vault, fx.state], [join(fx.state, "indexes")], text => mask(text, fx));
+  return fixtureSnapshot(fx, text => mask(text, fx));
 }
 // What a call wrote in the fixture since `before`, compared path by path and then named the way `writtenName` says, so
 // the two entries' lists can be compared with each other.
 function writesSince(before: Map<string, string>, fx: Fixture): string[] {
-  return changes(before, snapshot(fx), writtenName(fx.root, text => mask(text, fx)));
+  return fixtureWrites(before, fx, text => mask(text, fx));
 }
 
 const probeSource = join(stage, "probe.ts");
