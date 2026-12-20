@@ -5,8 +5,9 @@
 // scripts/aot-measure.ts imports this for its own run and for --merge, and test/aot-measure.test.ts imports the same
 // functions, so the evidence rules a test pins are the ones the run and the merge actually apply. Nothing here builds,
 // spawns or times anything, so it can be imported by `bun test` without starting a measurement.
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, statSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 
 // #453's Design sets the floor: at least 15 timed runs per operation, so a receipt carries a distribution and not one
 // call. --merge holds a record to the same floor, so a short run cannot be published beside a compliant one.
@@ -215,6 +216,142 @@ export function maskText(text: string, substitutions: [string, string][]): strin
   let masked = text;
   for (const [from, to] of substitutions) masked = masked.split(from).join(to);
   return TIME_SHAPES.reduce((value, [shape, to]) => value.replace(shape, to), masked);
+}
+
+// A file below the bound is read as text and masked before hashing; past it, or when its bytes are not UTF-8, its bytes
+// are hashed in bounded chunks so neither a large file nor an invalid sequence has to be held whole.
+export const SNAPSHOT_TEXT_LIMIT = 4 * 1024 * 1024;
+const HASH_CHUNK = 1024 * 1024;
+export function digestBytes(path: string): string {
+  const hash = createHash("sha256"), chunk = Buffer.alloc(HASH_CHUNK), fd = openSync(path, "r");
+  try {
+    for (;;) {
+      const read = readSync(fd, chunk, 0, chunk.length, null);
+      if (read === 0) break;
+      hash.update(chunk.subarray(0, read));
+    }
+  } finally { closeSync(fd); }
+  return hash.digest("hex").slice(0, 16);
+}
+// The files under `roots`, keyed by their masked path and valued by a digest of their masked text, with each directory
+// in `skip` left out. scripts/aot-measure.ts reads a fixture's vault and state through this before and after a call.
+//
+// Two paths the mask joins (two receipts named by their time, say) share one key, and the key keeps every digest it was
+// given, sorted: keeping the last one let a rewrite of the other read as unchanged. An entry that is neither a directory,
+// a file nor a link is named by its kind from the directory entry and never opened, because opening a FIFO blocks until
+// a writer appears and a socket cannot be read at all, and skipping them hid a call that left one behind.
+export function snapshotTree(roots: readonly string[], skip: readonly string[], mask: (text: string) => string): Map<string, string> {
+  const seen = new Map<string, string[]>();
+  const add = (path: string, value: string) => {
+    const key = mask(path), values = seen.get(key);
+    if (values === undefined) seen.set(key, [value]); else values.push(value);
+  };
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (skip.includes(path)) continue;
+        walk(path);
+      } else if (entry.isSymbolicLink()) add(path, "link:" + mask(readlinkSync(path)));
+      else if (!entry.isFile()) {
+        add(path, `special:${entry.isFIFO() ? "fifo" : entry.isSocket() ? "socket" : entry.isCharacterDevice() ? "char"
+          : entry.isBlockDevice() ? "block" : "other"}`);
+      } else {
+        // Past 4 MiB a file is hashed by its bytes instead of being masked, because masking megabytes of text is what
+        // the bound keeps out of every snapshot. It used to record the size alone, and a rewrite that kept the length read
+        // as unchanged; an unmasked hash can report a difference the mask would have absorbed, but it cannot hide one.
+        // The hash is read in bounded chunks, and a file below the bound that the strict decoder refuses is hashed by its
+        // bytes too: a replacement-character decode would report two different byte sequences as the same text.
+        let body: string | undefined;
+        if (statSync(path).size <= SNAPSHOT_TEXT_LIMIT) {
+          const text = decodeText(readFileSync(path));
+          if (text !== undefined) body = mask(text);
+        }
+        const digest = body === undefined ? digestBytes(path) : createHash("sha256").update(body).digest("hex").slice(0, 16);
+        add(path, body === undefined ? `unmasked:${digest}` : digest);
+      }
+    }
+  };
+  for (const root of roots) walk(root);
+  return new Map([...seen].map(([key, values]) => [key, values.sort().join(",")]));
+}
+
+// The commit a record names: the one the caller gave in AOT_MEASURE_COMMIT, or HEAD looked up by `lookup`. A failed
+// lookup is a problem the caller records rather than a throw, so --check still writes its receipt. A blank override is
+// a problem too: it read as a commit and passed the check that a record names one, and a lookup that could not start
+// (no git on PATH) threw past the handler that writes the receipt.
+export function commitLookup(given: string | undefined,
+  lookup: () => { status: number | null; signal?: string | number | null; deadline?: number; stdout: string; stderr: string }):
+  { commit?: string; problem?: string } {
+  if (given !== undefined) {
+    return given.trim() === ""
+      ? { problem: "AOT_MEASURE_COMMIT is set but blank; unset it to read HEAD, or set it to the commit the run measures" }
+      : { commit: given.trim() };
+  }
+  let result: ReturnType<typeof lookup>;
+  try { result = lookup(); } catch (error) {
+    return { problem: `git rev-parse HEAD could not start: ${error instanceof Error ? error.message : String(error)}; ` +
+      "put git on PATH, or set AOT_MEASURE_COMMIT to the commit the run measures" };
+  }
+  return result.status === 0
+    ? { commit: result.stdout.trim() }
+    : { problem: `git rev-parse HEAD ${howEnded(result)}: ${result.stderr.trim() || "no stderr"}` };
+}
+
+// One read appended to what an MCP session has printed so far on a stream, held to `limit` characters: a server that
+// printed without end grew the buffer until the run ran out of memory. `over` says the text was clipped, and the caller
+// names that as the session's problem.
+export function appendBounded(text: string, chunk: string, limit: number): { text: string; over: boolean } {
+  if (text.length + chunk.length <= limit) return { text: text + chunk, over: false };
+  return { text: (text + chunk).slice(0, limit), over: true };
+}
+
+// The UTC calendar day of an instant. The fixture runs with TZ=UTC, so this is the day src/writer.ts stamps a write with
+// (`localDate`); reading the runner's own zone instead compared one day against another wherever the two zones differ.
+export function calendarDay(now: Date): string {
+  return now.toISOString().slice(0, 10);
+}
+const CALENDAR_DATE = /\d{4}-\d\d-\d\d/g;
+type Observed = { status: number | null; stdout: string; stderr: string; written: string[] };
+// Whether a pair of calls that ran from `before` to `after` is observed once more. A write is stamped with the calendar
+// date and a summary such as `stats` can print it, so a pair that straddles midnight can differ in that date alone. The
+// pair is retried only when that is all it shows: the day changed between the calls, both exited 0, both changed the same
+// set of files, and their output is equal once calendar dates are masked; a write's digest cannot be unmasked, so its
+// path stands for it. A failure or any other difference is kept as the row's evidence instead of being observed away,
+// where the old rule retried every patch pair that crossed midnight whatever it had shown.
+export function retryAfterRollover(before: Date, after: Date, jit: Observed, aot: Observed): boolean {
+  if (calendarDay(before) === calendarDay(after) || jit.status !== 0 || aot.status !== 0) return false;
+  const paths = (written: string[]) => written.map(entry => entry.slice(0, entry.lastIndexOf("="))).join("\n");
+  const undated = (text: string) => text.replace(CALENDAR_DATE, "<DATE>");
+  const differs = jit.stdout !== aot.stdout || jit.stderr !== aot.stderr || jit.written.join("\n") !== aot.written.join("\n");
+  return differs && paths(jit.written) === paths(aot.written) &&
+    undated(jit.stdout) === undated(aot.stdout) && undated(jit.stderr) === undated(aot.stderr);
+}
+// Puts a note back to the text it held before a call, so the call can be observed again on the same fixture. The path is
+// read with lstat first, as it was before the call: a call that replaced the note with a link would have the restore
+// write through the link to wherever it points. The returned text is the problem, and nothing is written then.
+export function restoreNote(path: string, text: string): string | undefined {
+  let entry: ReturnType<typeof lstatSync>;
+  try { entry = lstatSync(path); } catch { return `${path} no longer exists, so it was not restored`; }
+  if (entry.isSymbolicLink()) return `${path} is a symbolic link, so it was not restored through it`;
+  if (!entry.isFile()) return `${path} is not a regular file, so it was not restored`;
+  writeFileSync(path, text);
+  return undefined;
+}
+
+// The environment every fixture call runs under: its own homes, a fixed path and locale, fixed Git identity and dates,
+// and the agent hosts' homes emptied, so the two arms differ only in which executable runs.
+export const FIXED_DATE = "2026-01-01T00:00:00Z";
+const SYSTEM_PATH = "/usr/bin:/bin";
+export function fixtureEnv(dirs: { home: string; state: string; amem: string; hub: string; tmp: string; bin: string }): Record<string, string> {
+  return {
+    HOME: dirs.home, VMEM_HOME: dirs.state, AMEM_HOME: dirs.amem, AGENTHUB_HOME: dirs.hub, TMPDIR: dirs.tmp,
+    PATH: `${dirs.bin}:${SYSTEM_PATH}`, LANG: "C", NO_COLOR: "1", CODEX_THREAD_ID: "aot-measure",
+    GIT_AUTHOR_NAME: "fixture", GIT_AUTHOR_EMAIL: "fixture@example.invalid", GIT_COMMITTER_NAME: "fixture",
+    GIT_COMMITTER_EMAIL: "fixture@example.invalid", GIT_AUTHOR_DATE: FIXED_DATE, GIT_COMMITTER_DATE: FIXED_DATE,
+    GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", TZ: "UTC",
+    CLAUDE_CONFIG_DIR: "", CODEX_HOME: "", KIMI_CODE_HOME: "", PI_CODING_AGENT_DIR: "",
+  };
 }
 
 // One rule for every MCP frame, whether it arrives while a call is pending or after stdin closes: a line is either a

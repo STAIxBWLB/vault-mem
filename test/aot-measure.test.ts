@@ -1,11 +1,12 @@
 import { afterAll, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   ASSUMPTION_IDS, EQUIVALENCE_NAMES, MCP_CALLS, MCP_SEARCH_LIMIT, MCP_WARMUP, MIN_RUNS, TIMED_OPS, assumptionOutcome,
-  callEnd, changes, classifyCheck, decodeText, derive, frameProblem, howEnded, initializeProblem, maskText, mergeRecords,
-  mcpDriftOf, readPlatformRecord, searchBasis,
+  appendBounded, calendarDay, callEnd, changes, classifyCheck, commitLookup, decodeText, derive, fixtureEnv, frameProblem,
+  howEnded, initializeProblem, maskText, mergeRecords, mcpDriftOf, readPlatformRecord, restoreNote, retryAfterRollover,
+  searchBasis, snapshotTree,
   type CheckFinding, type Probes, type Sample, type SessionMetric,
 } from "../scripts/aot-record.ts";
 
@@ -652,4 +653,71 @@ test("a response frame carries only an id and a result or an error, and a notifi
   expect(frameProblem('{"jsonrpc":"2.0","id":2,"error":{"code":-32601,"message":"no"}}')).toBeUndefined();
   expect(frameProblem('{"jsonrpc":"2.0","method":"notifications/x","params":[]}'))
     .toBe('names "notifications/x" and carries params that are not an object');
+});
+
+test("a snapshot records a FIFO by its kind without opening it, and two paths one mask joins keep both digests", () => {
+  const root = mkdtempSync(join(dir, "snapshot-"));
+  // Opening a FIFO for its digest blocks until a writer appears, so the walk has to name it from the directory entry.
+  const fifo = Bun.spawnSync(["mkfifo", join(root, "pipe")]);
+  expect(fifo.exitCode).toBe(0);
+  writeFileSync(join(root, "2026-01-01T00:00:00Z.md"), "first");
+  writeFileSync(join(root, "2026-01-02T00:00:00Z.md"), "second");
+  const files = snapshotTree([root], [], text => maskText(text, [[root, "<ROOT>"]]));
+  expect(files.get("<ROOT>/pipe")).toBe("special:fifo");
+  // Both files mask to one key: keeping one digest let a rewrite of the other read as unchanged.
+  const joined = files.get("<ROOT>/<TIME>.md");
+  expect(joined?.split(",").length).toBe(2);
+  writeFileSync(join(root, "2026-01-01T00:00:00Z.md"), "rewritten");
+  const after = snapshotTree([root], [], text => maskText(text, [[root, "<ROOT>"]]));
+  expect(changes(files, after)).toHaveLength(1);
+});
+
+test("the commit a record names is never blank, and a lookup that cannot start is a problem, not a throw", () => {
+  const head = { status: 0, stdout: "abc1234\n", stderr: "" };
+  expect(commitLookup(undefined, () => head)).toEqual({ commit: "abc1234" });
+  expect(commitLookup("def5678", () => head)).toEqual({ commit: "def5678" });
+  expect(commitLookup("", () => head).problem).toMatch(/AOT_MEASURE_COMMIT is set but blank/);
+  expect(commitLookup("  ", () => head).commit).toBeUndefined();
+  const thrown = commitLookup(undefined, () => { throw new Error("spawn git ENOENT"); });
+  expect(thrown.commit).toBeUndefined();
+  expect(thrown.problem).toMatch(/could not start: spawn git ENOENT/);
+});
+
+test("what an MCP session prints is held to a bound and reports that it was clipped", () => {
+  expect(appendBounded("ab", "cd", 8)).toEqual({ text: "abcd", over: false });
+  expect(appendBounded("abcd", "efghij", 8)).toEqual({ text: "abcdefgh", over: true });
+  expect(appendBounded("abcdefgh", "i", 8)).toEqual({ text: "abcdefgh", over: true });
+});
+
+test("a pair that crossed midnight is observed again only when the calendar date is its one difference", () => {
+  // The fixture runs in UTC, so the day the writer stamps and the day the guard reads are the same one.
+  expect(fixtureEnv({ home: "h", state: "s", amem: "a", hub: "u", tmp: "t", bin: "b" }).TZ).toBe("UTC");
+  expect(calendarDay(new Date("2026-03-04T23:59:59Z"))).toBe("2026-03-04");
+  const before = new Date("2026-03-04T23:59:59Z"), after = new Date("2026-03-05T00:00:01Z");
+  const arm = (stdout: string, written: string[], status = 0) => ({ status, stdout, stderr: "", written });
+  const dated = arm('{"updated":"2026-03-04"}', ["notes/a.md=1111"]), next = arm('{"updated":"2026-03-05"}', ["notes/a.md=2222"]);
+  expect(retryAfterRollover(before, after, dated, next)).toBe(true);
+  // Same day, a failed arm, a different set of files or a difference beside the date is kept as the row's evidence.
+  expect(retryAfterRollover(before, new Date("2026-03-04T23:59:59.500Z"), dated, next)).toBe(false);
+  expect(retryAfterRollover(before, after, dated, arm(next.stdout, next.written, 1))).toBe(false);
+  expect(retryAfterRollover(before, after, dated, arm(next.stdout, ["notes/b.md=2222"]))).toBe(false);
+  expect(retryAfterRollover(before, after, dated, arm('{"updated":"2026-03-05","extra":1}', next.written))).toBe(false);
+  // A pair that agrees needs no second observation, and the rule is the call's output, not its name: stats dates too.
+  expect(retryAfterRollover(before, after, dated, dated)).toBe(false);
+});
+
+test("a note is put back only through a regular file the fixture still holds", () => {
+  const root = mkdtempSync(join(dir, "restore-"));
+  const note = join(root, "note.md"), outside = join(root, "outside.md");
+  writeFileSync(note, "patched"); writeFileSync(outside, "kept");
+  expect(restoreNote(note, "original")).toBeUndefined();
+  expect(readFileSync(note, "utf8")).toBe("original");
+  // A call that swapped the note for a link would have the restore write through it, out of the note's place.
+  rmSync(note); symlinkSync(outside, note);
+  expect(restoreNote(note, "original")).toMatch(/symbolic link/);
+  expect(readFileSync(outside, "utf8")).toBe("kept");
+  rmSync(note); mkdirSync(note);
+  expect(restoreNote(note, "original")).toMatch(/not a regular file/);
+  rmSync(note, { recursive: true });
+  expect(restoreNote(note, "original")).toMatch(/no longer exists/);
 });

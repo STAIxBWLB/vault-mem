@@ -21,7 +21,8 @@ import { join, resolve } from "node:path";
 import { ASSUMPTION_IDS, EQUIVALENCE_CALLS, GATED_OPS, GATE_VERDICT_OPS, MCP_CALLS, MCP_SEARCH_LIMIT, MCP_WARMUP,
   MIN_RUNS, TIMED_OPS, assumptionOutcome, blankCheckOutput, callEnd, changes, classifyCheck, decodeText, derive, frameProblem,
   howEnded, initializeProblem, maskText, mergeRecords, pct, readPlatformRecord,
-  mcpDriftOf, type CheckFinding, type DriftSession, type PlatformRecord, type Probes, type Sample } from "./aot-record.ts";
+  FIXED_DATE, SNAPSHOT_TEXT_LIMIT, appendBounded, commitLookup, digestBytes, fixtureEnv, mcpDriftOf, restoreNote,
+  retryAfterRollover, snapshotTree, type CheckFinding, type DriftSession, type PlatformRecord, type Probes, type Sample } from "./aot-record.ts";
 
 const USAGE = ["usage:", "  bun scripts/aot-measure.ts [--runs N] [--warmup N] [--out FILE.json] [--keep-stage]",
   "  bun scripts/aot-measure.ts --probes --out FILE.json",
@@ -66,8 +67,6 @@ const BUN = process.execPath;
 // worker does not compile into the binary. That covers compilation only; whether the moved worker starts belongs to
 // that probe, which no workflow runs at this head.
 const CHECK_ENTRIES = ["bin/vmem.js", "src/ui/inbox-worker.ts"];
-const SYSTEM_PATH = "/usr/bin:/bin";
-const FIXED_DATE = "2026-01-01T00:00:00Z";
 const NOTES = 5000;
 
 function writeReceipt(file: string | undefined, body: unknown): void {
@@ -257,14 +256,7 @@ function fixture(variant: Variant, withVault: boolean): Fixture {
   const bin = join(root, "bin"), home = join(root, "home"), state = join(root, "state"), hub = join(root, "hub"), tmp = join(root, "tmp");
   for (const dir of [work, repo, bin, home, state, hub, tmp]) mkdirSync(dir, { recursive: true });
   symlinkSync(hostGit(), join(bin, "git"));
-  const env: Record<string, string> = {
-    HOME: home, VMEM_HOME: state, AMEM_HOME: join(root, "amem"), AGENTHUB_HOME: hub, TMPDIR: tmp,
-    PATH: `${bin}:${SYSTEM_PATH}`, LANG: "C", NO_COLOR: "1", CODEX_THREAD_ID: "aot-measure",
-    GIT_AUTHOR_NAME: "fixture", GIT_AUTHOR_EMAIL: "fixture@example.invalid", GIT_COMMITTER_NAME: "fixture",
-    GIT_COMMITTER_EMAIL: "fixture@example.invalid", GIT_AUTHOR_DATE: FIXED_DATE, GIT_COMMITTER_DATE: FIXED_DATE,
-    GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
-    CLAUDE_CONFIG_DIR: "", CODEX_HOME: "", KIMI_CODE_HOME: "", PI_CODING_AGENT_DIR: "",
-  };
+  const env = fixtureEnv({ home, state, amem: join(root, "amem"), hub, tmp, bin });
   const git = (...args: string[]) => must(["git", ...args], repo, env);
   git("init", "-q", "-b", "main");
   writeFileSync(join(repo, "README.md"), "# Fixture\n");
@@ -301,49 +293,9 @@ function dropVolatile(text: string): string {
   return text;
 }
 
-// A file below the bound is read as text and masked before hashing; past it, or when its bytes are not UTF-8, its bytes
-// are hashed in bounded chunks so neither a large file nor an invalid sequence has to be held whole. `decodeText` comes
-// from scripts/aot-record.ts, so the decoder a test pins is the one this walk reads with.
-const SNAPSHOT_TEXT_LIMIT = 4 * 1024 * 1024, HASH_CHUNK = 1024 * 1024;
-function digestBytes(path: string): string {
-  const hash = createHash("sha256"), chunk = Buffer.alloc(HASH_CHUNK), fd = openSync(path, "r");
-  try {
-    for (;;) {
-      const read = readSync(fd, chunk, 0, chunk.length, null);
-      if (read === 0) break;
-      hash.update(chunk.subarray(0, read));
-    }
-  } finally { closeSync(fd); }
-  return hash.digest("hex").slice(0, 16);
-}
 // Files written: the vault itself and the vmem state outside its derived indexes, keyed and hashed after masking.
 function snapshot(fx: Fixture): Map<string, string> {
-  const files = new Map<string, string>();
-  const walk = (dir: string) => {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const path = join(dir, entry.name);
-      if (entry.isDirectory()) {
-        if (path === join(fx.state, "indexes")) continue;
-        walk(path);
-      } else if (entry.isSymbolicLink()) files.set(mask(path, fx), "link:" + mask(readlinkSync(path), fx));
-      else if (entry.isFile()) {
-        // Past 4 MiB a file is hashed by its bytes instead of being masked, because masking megabytes of text is what
-        // the bound keeps out of every snapshot. It used to record the size alone, and a rewrite that kept the length read
-        // as unchanged; an unmasked hash can report a difference the mask would have absorbed, but it cannot hide one.
-        // The hash is read in bounded chunks, and a file below the bound that the strict decoder refuses is hashed by its
-        // bytes too: a replacement-character decode would report two different byte sequences as the same text.
-        let body: string | undefined;
-        if (statSync(path).size <= SNAPSHOT_TEXT_LIMIT) {
-          const text = decodeText(readFileSync(path));
-          if (text !== undefined) body = mask(text, fx);
-        }
-        const digest = body === undefined ? digestBytes(path) : createHash("sha256").update(body).digest("hex").slice(0, 16);
-        files.set(mask(path, fx), body === undefined ? `unmasked:${digest}` : digest);
-      }
-    }
-  };
-  walk(fx.vault); walk(fx.state);
-  return files;
+  return snapshotTree([fx.vault, fx.state], [join(fx.state, "indexes")], text => mask(text, fx));
 }
 
 const probeSource = join(stage, "probe.ts");
@@ -593,12 +545,7 @@ const bunVersion = Bun.version;
 // line, so a throw here wrote no receipt at all and a previous success at the same path stayed in place. A measurement
 // still stops on it, because an empty commit would title a receipt nothing points back to, and --check reports it as a
 // failing row beside a `commitProblem` field.
-const lookup = process.env.AOT_MEASURE_COMMIT === undefined ? (() => {
-  const result = sh(["git", "rev-parse", "HEAD"], ROOT, undefined, CALL_DEADLINE_MS);
-  return result.status === 0
-    ? { commit: result.stdout.trim() }
-    : { problem: `git rev-parse HEAD ${howEnded(result)}: ${result.stderr.trim() || "no stderr"}` };
-})() : { commit: process.env.AOT_MEASURE_COMMIT };
+const lookup = commitLookup(process.env.AOT_MEASURE_COMMIT, () => sh(["git", "rev-parse", "HEAD"], ROOT, undefined, CALL_DEADLINE_MS));
 const commit = lookup.commit, commitProblem = lookup.problem;
 const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { version: string };
 const header = { schema: 1, issue: 453, measuredAt: new Date().toISOString(), platform: platform(), arch: arch(),
@@ -709,17 +656,30 @@ function describeDifference(jit: Observation, aot: Observation): string {
 // the answer, so a server that kept the table and lost the protocol fails instead of matching. The session's own effect
 // on the fixture is read as well. Nothing here is timed, so the measurement's session -- with its warm-up calls and its
 // RSS sampling -- stays the only session time.
+// The most characters an MCP session's stdout or stderr is read to; see `bounded` below.
+const MCP_STREAM_LIMIT = 8 * 1024 * 1024;
 async function mcpToolsList(variant: Variant, fx: Fixture): Promise<{ status: number | null; result: string; stderr: string; written: string[]; problem?: string }> {
   const before = snapshot(fx);
   const proc = spawn([...command(variant), "mcp"], { cwd: fx.work, env: fx.env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
   const reader = proc.stdout.getReader(), decoder = new TextDecoder();
   const errorReader = proc.stderr.getReader(), errorDecoder = new TextDecoder();
+  // Every stream is held to MCP_STREAM_LIMIT: a server that printed without end grew these buffers until the run ran out
+  // of memory. Past the bound the session is killed, and the clipping is named as its problem instead of compared.
+  const clipped: string[] = [];
+  const bounded = (stream: string, text: string, chunk: string): string => {
+    const next = appendBounded(text, chunk, MCP_STREAM_LIMIT);
+    if (next.over && !clipped.includes(stream)) {
+      clipped.push(stream);
+      proc.kill("SIGKILL");
+    }
+    return next.text;
+  };
   const stderrText = (async (): Promise<string> => {
     let seen = "";
     for (;;) {
       const { value, done } = await errorReader.read();
       if (done) return seen;
-      seen += errorDecoder.decode(value, { stream: true });
+      seen = bounded("stderr", seen, errorDecoder.decode(value, { stream: true }));
     }
   })();
   let buffer = "";
@@ -748,8 +708,13 @@ async function mcpToolsList(variant: Variant, fx: Fixture): Promise<{ status: nu
         continue;
       }
       const { value, done } = await reader.read();
+      if (!done) buffer = bounded("stdout", buffer, decoder.decode(value, { stream: true }));
+      // Checked before EOF: a session killed for its stderr closes stdout too, and the clipping is the cause to name.
+      if (clipped.length > 0) {
+        throw new Error(`vmem mcp (${variant}) printed more than ${String(MCP_STREAM_LIMIT)} characters on ` +
+          `${clipped.join(" and ")} before answering ${method}, and was stopped`);
+      }
       if (done) throw new Error(`vmem mcp (${variant}) closed stdout before answering ${method}`);
-      buffer += decoder.decode(value, { stream: true });
     }
   };
   // What is left of the session once stdin closes, read to EOF under the shutdown deadline: a server is free to notify
@@ -758,7 +723,7 @@ async function mcpToolsList(variant: Variant, fx: Fixture): Promise<{ status: nu
     for (;;) {
       const { value, done } = await reader.read();
       if (done) return buffer + decoder.decode();
-      buffer += decoder.decode(value, { stream: true });
+      buffer = bounded("stdout", buffer, decoder.decode(value, { stream: true }));
     }
   };
   const offProtocol = (rest: string): string => {
@@ -806,9 +771,12 @@ async function mcpToolsList(variant: Variant, fx: Fixture): Promise<{ status: nu
     try {
       const [status, rest, stderr] = await closed;
       // Read after the process exited: the server is what writes, and a file it changed before answering is in this set.
-      const written = changes(before, snapshot(fx)), trailing = offProtocol(rest);
-      return { status, result: listed, stderr: mask(stderr, fx), written,
-        ...(trailing === "" ? {} : { problem: `printed ${trailing} after its tools/list answer` }) };
+      const written = changes(before, snapshot(fx));
+      // Clipped output is not read for frames: its last line is cut, and the session was killed for printing it.
+      const problems = clipped.length > 0
+        ? [`printed more than ${String(MCP_STREAM_LIMIT)} characters on ${clipped.join(" and ")}, so the session was stopped and its output clipped`]
+        : [offProtocol(rest)].filter(part => part !== "").map(trailing => `printed ${trailing} after its tools/list answer`);
+      return { status, result: listed, stderr: mask(stderr, fx), written, ...(problems.length === 0 ? {} : { problem: problems[0] }) };
     } catch {
       proc.kill("SIGKILL");
       await reader.cancel().catch(() => undefined);
@@ -925,24 +893,25 @@ async function checkMode(): Promise<void> {
       else unreadable.push(read.problem ?? `${variant} fixture has no ${noteRel}`);
     }
     verdict(`${noteRel} is a regular file in both fixtures before the patch`, unreadable.length === 0, unreadable.join("; "));
-    // The patch is the one write, and src/writer.ts stamps every authored write with the local calendar date
-    // (`stampContentChanges` takes it from `localDate`), so a pair of calls that straddles local midnight writes two
-    // different dates into two notes that are otherwise identical: each arm's receipt still hashes its own note, and the
-    // pair differs anyway. The day is read around the pair, a pair that crossed it is put back from the text read before
-    // the calls and observed once more, and a rollover that survives that is named as the row's cause.
-    const localDay = (now: Date) => `${String(now.getFullYear())}-${String(now.getMonth() + 1)}-${String(now.getDate())}`;
+    // src/writer.ts stamps every authored write with the calendar date (`stampContentChanges` takes it from
+    // `localDate`, and the fixture runs in UTC), and a summary such as `stats` can print it, so a pair of calls that
+    // straddles midnight can differ in that date alone: each arm still reports its own day. The day is read around the
+    // pair, and a pair whose one difference is that date (`retryAfterRollover`) is observed once more, the patch after its
+    // note is put back from the text read before the calls. A failure or any other difference stays the row's evidence,
+    // and a rollover that cannot be retried is named as the row's cause.
     for (const args of EQUIVALENCE_CALLS) {
-      const day = localDay(new Date());
+      const started = new Date();
       let rollover = "";
       let jit = observe("jit", args), aot = observe("aot", args);
-      if (args[0] === "patch" && localDay(new Date()) !== day) {
-        const missing = VARIANTS.filter(variant => noteBefore[variant] === undefined);
-        for (const variant of VARIANTS) {
+      if (retryAfterRollover(started, new Date(), jit, aot)) {
+        const unrestored = args[0] !== "patch" ? [] : VARIANTS.flatMap(variant => {
           const original = noteBefore[variant];
-          if (original !== undefined) writeFileSync(noteFile(variant), original);
-        }
-        if (missing.length > 0) {
-          rollover = `the patch pair crossed local midnight and ${missing.join(" and ")} held no ${noteRel} to restore`;
+          if (original === undefined) return [`${variant} held no ${noteRel} to restore`];
+          const problem = restoreNote(noteFile(variant), original);
+          return problem === undefined ? [] : [`${variant}'s ${problem}`];
+        });
+        if (unrestored.length > 0) {
+          rollover = `the pair crossed midnight and ${unrestored.join(" and ")}`;
         } else {
           jit = observe("jit", args); aot = observe("aot", args);
         }
