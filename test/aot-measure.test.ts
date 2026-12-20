@@ -1,12 +1,12 @@
 import { afterAll, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   ASSUMPTION_IDS, EQUIVALENCE_NAMES, MCP_CALLS, MCP_SEARCH_LIMIT, MCP_WARMUP, MIN_RUNS, TIMED_OPS, assumptionOutcome,
   calendarDay, callEnd, changes, classifyCheck, commitLookup, decodeText, derive, fixtureEnv, frameProblem,
   howEnded, initializeProblem, maskText, mergeRecords, mcpDriftOf, readPlatformRecord, rolloverCause, rolloverWait,
-  searchBasis, snapshotTree, streamBudget,
+  fixtureSnapshot, fixtureWrites, searchBasis, snapshotTree, streamBudget, writtenDifference, writtenName,
   type CheckFinding, type Probes, type Sample, type SessionMetric,
 } from "../scripts/aot-record.ts";
 
@@ -520,6 +520,22 @@ test("a snapshot difference is named per path, a rewrite and a removal told apar
   const after = new Map([["a.md", "1"], ["b.md", "9"], ["d.md", "4"]]);
   expect(changes(before, after)).toEqual(["b.md=9", "c.md=removed", "d.md=4"]);
   expect(changes(before, before)).toEqual([]);
+  // The first `=` ends the name: a name holding one is encoded, so it cannot read as a shorter name with another value.
+  const linked = changes(new Map(), new Map([["p", "link:q=dir"]])), dir = changes(new Map(), new Map([["p=link:q", "dir"]]));
+  expect(linked).toEqual(["p=link:q=dir"]);
+  expect(dir).toEqual(["p%3Dlink:q=dir"]);
+  expect(changes(new Map(), new Map([["100%", "1"]]))).toEqual(["100%25=1"]);
+});
+
+test("a fixture name masks only the leading fixture root", () => {
+  const name = writtenName("/fx", text => text);
+  expect(name("/fx/vault/copy/fx/note.md", true)).toBe("<FX>/vault/copy/fx/note.md");
+  expect(name("/fx", true)).toBe("<FX>");
+  expect(name("/fxother/a.md", true)).toBe("/fxother/a.md");
+  expect(name("/fx/a.md", false)).toBe("new:<FX>/a.md");
+  expect(name("/fx/<TIME>%.md", false)).toBe("new:<FX>/<<TIME>%.md");
+  // An arm root embedded deeper in the path stays as it was, so it is not folded into the other arm's own name.
+  expect(writtenName("/s/fx-jit", text => text)("/s/fx-jit/vault/s/fx-jit/a.md", true)).toBe("<FX>/vault/s/fx-jit/a.md");
 });
 
 test("the six rows the measured builds produce are the ones the receipt cites", () => {
@@ -655,15 +671,23 @@ test("a response frame carries only an id and a result or an error, and a notifi
     .toBe('names "notifications/x" and carries params that are not an object');
 });
 
-test("a snapshot records a FIFO by its kind without opening it, and compares paths a mask joins by their own names", () => {
-  const root = mkdtempSync(join(dir, "snapshot-"));
+test("a snapshot records a FIFO by its kind without opening it, in a subprocess held to a deadline", () => {
+  const root = mkdtempSync(join(dir, "fifo-"));
   // Opening a FIFO for its digest blocks until a writer appears, so the walk has to name it from the directory entry.
-  const fifo = Bun.spawnSync(["mkfifo", join(root, "pipe")]);
-  expect(fifo.exitCode).toBe(0);
+  // The walk is synchronous: run in this process, a regression that opened the FIFO would hang every test (#467).
+  expect(Bun.spawnSync(["mkfifo", join(root, "pipe")]).exitCode).toBe(0);
+  const probe = `import { snapshotTree } from ${JSON.stringify(join(import.meta.dir, "..", "scripts", "aot-record.ts"))};
+console.log(snapshotTree([${JSON.stringify(root)}], [], text => text).get(${JSON.stringify(join(root, "pipe"))}));`;
+  const run = Bun.spawnSync([process.execPath, "-e", probe], { timeout: 10_000, killSignal: "SIGKILL" });
+  expect({ exit: run.exitCode, timedOut: run.exitedDueToTimeout === true, out: run.stdout.toString().trim() })
+    .toEqual({ exit: 0, timedOut: false, out: "special:fifo" });
+}, 20_000);
+
+test("a snapshot compares paths a mask joins by their own names", () => {
+  const root = mkdtempSync(join(dir, "snapshot-"));
   const named = (path: string) => maskText(path, [[root, "<ROOT>"]]), body = (text: string) => text;
   const shot = () => snapshotTree([root], [], body);
   const [a, b, c] = ["2026-01-01T00:00:00Z.md", "2026-01-02T00:00:00Z.md", "2026-01-03T00:00:00Z.md"].map(name => join(root, name));
-  expect(shot().get(join(root, "pipe"))).toBe("special:fifo");
   writeFileSync(a!, "first"); writeFileSync(b!, "second");
   const files = shot();
   // The three names mask to one, and each file is still compared with itself: a rewrite of either is a change, a swap
@@ -681,6 +705,90 @@ test("a snapshot records a FIFO by its kind without opening it, and compares pat
   rmSync(join(links, "2026-01-01T00:00:00Z.md"));
   symlinkSync("a", join(links, "2026-01-01T00:00:00Z.md")); symlinkSync("b", join(links, "2026-01-02T00:00:00Z.md"));
   expect(changes(one, snapshotTree([links], [], body))).toHaveLength(2);
+});
+
+test("two arms that rewrite different existing timestamp-named files do not read as the same write", () => {
+  // Each arm has its own fixture holding the same two siblings with the same bytes. JIT rewrites the first and AOT the
+  // second to the same new bytes: masked by time, both named one entry, and the row read `same` (#467).
+  // The deltas come from fixtureWrites, the function the script's writesSince calls.
+  const names = ["2026-01-01T00:00:00Z.md", "2026-01-02T00:00:00Z.md"];
+  const arm = (rewrite: string) => {
+    const root = mkdtempSync(join(dir, "arm-")), fx = { root, vault: join(root, "vault"), state: join(root, "state") };
+    mkdirSync(fx.vault); mkdirSync(join(fx.state, "indexes"), { recursive: true });
+    for (const name of names) writeFileSync(join(fx.vault, name), "same bytes");
+    const mask = (text: string) => maskText(text, [[root, "<FX>"]]);
+    const before = fixtureSnapshot(fx, mask);
+    writeFileSync(join(fx.vault, rewrite), "new bytes");
+    return { written: fixtureWrites(before, fx, mask), fx, mask, before: fixtureSnapshot(fx, mask) };
+  };
+  const jit = arm(names[0]!), aot = arm(names[1]!);
+  expect(jit.written).toEqual([expect.stringMatching(/^<FX>\/vault\/2026-01-01T00:00:00Z\.md=/)]);
+  // The detail shows each entry masked, while the counts say the arms wrote different files.
+  expect(writtenDifference(jit.written, aot.written))
+    .toMatch(/^files written differ: <FX>\/vault\/<TIME>\.md=\S+ \(jit 1, aot 0\), <FX>\/vault\/<TIME>\.md=\S+ \(jit 0, aot 1\)$/);
+  // A file the call created is still masked in full, so the arms' differently timed names compare equal.
+  writeFileSync(join(jit.fx.vault, "2026-03-01T10:00:00Z.md"), "created");
+  writeFileSync(join(aot.fx.vault, "2026-03-01T10:00:07Z.md"), "created");
+  const created = (one: typeof jit) => fixtureWrites(one.before, one.fx, one.mask);
+  expect(created(jit)).toEqual([expect.stringMatching(/^new:<FX>\/vault\/<TIME>\.md=/)]);
+  expect(writtenDifference(created(jit), created(aot))).toBe("");
+  // A directory one arm created literally named like the mask is not one the other arm created with a timestamp.
+  mkdirSync(join(jit.fx.vault, "<TIME>")); mkdirSync(join(aot.fx.vault, "2026-03-02T10:00:00Z"));
+  expect(writtenDifference(created(jit), created(aot)))
+    .toBe("files written differ: new:<FX>/vault/<<TIME>=dir (jit 1, aot 0), new:<FX>/vault/<TIME>=dir (jit 0, aot 1)");
+  rmSync(join(jit.fx.vault, "<TIME>"), { recursive: true }); rmSync(join(aot.fx.vault, "2026-03-02T10:00:00Z"), { recursive: true });
+  // The escape keeps the mask's boundaries: two durations in created names still compare equal.
+  mkdirSync(join(jit.fx.vault, "<2s")); mkdirSync(join(aot.fx.vault, "<3s"));
+  expect(created(jit)).toContain("new:<FX>/vault/<<<DUR>=dir");
+  expect(writtenDifference(created(jit), created(aot))).toBe("");
+  // An existing file literally named like the mask is not the same entry as a timestamped file the other arm created.
+  const literal = mkdtempSync(join(dir, "arm-")), stamped = mkdtempSync(join(dir, "arm-"));
+  writeFileSync(join(literal, "<TIME>.md"), "old");
+  const mask = (root: string) => (text: string) => maskText(text, [[root, "<FX>"]]);
+  const rewrote = snapshotTree([literal], [], mask(literal)), fresh = snapshotTree([stamped], [], mask(stamped));
+  writeFileSync(join(literal, "<TIME>.md"), "new"); writeFileSync(join(stamped, "2026-03-01T10:00:00Z.md"), "new");
+  expect(writtenDifference(changes(rewrote, snapshotTree([literal], [], mask(literal)), writtenName(literal, mask(literal))),
+    changes(fresh, snapshotTree([stamped], [], mask(stamped)), writtenName(stamped, mask(stamped))))).not.toBe("");
+});
+
+test("a child created under different existing timestamp-named directories is not the same write", () => {
+  // Both fixtures hold the same two timestamp-named directories. JIT creates a child in the first and AOT in the second:
+  // masking the existing parent too named both one entry.
+  const parents = ["2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"];
+  const arm = (parent: string) => {
+    const root = mkdtempSync(join(dir, "arm-")), fx = { root, vault: join(root, "vault"), state: join(root, "state") };
+    for (const name of parents) mkdirSync(join(fx.vault, name), { recursive: true });
+    mkdirSync(join(fx.state, "indexes"), { recursive: true });
+    const mask = (text: string) => maskText(text, [[root, "<FX>"]]);
+    const before = fixtureSnapshot(fx, mask);
+    writeFileSync(join(fx.vault, parent, "2026-03-01T10:00:00Z.md"), "created");
+    return fixtureWrites(before, fx, mask);
+  };
+  const jit = arm(parents[0]!), aot = arm(parents[1]!);
+  expect(jit).toEqual([expect.stringMatching(/^new:<FX>\/vault\/2026-01-01T00:00:00Z\/<TIME>\.md=/)]);
+  expect(writtenDifference(jit, aot)).not.toBe("");
+});
+
+test("a snapshot sees an empty directory created or removed, and still skips the derived indexes", () => {
+  const root = mkdtempSync(join(dir, "dirs-")), mask = (text: string) => text;
+  mkdirSync(join(root, "indexes"));
+  const before = snapshotTree([root], [join(root, "indexes")], mask);
+  // The skipped directory is neither an entry nor walked, so nothing under it can read as a write.
+  expect([...before.keys()]).toEqual([]);
+  mkdirSync(join(root, "exports"));
+  mkdirSync(join(root, "indexes", "derived"));
+  expect(changes(before, snapshotTree([root], [join(root, "indexes")], mask))).toEqual([`${join(root, "exports")}=dir`]);
+  const withDir = snapshotTree([root], [join(root, "indexes")], mask);
+  rmSync(join(root, "exports"), { recursive: true });
+  expect(changes(withDir, snapshotTree([root], [join(root, "indexes")], mask))).toEqual([`${join(root, "exports")}=removed`]);
+});
+
+test("the write difference names an entry the arms hold a different number of times", () => {
+  // Two masked entries can be equal; a membership filter dropped the entry and printed `files written differ: ` alone.
+  expect(writtenDifference(["<FX>/<TIME>.md=abc", "<FX>/<TIME>.md=abc"], ["<FX>/<TIME>.md=abc"]))
+    .toBe("files written differ: <FX>/<TIME>.md=abc (jit 2, aot 1)");
+  expect(writtenDifference(["a=1"], ["b=2"])).toBe("files written differ: a=1 (jit 1, aot 0), b=2 (jit 0, aot 1)");
+  expect(writtenDifference(["a=1", "b=2"], ["a=1", "b=2"])).toBe("");
 });
 
 test("the commit a record names is never blank, and a lookup that cannot start is a problem, not a throw", () => {

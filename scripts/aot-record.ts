@@ -240,7 +240,8 @@ export function digestBytes(path: string): string {
 // A key used to be the masked path, so two paths the mask joins (two receipts named by their time, say) shared one:
 // keeping the last digest let a rewrite of the other read as unchanged, sorting the digests let two files swap their
 // contents unseen, and keeping them in path order still let a pair that moved one name on read as unchanged.
-// a file nor a link is named by its kind from the directory entry and never opened, because opening a FIFO blocks until
+// A directory is recorded by its kind, empty ones included, and a skipped one is neither recorded nor walked. An entry
+// that is neither a directory, a file nor a link is named by its kind from the directory entry and never opened, because opening a FIFO blocks until
 // a writer appears and a socket cannot be read at all, and skipping them hid a call that left one behind.
 export function snapshotTree(roots: readonly string[], skip: readonly string[], mask: (text: string) => string): Map<string, string> {
   const seen = new Map<string, string>();
@@ -250,6 +251,8 @@ export function snapshotTree(roots: readonly string[], skip: readonly string[], 
       const path = join(dir, entry.name);
       if (entry.isDirectory()) {
         if (skip.includes(path)) continue;
+        // A directory is an entry of its own, so a call that creates or removes an empty one is still seen (#467).
+        add(path, "dir");
         walk(path);
       } else if (entry.isSymbolicLink()) add(path, "link:" + mask(readlinkSync(path)));
       else if (!entry.isFile()) {
@@ -428,12 +431,72 @@ export function callEnd(result: { exitCode: number | null; signalCode?: string |
   return { status: timedOut ? null : result.exitCode, signal: result.signalCode ?? (timedOut ? "timeout" : null) };
 }
 
-/** What a later snapshot holds that an earlier one did not, or holds under a different digest, path by path. */
-export function changes(before: Map<string, string>, after: Map<string, string>, name = (path: string) => path): string[] {
+/**
+ * What a later snapshot holds that an earlier one did not, or holds under a different digest, path by path. `name` is
+ * told whether the path was in the earlier snapshot, so a caller can name an entry the call created differently from
+ * one it rewrote or removed. A `%` or `=` in a name is percent-encoded, so the first `=` always ends the name: a name
+ * holding one could otherwise read as another name whose value, a link target say, held the rest.
+ */
+export function changes(before: Map<string, string>, after: Map<string, string>,
+  name: (path: string, existed: boolean) => string = path => path): string[] {
   const out: string[] = [];
-  for (const [path, hash] of after) if (before.get(path) !== hash) out.push(`${name(path)}=${hash}`);
-  for (const path of before.keys()) if (!after.has(path)) out.push(`${name(path)}=removed`);
+  const named = (path: string, existed: boolean) => name(path, existed).replace(/%/g, "%25").replace(/=/g, "%3D");
+  for (const [path, hash] of after) if (before.get(path) !== hash) out.push(`${named(path, before.has(path))}=${hash}`);
+  for (const path of before.keys()) if (!after.has(path)) out.push(`${named(path, true)}=removed`);
   return out.sort();
+}
+
+/**
+ * How --check names a path one arm wrote, so the two arms' lists can be compared. A path that existed before the call
+ * keeps its own name with only the fixture root masked: masking its time-derived name too let JIT rewrite one of two
+ * identical timestamp-named siblings and AOT the other, and both read as the same write (#467). A path the call created
+ * carries a `new:` prefix, so an existing file literally named `<TIME>.md` that one arm rewrote does not match a
+ * timestamped file the other arm created, and only the part below its deepest ancestor in `before` is masked: its
+ * time-derived name differs between the arms by design, while an existing parent is one arm's choice of where to write,
+ * and masking it let JIT create a child under one timestamp-named directory and AOT under its sibling as one write.
+ * Every `<` in a created name is doubled before masking, so a placeholder can only come from the mask (a directory
+ * literally named `<TIME>` is not a timestamped one), and the escaped `<` still bounds the shapes the mask matches.
+ */
+export function writtenName(root: string, mask: (text: string) => string,
+  before: ReadonlyMap<string, string> = new Map()): (path: string, existed: boolean) => string {
+  const escape = (text: string) => text.replace(/</g, "<<");
+  // Only the leading root is replaced: a later copy of the root inside the path is part of the fixture-relative name.
+  return (path, existed) => {
+    if (path !== root && !path.startsWith(`${root}/`)) return existed ? path : `new:${mask(escape(path))}`;
+    if (existed) return `<FX>${path.slice(root.length)}`;
+    let kept = path.lastIndexOf("/");
+    while (kept > root.length && !before.has(path.slice(0, kept))) kept = path.lastIndexOf("/", kept - 1);
+    kept = Math.max(kept, root.length);
+    return `new:<FX>${escape(path.slice(root.length, kept))}${mask(escape(path.slice(kept)))}`;
+  };
+}
+
+/** The part of a fixture --check reads for writes: its vault and its vmem state outside the derived indexes. */
+export interface WriteFixture { root: string; vault: string; state: string }
+export function fixtureSnapshot(fx: WriteFixture, mask: (text: string) => string): Map<string, string> {
+  return snapshotTree([fx.vault, fx.state], [join(fx.state, "indexes")], mask);
+}
+/** What a call wrote in the fixture since `before`, each path named the way `writtenName` says. */
+export function fixtureWrites(before: Map<string, string>, fx: WriteFixture, mask: (text: string) => string): string[] {
+  return changes(before, fixtureSnapshot(fx, mask), writtenName(fx.root, mask, before));
+}
+
+/**
+ * The entries one arm wrote and the other did not, counted, so a call that wrote only on one side names them. Two
+ * masked entries can be equal, and a filter on membership alone dropped an entry both arms held a different number of
+ * times, leaving the detail empty (#467). Entries are compared as written, and each is masked by time only for display.
+ */
+export function writtenDifference(jit: readonly string[], aot: readonly string[]): string {
+  const count = (list: readonly string[]) => {
+    const counts = new Map<string, number>();
+    for (const entry of list) counts.set(entry, (counts.get(entry) ?? 0) + 1);
+    return counts;
+  };
+  const fromJit = count(jit), fromAot = count(aot);
+  const odd = [...new Set([...jit, ...aot])].sort()
+    .filter(entry => fromJit.get(entry) !== fromAot.get(entry))
+    .map(entry => `${maskText(entry, [])} (jit ${fromJit.get(entry) ?? 0}, aot ${fromAot.get(entry) ?? 0})`);
+  return odd.length === 0 ? "" : `files written differ: ${odd.slice(0, 3).join(", ")}`;
 }
 
 // AC2: the outcome of one source assumption, decided by the plain build first and the `--asset skills` build second.
