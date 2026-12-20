@@ -710,14 +710,24 @@ test("two arms that rewrite different existing timestamp-named files do not read
   writeFileSync(join(jit.root, "2026-03-01T10:00:00Z.md"), "created");
   writeFileSync(join(aot.root, "2026-03-01T10:00:07Z.md"), "created");
   const created = (one: typeof jit) => changes(one.before, snapshotTree([one.root], [], one.mask), writtenName(one.root, one.mask));
-  expect(created(jit)).toEqual([expect.stringMatching(/^<FX>\/<TIME>\.md=/)]);
+  expect(created(jit)).toEqual([expect.stringMatching(/^new:<FX>\/<TIME>\.md=/)]);
   expect(writtenDifference(created(jit), created(aot))).toBe("");
+  // An existing file literally named like the mask is not the same entry as a timestamped file the other arm created.
+  const literal = mkdtempSync(join(dir, "arm-")), stamped = mkdtempSync(join(dir, "arm-"));
+  writeFileSync(join(literal, "<TIME>.md"), "old");
+  const mask = (root: string) => (text: string) => maskText(text, [[root, "<FX>"]]);
+  const rewrote = snapshotTree([literal], [], mask(literal)), fresh = snapshotTree([stamped], [], mask(stamped));
+  writeFileSync(join(literal, "<TIME>.md"), "new"); writeFileSync(join(stamped, "2026-03-01T10:00:00Z.md"), "new");
+  expect(writtenDifference(changes(rewrote, snapshotTree([literal], [], mask(literal)), writtenName(literal, mask(literal))),
+    changes(fresh, snapshotTree([stamped], [], mask(stamped)), writtenName(stamped, mask(stamped))))).not.toBe("");
 });
 
 test("a snapshot sees an empty directory created or removed, and still skips the derived indexes", () => {
   const root = mkdtempSync(join(dir, "dirs-")), mask = (text: string) => text;
   mkdirSync(join(root, "indexes"));
   const before = snapshotTree([root], [join(root, "indexes")], mask);
+  // The skipped directory is neither an entry nor walked, so nothing under it can read as a write.
+  expect([...before.keys()]).toEqual([]);
   mkdirSync(join(root, "exports"));
   mkdirSync(join(root, "indexes", "derived"));
   expect(changes(before, snapshotTree([root], [join(root, "indexes")], mask))).toEqual([`${join(root, "exports")}=dir`]);

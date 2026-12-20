@@ -448,10 +448,12 @@ export function changes(before: Map<string, string>, after: Map<string, string>,
  * How --check names a path one arm wrote, so the two arms' lists can be compared. A path that existed before the call
  * keeps its own name with only the fixture root masked: masking its time-derived name too let JIT rewrite one of two
  * identical timestamp-named siblings and AOT the other, and both read as the same write (#467). Only a path the call
- * created is masked in full, since its time-derived name differs between the arms by design.
+ * created is masked in full, since its time-derived name differs between the arms by design, and it carries a `new:`
+ * prefix: unprefixed, an existing file literally named `<TIME>.md` that one arm rewrote matched a timestamped file the
+ * other arm created.
  */
 export function writtenName(root: string, mask: (text: string) => string): (path: string, existed: boolean) => string {
-  return (path, existed) => existed ? path.split(root).join("<FX>") : mask(path);
+  return (path, existed) => existed ? path.split(root).join("<FX>") : `new:${mask(path)}`;
 }
 
 /**
