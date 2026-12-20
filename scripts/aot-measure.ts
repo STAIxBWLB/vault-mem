@@ -21,7 +21,7 @@ import { join, resolve } from "node:path";
 import { ASSUMPTION_IDS, EQUIVALENCE_CALLS, GATED_OPS, GATE_VERDICT_OPS, MCP_CALLS, MCP_SEARCH_LIMIT, MCP_WARMUP,
   MIN_RUNS, TIMED_OPS, assumptionOutcome, blankCheckOutput, callEnd, changes, classifyCheck, decodeText, derive, frameProblem,
   howEnded, initializeProblem, maskText, mergeRecords, pct, readPlatformRecord,
-  type CheckFinding, type PlatformRecord, type Probes, type Sample } from "./aot-record.ts";
+  mcpDriftOf, type CheckFinding, type DriftSession, type PlatformRecord, type Probes, type Sample } from "./aot-record.ts";
 
 const USAGE = ["usage:", "  bun scripts/aot-measure.ts [--runs N] [--warmup N] [--out FILE.json] [--keep-stage]",
   "  bun scripts/aot-measure.ts --probes --out FILE.json",
@@ -1385,23 +1385,20 @@ for (const op of OPS) {
 
 // MCP sessions, interleaved the same way; each session's whole masked stdout is compared on the same round.
 const sessions: Record<Variant, McpSession[]> = { jit: [], aot: [] };
-const mcpDrift: string[] = [];
 const sessionKey = (session: McpSession) => `${session.status}\n${session.transcript}\n${session.stderr}\n${session.written.join("\n")}\n${session.toolsHash}`;
-const mcpReference: Partial<Record<Variant, string>> = {};
+// Every session's key, warm-ups included, so the drift lines come from the one function the record reader's tests drive.
+const mcpRuns: Record<Variant, DriftSession>[] = [];
 for (let index = 0; index < WARMUP + RUNS; index++) {
-  const keys = new Map<Variant, string>();
+  const run: Partial<Record<Variant, DriftSession>> = {};
   for (const variant of index % 2 === 0 ? VARIANTS : [...VARIANTS].reverse()) {
     const session = await runMcp(variant, fixtures[variant]).catch(error => fail("mcp",
-      { run: index, variant, sessions, mcpDrift }, error instanceof Error ? error.message : String(error)));
-    const key = sessionKey(session);
-    keys.set(variant, key);
-    mcpReference[variant] ??= key;
-    if (mcpReference[variant] !== key) mcpDrift.push(`mcp ${variant} run ${index} drifted`);
-    if (session.written.length) mcpDrift.push(`mcp ${variant} run ${index} wrote ${session.written.join(",")}`);
+      { run: index, variant, sessions, mcpDrift: mcpDriftOf(mcpRuns) }, error instanceof Error ? error.message : String(error)));
+    run[variant] = { key: sessionKey(session), written: session.written };
     if (index >= WARMUP) sessions[variant].push(session);
   }
-  if (keys.get("jit") !== keys.get("aot")) mcpDrift.push(`mcp run ${index}: jit and aot stdout differ`);
+  mcpRuns.push(run as Record<Variant, DriftSession>);
 }
+const mcpDrift = mcpDriftOf(mcpRuns);
 
 // AC5 and AC3: the gate and the statistics, from the one derivation --merge also applies to a record it is given.
 const { gate, summary } = derive(samples, sessions);
