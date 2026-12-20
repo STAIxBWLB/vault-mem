@@ -21,7 +21,8 @@ import { join, resolve } from "node:path";
 import { ASSUMPTION_IDS, EQUIVALENCE_CALLS, GATED_OPS, GATE_VERDICT_OPS, MCP_CALLS, MCP_SEARCH_LIMIT, MCP_WARMUP,
   MIN_RUNS, TIMED_OPS, assumptionOutcome, blankCheckOutput, callEnd, changes, classifyCheck, decodeText, derive, frameProblem,
   howEnded, initializeProblem, maskText, mergeRecords, pct, readPlatformRecord,
-  mcpDriftOf, type CheckFinding, type DriftSession, type PlatformRecord, type Probes, type Sample } from "./aot-record.ts";
+  FIXED_DATE, SNAPSHOT_TEXT_LIMIT, commitLookup, digestBytes, fixtureEnv, mcpDriftOf, rolloverCause, rolloverWait,
+  snapshotTree, streamBudget, type CheckFinding, type DriftSession, type PlatformRecord, type Probes, type Sample } from "./aot-record.ts";
 
 const USAGE = ["usage:", "  bun scripts/aot-measure.ts [--runs N] [--warmup N] [--out FILE.json] [--keep-stage]",
   "  bun scripts/aot-measure.ts --probes --out FILE.json",
@@ -66,8 +67,6 @@ const BUN = process.execPath;
 // worker does not compile into the binary. That covers compilation only; whether the moved worker starts belongs to
 // that probe, which no workflow runs at this head.
 const CHECK_ENTRIES = ["bin/vmem.js", "src/ui/inbox-worker.ts"];
-const SYSTEM_PATH = "/usr/bin:/bin";
-const FIXED_DATE = "2026-01-01T00:00:00Z";
 const NOTES = 5000;
 
 function writeReceipt(file: string | undefined, body: unknown): void {
@@ -101,6 +100,9 @@ process.on("exit", () => {
 // failing row -- `did not exit (signal SIGKILL, 60 s deadline)` -- instead of a job that never finishes, and the receipt
 // that records it is still written.
 const CHECKER_DEADLINE_MS = 180_000, CALL_DEADLINE_MS = 60_000, BUILD_DEADLINE_MS = 300_000;
+// The bytes an MCP session may print on each stream. Set here, above the --check dispatch: a `const` declared below it
+// is still in its temporal dead zone when checkMode() reaches the first MCP probe.
+const MCP_STREAM_LIMIT = 8 * 1024 * 1024;
 // Every synchronous call carries its own end reading: the deadline it ran past, and the status `callEnd` derives from
 // Bun's exit code and timeout flag together.
 function sh(command: string[], cwd: string, env: Record<string, string> = process.env as Record<string, string>, deadline?: number) {
@@ -257,14 +259,7 @@ function fixture(variant: Variant, withVault: boolean): Fixture {
   const bin = join(root, "bin"), home = join(root, "home"), state = join(root, "state"), hub = join(root, "hub"), tmp = join(root, "tmp");
   for (const dir of [work, repo, bin, home, state, hub, tmp]) mkdirSync(dir, { recursive: true });
   symlinkSync(hostGit(), join(bin, "git"));
-  const env: Record<string, string> = {
-    HOME: home, VMEM_HOME: state, AMEM_HOME: join(root, "amem"), AGENTHUB_HOME: hub, TMPDIR: tmp,
-    PATH: `${bin}:${SYSTEM_PATH}`, LANG: "C", NO_COLOR: "1", CODEX_THREAD_ID: "aot-measure",
-    GIT_AUTHOR_NAME: "fixture", GIT_AUTHOR_EMAIL: "fixture@example.invalid", GIT_COMMITTER_NAME: "fixture",
-    GIT_COMMITTER_EMAIL: "fixture@example.invalid", GIT_AUTHOR_DATE: FIXED_DATE, GIT_COMMITTER_DATE: FIXED_DATE,
-    GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
-    CLAUDE_CONFIG_DIR: "", CODEX_HOME: "", KIMI_CODE_HOME: "", PI_CODING_AGENT_DIR: "",
-  };
+  const env = fixtureEnv({ home, state, amem: join(root, "amem"), hub, tmp, bin });
   const git = (...args: string[]) => must(["git", ...args], repo, env);
   git("init", "-q", "-b", "main");
   writeFileSync(join(repo, "README.md"), "# Fixture\n");
@@ -301,49 +296,14 @@ function dropVolatile(text: string): string {
   return text;
 }
 
-// A file below the bound is read as text and masked before hashing; past it, or when its bytes are not UTF-8, its bytes
-// are hashed in bounded chunks so neither a large file nor an invalid sequence has to be held whole. `decodeText` comes
-// from scripts/aot-record.ts, so the decoder a test pins is the one this walk reads with.
-const SNAPSHOT_TEXT_LIMIT = 4 * 1024 * 1024, HASH_CHUNK = 1024 * 1024;
-function digestBytes(path: string): string {
-  const hash = createHash("sha256"), chunk = Buffer.alloc(HASH_CHUNK), fd = openSync(path, "r");
-  try {
-    for (;;) {
-      const read = readSync(fd, chunk, 0, chunk.length, null);
-      if (read === 0) break;
-      hash.update(chunk.subarray(0, read));
-    }
-  } finally { closeSync(fd); }
-  return hash.digest("hex").slice(0, 16);
-}
 // Files written: the vault itself and the vmem state outside its derived indexes, keyed and hashed after masking.
 function snapshot(fx: Fixture): Map<string, string> {
-  const files = new Map<string, string>();
-  const walk = (dir: string) => {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      const path = join(dir, entry.name);
-      if (entry.isDirectory()) {
-        if (path === join(fx.state, "indexes")) continue;
-        walk(path);
-      } else if (entry.isSymbolicLink()) files.set(mask(path, fx), "link:" + mask(readlinkSync(path), fx));
-      else if (entry.isFile()) {
-        // Past 4 MiB a file is hashed by its bytes instead of being masked, because masking megabytes of text is what
-        // the bound keeps out of every snapshot. It used to record the size alone, and a rewrite that kept the length read
-        // as unchanged; an unmasked hash can report a difference the mask would have absorbed, but it cannot hide one.
-        // The hash is read in bounded chunks, and a file below the bound that the strict decoder refuses is hashed by its
-        // bytes too: a replacement-character decode would report two different byte sequences as the same text.
-        let body: string | undefined;
-        if (statSync(path).size <= SNAPSHOT_TEXT_LIMIT) {
-          const text = decodeText(readFileSync(path));
-          if (text !== undefined) body = mask(text, fx);
-        }
-        const digest = body === undefined ? digestBytes(path) : createHash("sha256").update(body).digest("hex").slice(0, 16);
-        files.set(mask(path, fx), body === undefined ? `unmasked:${digest}` : digest);
-      }
-    }
-  };
-  walk(fx.vault); walk(fx.state);
-  return files;
+  return snapshotTree([fx.vault, fx.state], [join(fx.state, "indexes")], text => mask(text, fx));
+}
+// What a call wrote in the fixture since `before`, compared path by path and then named by the masked path, so the two
+// entries' lists can be compared with each other.
+function writesSince(before: Map<string, string>, fx: Fixture): string[] {
+  return changes(before, snapshot(fx), path => mask(path, fx));
 }
 
 const probeSource = join(stage, "probe.ts");
@@ -370,7 +330,7 @@ function measure(variant: Variant, fx: Fixture, args: string[]): { sample: Sampl
   return {
     sample: { wallMs: report.wallMs, cpuMs: report.cpuMs, rssMb: report.rssMb },
     obs: { status: report.status, stdout: dropVolatile(text(report.stdout)), stderr: text(report.stderr),
-      written: changes(before, snapshot(fx)) },
+      written: writesSince(before, fx) },
   };
 }
 
@@ -473,7 +433,7 @@ async function runMcp(variant: Variant, fx: Fixture): Promise<McpSession> {
     const tools = JSON.stringify(listed.result.tools);
     return { status, startMs, idleRssMb, peakRssMb, searchMs, hits, tools, toolsHash: createHash("sha256").update(tools).digest("hex").slice(0, 16),
       transcript: transcript.join("\n"), transcriptHash: createHash("sha256").update(transcript.join("\n")).digest("hex").slice(0, 16),
-      stderr: mask(await stderrText, fx), written: changes(before, snapshot(fx)) };
+      stderr: mask(await stderrText, fx), written: writesSince(before, fx) };
   } finally {
     await reap(proc);
   }
@@ -593,12 +553,7 @@ const bunVersion = Bun.version;
 // line, so a throw here wrote no receipt at all and a previous success at the same path stayed in place. A measurement
 // still stops on it, because an empty commit would title a receipt nothing points back to, and --check reports it as a
 // failing row beside a `commitProblem` field.
-const lookup = process.env.AOT_MEASURE_COMMIT === undefined ? (() => {
-  const result = sh(["git", "rev-parse", "HEAD"], ROOT, undefined, CALL_DEADLINE_MS);
-  return result.status === 0
-    ? { commit: result.stdout.trim() }
-    : { problem: `git rev-parse HEAD ${howEnded(result)}: ${result.stderr.trim() || "no stderr"}` };
-})() : { commit: process.env.AOT_MEASURE_COMMIT };
+const lookup = commitLookup(process.env.AOT_MEASURE_COMMIT, () => sh(["git", "rev-parse", "HEAD"], ROOT, undefined, CALL_DEADLINE_MS));
 const commit = lookup.commit, commitProblem = lookup.problem;
 const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as { version: string };
 const header = { schema: 1, issue: 453, measuredAt: new Date().toISOString(), platform: platform(), arch: arch(),
@@ -714,12 +669,29 @@ async function mcpToolsList(variant: Variant, fx: Fixture): Promise<{ status: nu
   const proc = spawn([...command(variant), "mcp"], { cwd: fx.work, env: fx.env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
   const reader = proc.stdout.getReader(), decoder = new TextDecoder();
   const errorReader = proc.stderr.getReader(), errorDecoder = new TextDecoder();
+  // Every stream is held to MCP_STREAM_LIMIT bytes: a server that printed without end grew these buffers until the run ran
+  // out of memory. Past the bound the session is killed, and the clipping is named as its problem instead of compared.
+  const clipped: string[] = [], budget = streamBudget(MCP_STREAM_LIMIT);
+  const bounded = (stream: string, text: string, chunk: Uint8Array, decode: TextDecoder): string => {
+    if (!budget(stream, chunk.byteLength)) return text + decode.decode(chunk, { stream: true });
+    if (!clipped.includes(stream)) {
+      clipped.push(stream);
+      proc.kill("SIGKILL");
+      // A child the server started can keep a pipe open after the kill, and a read still pending on it waited out the
+      // 30 s handshake timer, which then named a missing answer instead of the clipping. Cancelling both readers ends
+      // those reads at once; each reader loop then reports the clipping as the cause.
+      void reader.cancel().catch(() => undefined);
+      void errorReader.cancel().catch(() => undefined);
+    }
+    return text;
+  };
+  const clipping = () => `printed more than ${String(MCP_STREAM_LIMIT)} bytes on ${clipped.join(" and ")}`;
   const stderrText = (async (): Promise<string> => {
     let seen = "";
     for (;;) {
       const { value, done } = await errorReader.read();
       if (done) return seen;
-      seen += errorDecoder.decode(value, { stream: true });
+      seen = bounded("stderr", seen, value, errorDecoder);
     }
   })();
   let buffer = "";
@@ -748,8 +720,12 @@ async function mcpToolsList(variant: Variant, fx: Fixture): Promise<{ status: nu
         continue;
       }
       const { value, done } = await reader.read();
+      if (!done) buffer = bounded("stdout", buffer, value, decoder);
+      // Checked before EOF: a session killed for its stderr closes stdout too, and the clipping is the cause to name.
+      if (clipped.length > 0) {
+        throw new Error(`vmem mcp (${variant}) ${clipping()} before answering ${method}, and was stopped`);
+      }
       if (done) throw new Error(`vmem mcp (${variant}) closed stdout before answering ${method}`);
-      buffer += decoder.decode(value, { stream: true });
     }
   };
   // What is left of the session once stdin closes, read to EOF under the shutdown deadline: a server is free to notify
@@ -758,7 +734,7 @@ async function mcpToolsList(variant: Variant, fx: Fixture): Promise<{ status: nu
     for (;;) {
       const { value, done } = await reader.read();
       if (done) return buffer + decoder.decode();
-      buffer += decoder.decode(value, { stream: true });
+      buffer = bounded("stdout", buffer, value, decoder);
     }
   };
   const offProtocol = (rest: string): string => {
@@ -806,15 +782,21 @@ async function mcpToolsList(variant: Variant, fx: Fixture): Promise<{ status: nu
     try {
       const [status, rest, stderr] = await closed;
       // Read after the process exited: the server is what writes, and a file it changed before answering is in this set.
-      const written = changes(before, snapshot(fx)), trailing = offProtocol(rest);
-      return { status, result: listed, stderr: mask(stderr, fx), written,
-        ...(trailing === "" ? {} : { problem: `printed ${trailing} after its tools/list answer` }) };
+      const written = writesSince(before, fx);
+      // Clipped output is not read for frames: its last line is cut, and the session was killed for printing it.
+      const problems = clipped.length > 0
+        ? [`${clipping()}, so the session was stopped and its output clipped`]
+        : [offProtocol(rest)].filter(part => part !== "").map(trailing => `printed ${trailing} after its tools/list answer`);
+      return { status, result: listed, stderr: mask(stderr, fx), written, ...(problems.length === 0 ? {} : { problem: problems[0] }) };
     } catch {
       proc.kill("SIGKILL");
       await reader.cancel().catch(() => undefined);
       await errorReader.cancel().catch(() => undefined);
-      return { status: null, result: listed, stderr: "", written: changes(before, snapshot(fx)),
-        problem: "held stdout or stderr open 10 s after stdin closed, so its output was never read to the end" };
+      // A session already stopped for its output is named for that: a child holding a pipe open is what kept the
+      // drain from ending, and the deadline would otherwise replace the cause with a generic timeout.
+      const held = "held stdout or stderr open 10 s after stdin closed, so its output was never read to the end";
+      return { status: null, result: listed, stderr: "", written: writesSince(before, fx),
+        problem: clipped.length > 0 ? `${clipping()}, so the session was stopped; it then ${held}` : held };
     } finally { clearTimeout(shutter); }
   } finally {
     await reap(proc);
@@ -895,7 +877,7 @@ async function checkMode(): Promise<void> {
       const fx = pairs[variant], before = snapshot(fx);
       const result = sh([...command(variant), ...args], fx.work, fx.env, CALL_DEADLINE_MS);
       return { status: result.status, stdout: dropVolatile(mask(result.stdout, fx)), stderr: mask(result.stderr, fx),
-        written: changes(before, snapshot(fx)), ended: howEnded(result) };
+        written: writesSince(before, fx), ended: howEnded(result) };
     };
     const observed = new Map<string, Record<Variant, Observation>>();
     // The note the one write in the list patches, read before any call: the proof below compares the receipt with the
@@ -925,28 +907,18 @@ async function checkMode(): Promise<void> {
       else unreadable.push(read.problem ?? `${variant} fixture has no ${noteRel}`);
     }
     verdict(`${noteRel} is a regular file in both fixtures before the patch`, unreadable.length === 0, unreadable.join("; "));
-    // The patch is the one write, and src/writer.ts stamps every authored write with the local calendar date
-    // (`stampContentChanges` takes it from `localDate`), so a pair of calls that straddles local midnight writes two
-    // different dates into two notes that are otherwise identical: each arm's receipt still hashes its own note, and the
-    // pair differs anyway. The day is read around the pair, a pair that crossed it is put back from the text read before
-    // the calls and observed once more, and a rollover that survives that is named as the row's cause.
-    const localDay = (now: Date) => `${String(now.getFullYear())}-${String(now.getMonth() + 1)}-${String(now.getDate())}`;
+    // src/writer.ts stamps every authored write with the calendar date (`stampContentChanges` takes it from
+    // `localDate`, and the fixture runs in UTC), and a summary such as `stats` can print it, so a pair of calls that
+    // straddles midnight can differ in that date alone. A pair that would start nearer midnight than its two calls can
+    // take waits past it (`rolloverWait`), and one that still crosses keeps what it showed: a difference names the
+    // crossing as a possible cause (`rolloverCause`) and fails the row, because a second look cannot prove the first one's
+    // difference was the date and would replace a failure with whatever the second calls did.
     for (const args of EQUIVALENCE_CALLS) {
-      const day = localDay(new Date());
-      let rollover = "";
-      let jit = observe("jit", args), aot = observe("aot", args);
-      if (args[0] === "patch" && localDay(new Date()) !== day) {
-        const missing = VARIANTS.filter(variant => noteBefore[variant] === undefined);
-        for (const variant of VARIANTS) {
-          const original = noteBefore[variant];
-          if (original !== undefined) writeFileSync(noteFile(variant), original);
-        }
-        if (missing.length > 0) {
-          rollover = `the patch pair crossed local midnight and ${missing.join(" and ")} held no ${noteRel} to restore`;
-        } else {
-          jit = observe("jit", args); aot = observe("aot", args);
-        }
-      }
+      const wait = rolloverWait(new Date(), 2 * CALL_DEADLINE_MS);
+      if (wait > 0) Bun.sleepSync(wait);
+      const started = new Date();
+      const jit = observe("jit", args), aot = observe("aot", args);
+      const rollover = differences(jit, aot).length === 0 ? "" : rolloverCause(started, new Date());
       observed.set(args.join(" "), { jit, aot });
       const detail = [describeDifference(jit, aot), rollover].filter(part => part !== "").join("; ");
       verdict(args.join(" "), differences(jit, aot).length === 0, detail);
@@ -1061,7 +1033,7 @@ async function checkMode(): Promise<void> {
         // The report says which skills it installed, so the file set can be held to the skills the run claims it wrote.
         names: actions.filter(action => action.change === "install" || action.change === "replace").map(action => String(action.name)),
         // Paths are masked, so the two arms' reports are comparable word for word; the unmasked bytes stay in `files`.
-        output: mask(result.stdout, fx), stderr: mask(result.stderr, fx), files, written: changes(before, snapshot(fx)) };
+        output: mask(result.stdout, fx), stderr: mask(result.stderr, fx), files, written: writesSince(before, fx) };
     };
     const skills = { jit: exported("jit"), aot: exported("aot") };
     const skillDiff = [
@@ -1208,7 +1180,7 @@ async function checkMode(): Promise<void> {
           "--title", "Gitlink check", "--source", "fixture", "--json"], fx.work, fx.env, CALL_DEADLINE_MS);
         const repo = repository(fx);
         return { repo, observation: { status: result.status, stdout: mask(result.stdout, fx), stderr: mask(result.stderr, fx),
-          written: [...changes(before, snapshot(fx)), ...changes(repoBefore, repo).map(entry => `repo/${entry}`)],
+          written: [...writesSince(before, fx), ...changes(repoBefore, repo).map(entry => `repo/${entry}`)],
           ended: howEnded(result) } };
       };
       const crossed = call("sub/check.md", "subcheck");
@@ -1249,7 +1221,7 @@ async function checkMode(): Promise<void> {
       const workerEnd = callEnd(respawn);
       const respawned: Observation = { status: workerEnd.status, stdout: mask(respawn.stdout.toString(), fx),
         stderr: mask(respawn.stderr.toString(), fx),
-        written: changes(beforeWorker, snapshot(fx)).concat(changes(repoBeforeWorker, afterWorker).map(entry => `repo/${entry}`)),
+        written: writesSince(beforeWorker, fx).concat(changes(repoBeforeWorker, afterWorker).map(entry => `repo/${entry}`)),
         ended: howEnded({ ...workerEnd, deadline: CALL_DEADLINE_MS }) };
       // Every call is read on its own, so a file beneath the gitlink is named whether the refused create, the allowed
       // one or the worker wrote it, and a call that later removed what an earlier one left still leaves the name here.
@@ -1392,7 +1364,7 @@ for (let index = 0; index < WARMUP + RUNS; index++) {
   const run: Partial<Record<Variant, DriftSession>> = {};
   for (const variant of index % 2 === 0 ? VARIANTS : [...VARIANTS].reverse()) {
     const session = await runMcp(variant, fixtures[variant]).catch(error => fail("mcp",
-      { run: index, variant, sessions, mcpDrift: mcpDriftOf(mcpRuns) }, error instanceof Error ? error.message : String(error)));
+      { run: index, variant, sessions, mcpDrift: mcpDriftOf([...mcpRuns, run]) }, error instanceof Error ? error.message : String(error)));
     run[variant] = { key: sessionKey(session), written: session.written };
     if (index >= WARMUP) sessions[variant].push(session);
   }

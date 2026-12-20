@@ -5,8 +5,9 @@
 // scripts/aot-measure.ts imports this for its own run and for --merge, and test/aot-measure.test.ts imports the same
 // functions, so the evidence rules a test pins are the ones the run and the merge actually apply. Nothing here builds,
 // spawns or times anything, so it can be imported by `bun test` without starting a measurement.
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
 
 // #453's Design sets the floor: at least 15 timed runs per operation, so a receipt carries a distribution and not one
 // call. --merge holds a record to the same floor, so a short run cannot be published beside a compliant one.
@@ -217,6 +218,138 @@ export function maskText(text: string, substitutions: [string, string][]): strin
   return TIME_SHAPES.reduce((value, [shape, to]) => value.replace(shape, to), masked);
 }
 
+// A file below the bound is read as text and masked before hashing; past it, or when its bytes are not UTF-8, its bytes
+// are hashed in bounded chunks so neither a large file nor an invalid sequence has to be held whole.
+export const SNAPSHOT_TEXT_LIMIT = 4 * 1024 * 1024;
+const HASH_CHUNK = 1024 * 1024;
+export function digestBytes(path: string): string {
+  const hash = createHash("sha256"), chunk = Buffer.alloc(HASH_CHUNK), fd = openSync(path, "r");
+  try {
+    for (;;) {
+      const read = readSync(fd, chunk, 0, chunk.length, null);
+      if (read === 0) break;
+      hash.update(chunk.subarray(0, read));
+    }
+  } finally { closeSync(fd); }
+  return hash.digest("hex").slice(0, 16);
+}
+// The files under `roots`, keyed by their own path and valued by a digest of their masked text, with each directory in
+// `skip` left out. scripts/aot-measure.ts reads a fixture's vault and state through this before and after a call, and
+// `changes` masks the names only once the two snapshots have been compared.
+//
+// A key used to be the masked path, so two paths the mask joins (two receipts named by their time, say) shared one:
+// keeping the last digest let a rewrite of the other read as unchanged, sorting the digests let two files swap their
+// contents unseen, and keeping them in path order still let a pair that moved one name on read as unchanged.
+// a file nor a link is named by its kind from the directory entry and never opened, because opening a FIFO blocks until
+// a writer appears and a socket cannot be read at all, and skipping them hid a call that left one behind.
+export function snapshotTree(roots: readonly string[], skip: readonly string[], mask: (text: string) => string): Map<string, string> {
+  const seen = new Map<string, string>();
+  const add = (path: string, value: string) => { seen.set(path, value); };
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (skip.includes(path)) continue;
+        walk(path);
+      } else if (entry.isSymbolicLink()) add(path, "link:" + mask(readlinkSync(path)));
+      else if (!entry.isFile()) {
+        add(path, `special:${entry.isFIFO() ? "fifo" : entry.isSocket() ? "socket" : entry.isCharacterDevice() ? "char"
+          : entry.isBlockDevice() ? "block" : "other"}`);
+      } else {
+        // Past 4 MiB a file is hashed by its bytes instead of being masked, because masking megabytes of text is what
+        // the bound keeps out of every snapshot. It used to record the size alone, and a rewrite that kept the length read
+        // as unchanged; an unmasked hash can report a difference the mask would have absorbed, but it cannot hide one.
+        // The hash is read in bounded chunks, and a file below the bound that the strict decoder refuses is hashed by its
+        // bytes too: a replacement-character decode would report two different byte sequences as the same text.
+        let body: string | undefined;
+        if (statSync(path).size <= SNAPSHOT_TEXT_LIMIT) {
+          const text = decodeText(readFileSync(path));
+          if (text !== undefined) body = mask(text);
+        }
+        const digest = body === undefined ? digestBytes(path) : createHash("sha256").update(body).digest("hex").slice(0, 16);
+        add(path, body === undefined ? `unmasked:${digest}` : digest);
+      }
+    }
+  };
+  for (const root of roots) walk(root);
+  return seen;
+}
+
+// The commit a record names: the one the caller gave in AOT_MEASURE_COMMIT, or HEAD looked up by `lookup`. A failed
+// lookup is a problem the caller records rather than a throw, so --check still writes its receipt. A blank override is
+// a problem too: it read as a commit and passed the check that a record names one, and a lookup that could not start
+// (no git on PATH) threw past the handler that writes the receipt.
+export function commitLookup(given: string | undefined,
+  lookup: () => { status: number | null; signal?: string | number | null; deadline?: number; stdout: string; stderr: string }):
+  { commit?: string; problem?: string } {
+  if (given !== undefined) {
+    return given.trim() === ""
+      ? { problem: "AOT_MEASURE_COMMIT is set but blank; unset it to read HEAD, or set it to the commit the run measures" }
+      : { commit: given.trim() };
+  }
+  let result: ReturnType<typeof lookup>;
+  try { result = lookup(); } catch (error) {
+    return { problem: `git rev-parse HEAD could not start: ${error instanceof Error ? error.message : String(error)}; ` +
+      "put git on PATH, or set AOT_MEASURE_COMMIT to the commit the run measures" };
+  }
+  if (result.status !== 0) return { problem: `git rev-parse HEAD ${howEnded(result)}: ${result.stderr.trim() || "no stderr"}` };
+  // A wrapper can keep git's exit status and drop its output, and an empty commit read as a named one.
+  return result.stdout.trim() === ""
+    ? { problem: "git rev-parse HEAD exited 0 but printed no commit; set AOT_MEASURE_COMMIT to the commit the run measures" }
+    : { commit: result.stdout.trim() };
+}
+
+// What an MCP session may print on each stream, counted over the whole session: a server that printed without end grew
+// the buffers until the run ran out of memory. The count is of every byte read, not of the text still buffered, because
+// the reader consumes a line at a time and a buffer measure let complete frames stream past the bound; and it is taken
+// before decoding, because a count of decoded characters let multibyte output run to three times the bound. The answer
+// says the stream went past it, and the caller names that as the session's problem.
+export function streamBudget(limit: number): (stream: string, bytes: number) => boolean {
+  const read = new Map<string, number>();
+  return (stream, bytes) => {
+    const total = (read.get(stream) ?? 0) + bytes;
+    read.set(stream, total);
+    return total > limit;
+  };
+}
+
+// The UTC calendar day of an instant. The fixture runs with TZ=UTC, so this is the day src/writer.ts stamps a write with
+// (`localDate`); reading the runner's own zone instead compared one day against another wherever the two zones differ.
+export function calendarDay(now: Date): string {
+  return now.toISOString().slice(0, 10);
+}
+// A write is stamped with the calendar date and a summary such as `stats` can print it, so a pair of calls that straddles
+// UTC midnight can differ in that date alone. The date cannot be taken back out of a write's digest, so such a pair is
+// not observed again and judged on what the second look shows: the pair waits instead when midnight is nearer than
+// `margin` (the most the two calls can take), by the milliseconds this returns.
+export function rolloverWait(now: Date, margin: number): number {
+  const midnight = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
+  const left = midnight - now.getTime();
+  return left < margin ? left + 1_000 : 0;
+}
+// A pair that still crossed midnight keeps its observations, and a difference it shows names the crossing as a possible
+// cause with the step that settles it. A failure or difference is never replaced by a second observation.
+export function rolloverCause(before: Date, after: Date): string {
+  const from = calendarDay(before), to = calendarDay(after);
+  return from === to ? "" : `the pair ran from ${from} into ${to} (UTC), so a dated write or summary can differ by that ` +
+    "date alone; run --check again away from midnight";
+}
+
+// The environment every fixture call runs under: its own homes, a fixed path and locale, fixed Git identity and dates,
+// and the agent hosts' homes emptied, so the two arms differ only in which executable runs.
+export const FIXED_DATE = "2026-01-01T00:00:00Z";
+const SYSTEM_PATH = "/usr/bin:/bin";
+export function fixtureEnv(dirs: { home: string; state: string; amem: string; hub: string; tmp: string; bin: string }): Record<string, string> {
+  return {
+    HOME: dirs.home, VMEM_HOME: dirs.state, AMEM_HOME: dirs.amem, AGENTHUB_HOME: dirs.hub, TMPDIR: dirs.tmp,
+    PATH: `${dirs.bin}:${SYSTEM_PATH}`, LANG: "C", NO_COLOR: "1", CODEX_THREAD_ID: "aot-measure",
+    GIT_AUTHOR_NAME: "fixture", GIT_AUTHOR_EMAIL: "fixture@example.invalid", GIT_COMMITTER_NAME: "fixture",
+    GIT_COMMITTER_EMAIL: "fixture@example.invalid", GIT_AUTHOR_DATE: FIXED_DATE, GIT_COMMITTER_DATE: FIXED_DATE,
+    GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", TZ: "UTC",
+    CLAUDE_CONFIG_DIR: "", CODEX_HOME: "", KIMI_CODE_HOME: "", PI_CODING_AGENT_DIR: "",
+  };
+}
+
 // One rule for every MCP frame, whether it arrives while a call is pending or after stdin closes: a line is either a
 // response carrying a numeric id, or a notification naming a method with no result. A result that answers no id is a
 // frame this session never asked for, so a server printing one beside its answers is named instead of skipped.
@@ -296,10 +429,10 @@ export function callEnd(result: { exitCode: number | null; signalCode?: string |
 }
 
 /** What a later snapshot holds that an earlier one did not, or holds under a different digest, path by path. */
-export function changes(before: Map<string, string>, after: Map<string, string>): string[] {
+export function changes(before: Map<string, string>, after: Map<string, string>, name = (path: string) => path): string[] {
   const out: string[] = [];
-  for (const [path, hash] of after) if (before.get(path) !== hash) out.push(`${path}=${hash}`);
-  for (const path of before.keys()) if (!after.has(path)) out.push(`${path}=removed`);
+  for (const [path, hash] of after) if (before.get(path) !== hash) out.push(`${name(path)}=${hash}`);
+  for (const path of before.keys()) if (!after.has(path)) out.push(`${name(path)}=removed`);
   return out.sort();
 }
 
@@ -774,16 +907,22 @@ export function readPlatformRecord(name: string): PlatformRecord {
 // one and so is not among the sessions a record keeps. The reader in readPlatformRecord numbers stored sessions the same
 // way (stored index plus `warmup`), so the two read one numbering.
 export interface DriftSession { key: string; written: string[] }
-export function mcpDriftOf(runs: { jit: DriftSession; aot: DriftSession }[]): string[] {
+// A round may hold one arm only: the failure receipt is written from the rounds so far, and the round the second arm
+// failed in still carries what its first arm drifted or wrote. Two arms are compared only when both were observed.
+export function mcpDriftOf(runs: Partial<Record<"jit" | "aot", DriftSession>>[]): string[] {
   const lines: string[] = [], reference: Partial<Record<"jit" | "aot", string>> = {};
   runs.forEach((run, index) => {
     for (const variant of ["jit", "aot"] as const) {
-      const { key, written } = run[variant];
+      const session = run[variant];
+      if (session === undefined) continue;
+      const { key, written } = session;
       reference[variant] ??= key;
       if (reference[variant] !== key) lines.push(`mcp ${variant} run ${String(index)} drifted`);
       if (written.length) lines.push(`mcp ${variant} run ${String(index)} wrote ${written.join(",")}`);
     }
-    if (run.jit.key !== run.aot.key) lines.push(`mcp run ${String(index)}: jit and aot stdout differ`);
+    if (run.jit !== undefined && run.aot !== undefined && run.jit.key !== run.aot.key) {
+      lines.push(`mcp run ${String(index)}: jit and aot stdout differ`);
+    }
   });
   return lines;
 }

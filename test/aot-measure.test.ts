@@ -1,11 +1,12 @@
 import { afterAll, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   ASSUMPTION_IDS, EQUIVALENCE_NAMES, MCP_CALLS, MCP_SEARCH_LIMIT, MCP_WARMUP, MIN_RUNS, TIMED_OPS, assumptionOutcome,
-  callEnd, changes, classifyCheck, decodeText, derive, frameProblem, howEnded, initializeProblem, maskText, mergeRecords,
-  mcpDriftOf, readPlatformRecord, searchBasis,
+  calendarDay, callEnd, changes, classifyCheck, commitLookup, decodeText, derive, fixtureEnv, frameProblem,
+  howEnded, initializeProblem, maskText, mergeRecords, mcpDriftOf, readPlatformRecord, rolloverCause, rolloverWait,
+  searchBasis, snapshotTree, streamBudget,
   type CheckFinding, type Probes, type Sample, type SessionMetric,
 } from "../scripts/aot-record.ts";
 
@@ -652,4 +653,76 @@ test("a response frame carries only an id and a result or an error, and a notifi
   expect(frameProblem('{"jsonrpc":"2.0","id":2,"error":{"code":-32601,"message":"no"}}')).toBeUndefined();
   expect(frameProblem('{"jsonrpc":"2.0","method":"notifications/x","params":[]}'))
     .toBe('names "notifications/x" and carries params that are not an object');
+});
+
+test("a snapshot records a FIFO by its kind without opening it, and compares paths a mask joins by their own names", () => {
+  const root = mkdtempSync(join(dir, "snapshot-"));
+  // Opening a FIFO for its digest blocks until a writer appears, so the walk has to name it from the directory entry.
+  const fifo = Bun.spawnSync(["mkfifo", join(root, "pipe")]);
+  expect(fifo.exitCode).toBe(0);
+  const named = (path: string) => maskText(path, [[root, "<ROOT>"]]), body = (text: string) => text;
+  const shot = () => snapshotTree([root], [], body);
+  const [a, b, c] = ["2026-01-01T00:00:00Z.md", "2026-01-02T00:00:00Z.md", "2026-01-03T00:00:00Z.md"].map(name => join(root, name));
+  expect(shot().get(join(root, "pipe"))).toBe("special:fifo");
+  writeFileSync(a!, "first"); writeFileSync(b!, "second");
+  const files = shot();
+  // The three names mask to one, and each file is still compared with itself: a rewrite of either is a change, a swap
+  // changes both, and moving the pair one name on rewrites the middle file as well as removing one and adding one.
+  writeFileSync(a!, "rewritten");
+  expect(changes(files, shot(), named)).toEqual([expect.stringMatching(/^<ROOT>\/<TIME>\.md=/)]);
+  writeFileSync(a!, "second"); writeFileSync(b!, "first");
+  expect(changes(files, shot(), named)).toHaveLength(2);
+  rmSync(a!); writeFileSync(b!, "first"); writeFileSync(c!, "second");
+  expect(changes(files, shot(), named)).toHaveLength(3);
+  // One link whose target holds a comma is not two links.
+  const links = mkdtempSync(join(dir, "links-"));
+  symlinkSync("a,link:b", join(links, "2026-01-01T00:00:00Z.md"));
+  const one = snapshotTree([links], [], body);
+  rmSync(join(links, "2026-01-01T00:00:00Z.md"));
+  symlinkSync("a", join(links, "2026-01-01T00:00:00Z.md")); symlinkSync("b", join(links, "2026-01-02T00:00:00Z.md"));
+  expect(changes(one, snapshotTree([links], [], body))).toHaveLength(2);
+});
+
+test("the commit a record names is never blank, and a lookup that cannot start is a problem, not a throw", () => {
+  const head = { status: 0, stdout: "abc1234\n", stderr: "" };
+  expect(commitLookup(undefined, () => head)).toEqual({ commit: "abc1234" });
+  expect(commitLookup("def5678", () => head)).toEqual({ commit: "def5678" });
+  // A lookup that exits 0 and prints nothing named no commit, and a blank one read as named.
+  expect(commitLookup(undefined, () => ({ status: 0, stdout: " \n", stderr: "" })).problem)
+    .toMatch(/exited 0 but printed no commit/);
+  expect(commitLookup("", () => head).problem).toMatch(/AOT_MEASURE_COMMIT is set but blank/);
+  expect(commitLookup("  ", () => head).commit).toBeUndefined();
+  const thrown = commitLookup(undefined, () => { throw new Error("spawn git ENOENT"); });
+  expect(thrown.commit).toBeUndefined();
+  expect(thrown.problem).toMatch(/could not start: spawn git ENOENT/);
+});
+
+test("what an MCP session prints is counted in bytes over the session, not over what is still buffered", () => {
+  const budget = streamBudget(8);
+  expect(budget("stdout", 4)).toBe(false);
+  // The reader consumed those lines, so the buffer is empty again; the session has still printed four bytes.
+  expect(budget("stdout", 4)).toBe(false);
+  expect(budget("stdout", 1)).toBe(true);
+  // Each stream has its own count, and it is charged the bytes read: three characters of Hangul are nine of them.
+  expect(budget("stderr", new TextEncoder().encode("가나다").byteLength)).toBe(true);
+});
+
+test("a pair near midnight waits past it, and one that crossed keeps its difference with the crossing named", () => {
+  // The fixture runs in UTC, so the day the writer stamps and the day the guard reads are the same one.
+  expect(fixtureEnv({ home: "h", state: "s", amem: "a", hub: "u", tmp: "t", bin: "b" }).TZ).toBe("UTC");
+  expect(calendarDay(new Date("2026-03-04T23:59:59Z"))).toBe("2026-03-04");
+  expect(rolloverWait(new Date("2026-03-04T12:00:00Z"), 120_000)).toBe(0);
+  expect(rolloverWait(new Date("2026-03-04T23:59:00Z"), 120_000)).toBe(61_000);
+  expect(rolloverWait(new Date("2026-03-04T23:58:00Z"), 120_000)).toBe(0);
+  expect(rolloverCause(new Date("2026-03-04T23:59:59Z"), new Date("2026-03-04T23:59:59.500Z"))).toBe("");
+  expect(rolloverCause(new Date("2026-03-04T23:59:59Z"), new Date("2026-03-05T00:00:01Z")))
+    .toMatch(/ran from 2026-03-04 into 2026-03-05 \(UTC\).*run --check again away from midnight/);
+});
+
+test("a round that failed on its second arm still reports what its first arm drifted or wrote", () => {
+  // The failure receipt is written from the rounds so far; a round cut short by the second arm's failure used to be left
+  // out, and the first arm's drift or write went with it.
+  const same = { key: "k", written: [] };
+  expect(mcpDriftOf([{ jit: same, aot: same }, { jit: { key: "other", written: ["notes/a.md=1"] } }]))
+    .toEqual(["mcp jit run 1 drifted", "mcp jit run 1 wrote notes/a.md=1"]);
 });
