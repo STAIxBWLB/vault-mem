@@ -1,12 +1,12 @@
 import { afterAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   ASSUMPTION_IDS, EQUIVALENCE_NAMES, MCP_CALLS, MCP_SEARCH_LIMIT, MCP_WARMUP, MIN_RUNS, TIMED_OPS, assumptionOutcome,
-  appendBounded, calendarDay, callEnd, changes, classifyCheck, commitLookup, decodeText, derive, fixtureEnv, frameProblem,
-  howEnded, initializeProblem, maskText, mergeRecords, mcpDriftOf, readPlatformRecord, restoreNote, retryAfterRollover,
-  searchBasis, snapshotTree,
+  calendarDay, callEnd, changes, classifyCheck, commitLookup, decodeText, derive, fixtureEnv, frameProblem,
+  howEnded, initializeProblem, maskText, mergeRecords, mcpDriftOf, readPlatformRecord, rolloverCause, rolloverWait,
+  searchBasis, snapshotTree, streamBudget,
   type CheckFinding, type Probes, type Sample, type SessionMetric,
 } from "../scripts/aot-record.ts";
 
@@ -670,6 +670,11 @@ test("a snapshot records a FIFO by its kind without opening it, and two paths on
   writeFileSync(join(root, "2026-01-01T00:00:00Z.md"), "rewritten");
   const after = snapshotTree([root], [], text => maskText(text, [[root, "<ROOT>"]]));
   expect(changes(files, after)).toHaveLength(1);
+  // Swapping the two files' contents changes which path holds which digest, and that is a change too.
+  writeFileSync(join(root, "2026-01-01T00:00:00Z.md"), "second");
+  writeFileSync(join(root, "2026-01-02T00:00:00Z.md"), "rewritten");
+  const swapped = snapshotTree([root], [], text => maskText(text, [[root, "<ROOT>"]]));
+  expect(changes(after, swapped)).toHaveLength(1);
 });
 
 test("the commit a record names is never blank, and a lookup that cannot start is a problem, not a throw", () => {
@@ -683,43 +688,26 @@ test("the commit a record names is never blank, and a lookup that cannot start i
   expect(thrown.problem).toMatch(/could not start: spawn git ENOENT/);
 });
 
-test("what an MCP session prints is held to a bound and reports that it was clipped", () => {
-  expect(appendBounded("ab", "cd", 8)).toEqual({ text: "abcd", over: false });
-  expect(appendBounded("abcd", "efghij", 8)).toEqual({ text: "abcdefgh", over: true });
-  expect(appendBounded("abcdefgh", "i", 8)).toEqual({ text: "abcdefgh", over: true });
+test("what an MCP session prints is counted over the session, not over what is still buffered", () => {
+  const budget = streamBudget(8);
+  expect(budget("stdout", "", "abcd")).toEqual({ text: "abcd", over: false });
+  // The reader consumed those lines, so the buffer is empty again; the session has still printed four characters.
+  expect(budget("stdout", "", "efgh")).toEqual({ text: "efgh", over: false });
+  expect(budget("stdout", "", "ij")).toEqual({ text: "", over: true });
+  // Each stream has its own count.
+  expect(budget("stderr", "", "abcdefghij")).toEqual({ text: "abcdefgh", over: true });
 });
 
-test("a pair that crossed midnight is observed again only when the calendar date is its one difference", () => {
+test("a pair near midnight waits past it, and one that crossed keeps its difference with the crossing named", () => {
   // The fixture runs in UTC, so the day the writer stamps and the day the guard reads are the same one.
   expect(fixtureEnv({ home: "h", state: "s", amem: "a", hub: "u", tmp: "t", bin: "b" }).TZ).toBe("UTC");
   expect(calendarDay(new Date("2026-03-04T23:59:59Z"))).toBe("2026-03-04");
-  const before = new Date("2026-03-04T23:59:59Z"), after = new Date("2026-03-05T00:00:01Z");
-  const arm = (stdout: string, written: string[], status = 0) => ({ status, stdout, stderr: "", written });
-  const dated = arm('{"updated":"2026-03-04"}', ["notes/a.md=1111"]), next = arm('{"updated":"2026-03-05"}', ["notes/a.md=2222"]);
-  expect(retryAfterRollover(before, after, dated, next)).toBe(true);
-  // Same day, a failed arm, a different set of files or a difference beside the date is kept as the row's evidence.
-  expect(retryAfterRollover(before, new Date("2026-03-04T23:59:59.500Z"), dated, next)).toBe(false);
-  expect(retryAfterRollover(before, after, dated, arm(next.stdout, next.written, 1))).toBe(false);
-  expect(retryAfterRollover(before, after, dated, arm(next.stdout, ["notes/b.md=2222"]))).toBe(false);
-  expect(retryAfterRollover(before, after, dated, arm('{"updated":"2026-03-05","extra":1}', next.written))).toBe(false);
-  // A pair that agrees needs no second observation, and the rule is the call's output, not its name: stats dates too.
-  expect(retryAfterRollover(before, after, dated, dated)).toBe(false);
-});
-
-test("a note is put back only through a regular file the fixture still holds", () => {
-  const root = mkdtempSync(join(dir, "restore-"));
-  const note = join(root, "note.md"), outside = join(root, "outside.md");
-  writeFileSync(note, "patched"); writeFileSync(outside, "kept");
-  expect(restoreNote(note, "original")).toBeUndefined();
-  expect(readFileSync(note, "utf8")).toBe("original");
-  // A call that swapped the note for a link would have the restore write through it, out of the note's place.
-  rmSync(note); symlinkSync(outside, note);
-  expect(restoreNote(note, "original")).toMatch(/symbolic link/);
-  expect(readFileSync(outside, "utf8")).toBe("kept");
-  rmSync(note); mkdirSync(note);
-  expect(restoreNote(note, "original")).toMatch(/not a regular file/);
-  rmSync(note, { recursive: true });
-  expect(restoreNote(note, "original")).toMatch(/no longer exists/);
+  expect(rolloverWait(new Date("2026-03-04T12:00:00Z"), 120_000)).toBe(0);
+  expect(rolloverWait(new Date("2026-03-04T23:59:00Z"), 120_000)).toBe(61_000);
+  expect(rolloverWait(new Date("2026-03-04T23:58:00Z"), 120_000)).toBe(0);
+  expect(rolloverCause(new Date("2026-03-04T23:59:59Z"), new Date("2026-03-04T23:59:59.500Z"))).toBe("");
+  expect(rolloverCause(new Date("2026-03-04T23:59:59Z"), new Date("2026-03-05T00:00:01Z")))
+    .toMatch(/ran from 2026-03-04 into 2026-03-05 \(UTC\).*run --check again away from midnight/);
 });
 
 test("a round that failed on its second arm still reports what its first arm drifted or wrote", () => {

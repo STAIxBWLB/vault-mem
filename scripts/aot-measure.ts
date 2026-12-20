@@ -21,8 +21,8 @@ import { join, resolve } from "node:path";
 import { ASSUMPTION_IDS, EQUIVALENCE_CALLS, GATED_OPS, GATE_VERDICT_OPS, MCP_CALLS, MCP_SEARCH_LIMIT, MCP_WARMUP,
   MIN_RUNS, TIMED_OPS, assumptionOutcome, blankCheckOutput, callEnd, changes, classifyCheck, decodeText, derive, frameProblem,
   howEnded, initializeProblem, maskText, mergeRecords, pct, readPlatformRecord,
-  FIXED_DATE, SNAPSHOT_TEXT_LIMIT, appendBounded, commitLookup, digestBytes, fixtureEnv, mcpDriftOf, restoreNote,
-  retryAfterRollover, snapshotTree, type CheckFinding, type DriftSession, type PlatformRecord, type Probes, type Sample } from "./aot-record.ts";
+  FIXED_DATE, SNAPSHOT_TEXT_LIMIT, commitLookup, digestBytes, fixtureEnv, mcpDriftOf, rolloverCause, rolloverWait,
+  snapshotTree, streamBudget, type CheckFinding, type DriftSession, type PlatformRecord, type Probes, type Sample } from "./aot-record.ts";
 
 const USAGE = ["usage:", "  bun scripts/aot-measure.ts [--runs N] [--warmup N] [--out FILE.json] [--keep-stage]",
   "  bun scripts/aot-measure.ts --probes --out FILE.json",
@@ -665,9 +665,9 @@ async function mcpToolsList(variant: Variant, fx: Fixture): Promise<{ status: nu
   const errorReader = proc.stderr.getReader(), errorDecoder = new TextDecoder();
   // Every stream is held to MCP_STREAM_LIMIT: a server that printed without end grew these buffers until the run ran out
   // of memory. Past the bound the session is killed, and the clipping is named as its problem instead of compared.
-  const clipped: string[] = [];
+  const clipped: string[] = [], budget = streamBudget(MCP_STREAM_LIMIT);
   const bounded = (stream: string, text: string, chunk: string): string => {
-    const next = appendBounded(text, chunk, MCP_STREAM_LIMIT);
+    const next = budget(stream, text, chunk);
     if (next.over && !clipped.includes(stream)) {
       clipped.push(stream);
       proc.kill("SIGKILL");
@@ -895,27 +895,16 @@ async function checkMode(): Promise<void> {
     verdict(`${noteRel} is a regular file in both fixtures before the patch`, unreadable.length === 0, unreadable.join("; "));
     // src/writer.ts stamps every authored write with the calendar date (`stampContentChanges` takes it from
     // `localDate`, and the fixture runs in UTC), and a summary such as `stats` can print it, so a pair of calls that
-    // straddles midnight can differ in that date alone: each arm still reports its own day. The day is read around the
-    // pair, and a pair whose one difference is that date (`retryAfterRollover`) is observed once more, the patch after its
-    // note is put back from the text read before the calls. A failure or any other difference stays the row's evidence,
-    // and a rollover that cannot be retried is named as the row's cause.
+    // straddles midnight can differ in that date alone. A pair that would start nearer midnight than its two calls can
+    // take waits past it (`rolloverWait`), and one that still crosses keeps what it showed: a difference names the
+    // crossing as a possible cause (`rolloverCause`) and fails the row, because a second look cannot prove the first one's
+    // difference was the date and would replace a failure with whatever the second calls did.
     for (const args of EQUIVALENCE_CALLS) {
+      const wait = rolloverWait(new Date(), 2 * CALL_DEADLINE_MS);
+      if (wait > 0) Bun.sleepSync(wait);
       const started = new Date();
-      let rollover = "";
-      let jit = observe("jit", args), aot = observe("aot", args);
-      if (retryAfterRollover(started, new Date(), jit, aot)) {
-        const unrestored = args[0] !== "patch" ? [] : VARIANTS.flatMap(variant => {
-          const original = noteBefore[variant];
-          if (original === undefined) return [`${variant} held no ${noteRel} to restore`];
-          const problem = restoreNote(noteFile(variant), original);
-          return problem === undefined ? [] : [`${variant}'s ${problem}`];
-        });
-        if (unrestored.length > 0) {
-          rollover = `the pair crossed midnight and ${unrestored.join(" and ")}`;
-        } else {
-          jit = observe("jit", args); aot = observe("aot", args);
-        }
-      }
+      const jit = observe("jit", args), aot = observe("aot", args);
+      const rollover = differences(jit, aot).length === 0 ? "" : rolloverCause(started, new Date());
       observed.set(args.join(" "), { jit, aot });
       const detail = [describeDifference(jit, aot), rollover].filter(part => part !== "").join("; ");
       verdict(args.join(" "), differences(jit, aot).length === 0, detail);

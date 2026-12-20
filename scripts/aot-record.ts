@@ -6,7 +6,7 @@
 // functions, so the evidence rules a test pins are the ones the run and the merge actually apply. Nothing here builds,
 // spawns or times anything, so it can be imported by `bun test` without starting a measurement.
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 // #453's Design sets the floor: at least 15 timed runs per operation, so a receipt carries a distribution and not one
@@ -237,14 +237,15 @@ export function digestBytes(path: string): string {
 // in `skip` left out. scripts/aot-measure.ts reads a fixture's vault and state through this before and after a call.
 //
 // Two paths the mask joins (two receipts named by their time, say) share one key, and the key keeps every digest it was
-// given, sorted: keeping the last one let a rewrite of the other read as unchanged. An entry that is neither a directory,
+// given in the order of the paths it masked: keeping the last one let a rewrite of the other read as unchanged, and
+// sorting the digests let two such files swap their contents unseen. An entry that is neither a directory,
 // a file nor a link is named by its kind from the directory entry and never opened, because opening a FIFO blocks until
 // a writer appears and a socket cannot be read at all, and skipping them hid a call that left one behind.
 export function snapshotTree(roots: readonly string[], skip: readonly string[], mask: (text: string) => string): Map<string, string> {
-  const seen = new Map<string, string[]>();
+  const seen = new Map<string, [string, string][]>();
   const add = (path: string, value: string) => {
     const key = mask(path), values = seen.get(key);
-    if (values === undefined) seen.set(key, [value]); else values.push(value);
+    if (values === undefined) seen.set(key, [[path, value]]); else values.push([path, value]);
   };
   const walk = (dir: string) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -273,7 +274,8 @@ export function snapshotTree(roots: readonly string[], skip: readonly string[], 
     }
   };
   for (const root of roots) walk(root);
-  return new Map([...seen].map(([key, values]) => [key, values.sort().join(",")]));
+  return new Map([...seen].map(([key, values]) => [key,
+    values.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, value]) => value).join(",")]));
 }
 
 // The commit a record names: the one the caller gave in AOT_MEASURE_COMMIT, or HEAD looked up by `lookup`. A failed
@@ -298,12 +300,18 @@ export function commitLookup(given: string | undefined,
     : { problem: `git rev-parse HEAD ${howEnded(result)}: ${result.stderr.trim() || "no stderr"}` };
 }
 
-// One read appended to what an MCP session has printed so far on a stream, held to `limit` characters: a server that
-// printed without end grew the buffer until the run ran out of memory. `over` says the text was clipped, and the caller
-// names that as the session's problem.
-export function appendBounded(text: string, chunk: string, limit: number): { text: string; over: boolean } {
-  if (text.length + chunk.length <= limit) return { text: text + chunk, over: false };
-  return { text: (text + chunk).slice(0, limit), over: true };
+// What an MCP session may print on each stream, counted over the whole session: a server that printed without end grew
+// the buffers until the run ran out of memory. The count is of every character read, not of the text still buffered,
+// because the reader consumes a line at a time and a buffer measure let complete frames stream past the bound. `over`
+// says the stream went past it, and the caller names that as the session's problem.
+export function streamBudget(limit: number): (stream: string, text: string, chunk: string) => { text: string; over: boolean } {
+  const read = new Map<string, number>();
+  return (stream, text, chunk) => {
+    const before = read.get(stream) ?? 0, total = before + chunk.length;
+    read.set(stream, total);
+    if (total <= limit) return { text: text + chunk, over: false };
+    return { text: text + chunk.slice(0, Math.max(0, limit - before)), over: true };
+  };
 }
 
 // The UTC calendar day of an instant. The fixture runs with TZ=UTC, so this is the day src/writer.ts stamps a write with
@@ -311,32 +319,21 @@ export function appendBounded(text: string, chunk: string, limit: number): { tex
 export function calendarDay(now: Date): string {
   return now.toISOString().slice(0, 10);
 }
-const CALENDAR_DATE = /\d{4}-\d\d-\d\d/g;
-type Observed = { status: number | null; stdout: string; stderr: string; written: string[] };
-// Whether a pair of calls that ran from `before` to `after` is observed once more. A write is stamped with the calendar
-// date and a summary such as `stats` can print it, so a pair that straddles midnight can differ in that date alone. The
-// pair is retried only when that is all it shows: the day changed between the calls, both exited 0, both changed the same
-// set of files, and their output is equal once calendar dates are masked; a write's digest cannot be unmasked, so its
-// path stands for it. A failure or any other difference is kept as the row's evidence instead of being observed away,
-// where the old rule retried every patch pair that crossed midnight whatever it had shown.
-export function retryAfterRollover(before: Date, after: Date, jit: Observed, aot: Observed): boolean {
-  if (calendarDay(before) === calendarDay(after) || jit.status !== 0 || aot.status !== 0) return false;
-  const paths = (written: string[]) => written.map(entry => entry.slice(0, entry.lastIndexOf("="))).join("\n");
-  const undated = (text: string) => text.replace(CALENDAR_DATE, "<DATE>");
-  const differs = jit.stdout !== aot.stdout || jit.stderr !== aot.stderr || jit.written.join("\n") !== aot.written.join("\n");
-  return differs && paths(jit.written) === paths(aot.written) &&
-    undated(jit.stdout) === undated(aot.stdout) && undated(jit.stderr) === undated(aot.stderr);
+// A write is stamped with the calendar date and a summary such as `stats` can print it, so a pair of calls that straddles
+// UTC midnight can differ in that date alone. The date cannot be taken back out of a write's digest, so such a pair is
+// not observed again and judged on what the second look shows: the pair waits instead when midnight is nearer than
+// `margin` (the most the two calls can take), by the milliseconds this returns.
+export function rolloverWait(now: Date, margin: number): number {
+  const midnight = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
+  const left = midnight - now.getTime();
+  return left < margin ? left + 1_000 : 0;
 }
-// Puts a note back to the text it held before a call, so the call can be observed again on the same fixture. The path is
-// read with lstat first, as it was before the call: a call that replaced the note with a link would have the restore
-// write through the link to wherever it points. The returned text is the problem, and nothing is written then.
-export function restoreNote(path: string, text: string): string | undefined {
-  let entry: ReturnType<typeof lstatSync>;
-  try { entry = lstatSync(path); } catch { return `${path} no longer exists, so it was not restored`; }
-  if (entry.isSymbolicLink()) return `${path} is a symbolic link, so it was not restored through it`;
-  if (!entry.isFile()) return `${path} is not a regular file, so it was not restored`;
-  writeFileSync(path, text);
-  return undefined;
+// A pair that still crossed midnight keeps its observations, and a difference it shows names the crossing as a possible
+// cause with the step that settles it. A failure or difference is never replaced by a second observation.
+export function rolloverCause(before: Date, after: Date): string {
+  const from = calendarDay(before), to = calendarDay(after);
+  return from === to ? "" : `the pair ran from ${from} into ${to} (UTC), so a dated write or summary can differ by that ` +
+    "date alone; run --check again away from midnight";
 }
 
 // The environment every fixture call runs under: its own homes, a fixed path and locale, fixed Git identity and dates,
