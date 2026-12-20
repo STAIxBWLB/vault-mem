@@ -721,3 +721,11 @@ test("a note is put back only through a regular file the fixture still holds", (
   rmSync(note, { recursive: true });
   expect(restoreNote(note, "original")).toMatch(/no longer exists/);
 });
+
+test("a round that failed on its second arm still reports what its first arm drifted or wrote", () => {
+  // The failure receipt is written from the rounds so far; a round cut short by the second arm's failure used to be left
+  // out, and the first arm's drift or write went with it.
+  const same = { key: "k", written: [] };
+  expect(mcpDriftOf([{ jit: same, aot: same }, { jit: { key: "other", written: ["notes/a.md=1"] } }]))
+    .toEqual(["mcp jit run 1 drifted", "mcp jit run 1 wrote notes/a.md=1"]);
+});

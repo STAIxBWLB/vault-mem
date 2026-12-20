@@ -911,16 +911,22 @@ export function readPlatformRecord(name: string): PlatformRecord {
 // one and so is not among the sessions a record keeps. The reader in readPlatformRecord numbers stored sessions the same
 // way (stored index plus `warmup`), so the two read one numbering.
 export interface DriftSession { key: string; written: string[] }
-export function mcpDriftOf(runs: { jit: DriftSession; aot: DriftSession }[]): string[] {
+// A round may hold one arm only: the failure receipt is written from the rounds so far, and the round the second arm
+// failed in still carries what its first arm drifted or wrote. Two arms are compared only when both were observed.
+export function mcpDriftOf(runs: Partial<Record<"jit" | "aot", DriftSession>>[]): string[] {
   const lines: string[] = [], reference: Partial<Record<"jit" | "aot", string>> = {};
   runs.forEach((run, index) => {
     for (const variant of ["jit", "aot"] as const) {
-      const { key, written } = run[variant];
+      const session = run[variant];
+      if (session === undefined) continue;
+      const { key, written } = session;
       reference[variant] ??= key;
       if (reference[variant] !== key) lines.push(`mcp ${variant} run ${String(index)} drifted`);
       if (written.length) lines.push(`mcp ${variant} run ${String(index)} wrote ${written.join(",")}`);
     }
-    if (run.jit.key !== run.aot.key) lines.push(`mcp run ${String(index)}: jit and aot stdout differ`);
+    if (run.jit !== undefined && run.aot !== undefined && run.jit.key !== run.aot.key) {
+      lines.push(`mcp run ${String(index)}: jit and aot stdout differ`);
+    }
   });
   return lines;
 }

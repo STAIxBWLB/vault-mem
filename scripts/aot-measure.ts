@@ -1361,7 +1361,7 @@ for (let index = 0; index < WARMUP + RUNS; index++) {
   const run: Partial<Record<Variant, DriftSession>> = {};
   for (const variant of index % 2 === 0 ? VARIANTS : [...VARIANTS].reverse()) {
     const session = await runMcp(variant, fixtures[variant]).catch(error => fail("mcp",
-      { run: index, variant, sessions, mcpDrift: mcpDriftOf(mcpRuns) }, error instanceof Error ? error.message : String(error)));
+      { run: index, variant, sessions, mcpDrift: mcpDriftOf([...mcpRuns, run]) }, error instanceof Error ? error.message : String(error)));
     run[variant] = { key: sessionKey(session), written: session.written };
     if (index >= WARMUP) sessions[variant].push(session);
   }
