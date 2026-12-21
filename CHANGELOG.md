@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.26.2] - 2026-12-22
+
+- The compiled executable bundles agent-mem 0.65.0, the newest version the npm installation resolves; 0.26.1 bundled 0.64.1 (#478, #480). Host API 1 and the curated index format are unchanged. agent-mem 0.65.0 shortens the default capture retention to 45 days for authored rows and 14 days for tool events; its writers and `amem gc` apply that to the shared capture store whichever version vmem bundles, so once older rows are evicted `vmem skills mine --days` beyond those windows finds fewer capture records.
+
 ## [0.26.1] - 2026-12-20
 
 - The compiled executable bundles agent-mem 0.64.1, the version the npm installation resolves; 0.26.0's compiled build bundled 0.44.0 from a stale lockfile (#469).
