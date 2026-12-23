@@ -26,7 +26,7 @@
 
     "@staix/agent-hosts": ["@staix/agent-hosts@0.7.0", "", {}, "sha512-cJjDGolr9oln9Ot52ljQlo7OM/1tmN+coFv67cih5yGLYvJcgkzVfUiXkcgffIswwxfLdvqOfkCVD4Zep8uLcg=="],
 
-    "@staix/agent-mem": ["@staix/agent-mem@0.65.0", "", { "dependencies": { "@staix/cli-output": "0.1.6", "@staix/mcp-stdio": "1.2.1" }, "bin": { "amem": "bin/amem.js" } }, "sha512-qFxDrlUjsPHCmGUB2g5QF6ruteD3zeSQMIYnPp3+Yb0EtAL8ByTtdbd4b8rCp4aiM6wDlookrjTs3pyoLomkww=="],
+    "@staix/agent-mem": ["@staix/agent-mem@0.66.0", "", { "dependencies": { "@staix/cli-output": "0.1.6", "@staix/mcp-stdio": "1.2.1" }, "bin": { "amem": "bin/amem.js" } }, "sha512-dMbCioqvXOtdnR0622norBJv2AaaDnHLkuGcEHAmLCa+u3WHDuXhDHe0ZcKM3UjuYnVxrxwXybGd8lny2ORHhw=="],
 
     "@staix/cli-output": ["@staix/cli-output@0.1.6", "", {}, "sha512-K6A1plpFQIeZigtCTevbOJwWYJpn4UjP6XhDFqbrXwK3DMejZA3s5skxLDzorkqDv5t45KpbwkLoznK8HiKuUA=="],
 
