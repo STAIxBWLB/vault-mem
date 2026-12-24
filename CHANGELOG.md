@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [0.26.4] - 2026-12-24
+
+- The compiled executable bundles agent-mem 0.67.0, the newest version the npm installation resolves; 0.26.3 bundled 0.66.0 (#484, #485). It fixes a refusal in the 0.26.3 executable: when `settings.json` in the memory home held a key added in agent-mem 0.67.0, such as `ui.undo_ms`, listing promotion candidates and mining a home with a curated store were refused. Unknown settings keys no longer cause a refusal. With an invalid `settings.json`, those reads still refuse and name what to fix; curated lookup by id and mining a home that holds only captures are unaffected, as in 0.26.3. Host API 1 and the curated index format are unchanged.
+
 ## [0.26.3] - 2026-12-23
 
 - The compiled executable bundles agent-mem 0.66.0, the newest version the npm installation resolves; 0.26.2 bundled 0.65.0 (#481, #482). Host API 1 and the curated index format are unchanged. agent-mem 0.66.0 reads an optional `settings.json` in the memory home. If that file is invalid, vmem reads that open a curated amem store now refuse and name what to fix; curated lookup by id and mining a home that holds only captures return the same result as before.
