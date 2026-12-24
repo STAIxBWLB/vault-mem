@@ -28,7 +28,7 @@
       ]
     },
     "docs/release-readiness.md": {
-      "verifiedAgainst": "d2bb408075efadf9fa6e098878b0e367e3382877",
+      "verifiedAgainst": "0cd436d092ffe083436c68c096da1d231c3d8c4d",
       "paths": [
         "scripts/release-evidence.ts",
         "scripts/release-performance.ts",
@@ -42,7 +42,7 @@
       ]
     },
     "docs/release-workflow.md": {
-      "verifiedAgainst": "d2bb408075efadf9fa6e098878b0e367e3382877",
+      "verifiedAgainst": "0cd436d092ffe083436c68c096da1d231c3d8c4d",
       "paths": [
         ".github/workflows/release.yml",
         "scripts/release-tag.ts",
