@@ -173,7 +173,7 @@ export async function promoteFromAmem(home: string, request: PromoteRequest, opt
       if (request.fingerprint !== fingerprint) return { ...result, ok: false, issues: [issue("V09", "stale or missing preview fingerprint")] };
       if (linked === existing) return { ...result, applied: false };
       try { await seam.recordLink(request.id, existing); } catch (error) {
-        return { ...result, ok: false, issues: [issue("LINK", `the agent-mem link was not recorded (${reason(error)}); no note was changed; preview again before retrying`)] };
+        return { ...result, ok: false, issues: [issue("LINK", `the agent-mem link was not recorded (${reason(error)}); no note was changed; rerun the same confirm, or preview again if it is refused`)] };
       }
       return { ...result, applied: true, linked: existing };
     }

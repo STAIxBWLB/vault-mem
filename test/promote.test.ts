@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 // Test-only: the fixture authors entries through agent-mem's own store; src/ reaches the root only via the seam.
-import { MemoryStore, migrate } from "@staix/agent-mem";
+import { MemoryStore, migrate, migrateShards } from "@staix/agent-mem";
 import { addVault } from "../src/registry.ts";
 import { draftNote, promoteFromAmem, listPromotionCandidates, type SeamFactory } from "../src/promote.ts";
 import { openAmem } from "../src/amem/seam.ts";
@@ -22,7 +22,7 @@ const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 const project = "github.com/synthetic/promo-lab";
 const lesson = { op: "note" as const, project, scope: "project" as const, tier: "long" as const, kind: "decision" as const, peer: "person", title: "Prefer explicit generation witnesses", text: "Explicit generation witnesses keep immutable identity stable across rebuilds.", about: ["path:src/storage.ts"], source: "person" as const };
-async function fixture(options: { generation?: boolean } = {}) {
+async function fixture(options: { generation?: boolean; sharded?: boolean } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "vmem-promote-"))); roots.push(root);
   const memoryDir = join(root, "memory"), home = join(root, "state"), vault = join(root, "vault");
   mkdirSync(join(vault, "notes"), { recursive: true });
@@ -34,6 +34,7 @@ async function fixture(options: { generation?: boolean } = {}) {
   const pending = store.note({ ...lesson, tier: "short", title: "Pending lesson", text: "A synthetic lesson that has not reached the long tier." });
   store.close();
   if (options.generation !== false) await migrate({ memoryDir, mode: "apply", generation: "b".repeat(32), authorizedPerson: true, tty: true });
+  if (options.sharded) await migrateShards({ memoryDir, mode: "apply", authorizedPerson: true, tty: true });
   const env = { AMEM_HOME: memoryDir, VMEM_HOME: home, CLAUDECODE: "1" };
   const meta = { type: "decision", domain: "research", topics: ["storage"], stem: "explicit-generation-witnesses" };
   return { root, memoryDir, home, vault, id, other, status, pending, env, meta, run: (args: string[]) => runAsync(args, env) };
@@ -237,6 +238,17 @@ test("an entry outside agent-mem's durable selection has no eligible preview or 
   expect(existsSync(join(f.vault, "log"))).toBe(false);
 });
 
+test("a sharded memory home applies the same selection to a requested entry (#487 AC1, AC2)", async () => {
+  const f = await fixture({ sharded: true });
+  expect(existsSync(join(f.memoryDir, "shards.json"))).toBe(true);
+  for (const id of [f.status, f.pending]) expect(await promoteFromAmem(f.home, { vault: "mine", id, ...f.meta }, { env: f.env, project })).toMatchObject({ ok: false, issues: [{ code: "AMEM" }] });
+  const request = { vault: "mine", id: f.id, ...f.meta }, path = "notes/explicit-generation-witnesses.md";
+  const preview = await promoteFromAmem(f.home, request, { env: f.env, project });
+  expect(preview).toMatchObject({ ok: true, preview: true, action: "create", path });
+  expect(await promoteFromAmem(f.home, { ...request, confirm: true, fingerprint: preview.fingerprint }, { env: f.env, project })).toMatchObject({ ok: true, applied: true, linked: path });
+  expect(await promoteFromAmem(f.home, request, { env: f.env, project })).toMatchObject({ ok: true, action: "link", alreadyLinked: true, path });
+});
+
 function supersede(memoryDir: string, id: string) {
   const store = new MemoryStore({ memoryDir, deferPromotions: true });
   try { store.supersede(id, store.note({ ...lesson, title: "Replacement lesson", text: "A replacement lesson supersedes the earlier synthetic text." }), "person", project); } finally { store.close(); }
@@ -284,6 +296,7 @@ test("a failed link-only confirm returns a structured refusal, and a linked entr
   const broken = await promoteFromAmem(f.home, confirm, { env: f.env, project, seam });
   expect(broken).toMatchObject({ ok: false, applied: false, action: "link", path, linked: null, issues: [{ code: "LINK" }] });
   expect(broken.issues[0]!.message).toContain("injected link failure");
+  expect(renderPromote(broken, PLAIN, { argv: [], positional: [] })).toContain("refused: nothing written"); // never reads as a created note
   fail = false;
   expect(await promoteFromAmem(f.home, confirm, { env: f.env, project, seam })).toMatchObject({ ok: true, applied: true, linked: path });
   const again = await promoteFromAmem(f.home, request, { env: f.env, project, seam });
