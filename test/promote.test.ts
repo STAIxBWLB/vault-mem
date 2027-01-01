@@ -30,12 +30,13 @@ async function fixture(options: { generation?: boolean } = {}) {
   addVault(home, { id: "mine", path: vault, kind: "personal", write: "mcp" });
   const store = new MemoryStore({ memoryDir, deferPromotions: true });
   const id = store.note(lesson), other = store.note({ ...lesson, title: "Second durable lesson", text: "Second durable lesson text that stays a candidate." });
-  store.note({ ...lesson, title: "Task status", text: "Task #12 completed after CI passed." });
+  const status = store.note({ ...lesson, title: "Task status", text: "Task #12 completed after CI passed." });
+  const pending = store.note({ ...lesson, tier: "short", title: "Pending lesson", text: "A synthetic lesson that has not reached the long tier." });
   store.close();
   if (options.generation !== false) await migrate({ memoryDir, mode: "apply", generation: "b".repeat(32), authorizedPerson: true, tty: true });
   const env = { AMEM_HOME: memoryDir, VMEM_HOME: home, CLAUDECODE: "1" };
   const meta = { type: "decision", domain: "research", topics: ["storage"], stem: "explicit-generation-witnesses" };
-  return { root, memoryDir, home, vault, id, other, env, meta, run: (args: string[]) => runAsync(args, env) };
+  return { root, memoryDir, home, vault, id, other, status, pending, env, meta, run: (args: string[]) => runAsync(args, env) };
 }
 
 function configureCanonTables(home: string, tables: CanonTableSpec[] | undefined) {
@@ -212,6 +213,83 @@ test("duplicates offer link-existing; error paths refuse without writing", async
   expect((await promoteFromAmem(f.home, { vault: "mine", id: "z".repeat(32) }, { env: f.env, project })).issues[0]!.code).toBe("AMEM");
   expect((await promoteFromAmem(f.home, { vault: "mine", id: "a".repeat(32) }, { env: f.env, project })).issues[0]!.code).toBe("AMEM");
   expect((await promoteFromAmem(f.home, { vault: "mine", id: f.id, stem: "Bad Stem" }, { env: f.env, project })).issues[0]!.code).toBe("V04");
+});
+
+const EXISTING = "---\ntitle: Synthetic rollout checklist\ndescription: Existing synthetic note.\ntype: decision\ndomain: research\ntopics: [\"[[storage]]\"]\n---\n# Synthetic rollout checklist\n\nExisting.\n\n## Topics\n\n- [[storage]]\n";
+
+test("an entry outside agent-mem's durable selection has no eligible preview or confirm, create or link (#487 AC1)", async () => {
+  const f = await fixture(), existing = join(f.vault, "notes", "rollout-checklist.md");
+  writeFileSync(existing, EXISTING);
+  const file = join(f.home, CONFIG_FILE); // f.other is durable but withheld by the vault's own pattern
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), piiPatterns: ["Second durable"] }));
+  const absent = await promoteFromAmem(f.home, { vault: "mine", id: "a".repeat(32) }, { env: f.env, project });
+  for (const id of [f.status, f.pending, f.other]) for (const target of [{ ...f.meta, stem: "ineligible-entry" }, { linkTo: "rollout-checklist" }]) {
+    for (const confirm of [{}, { confirm: true, fingerprint: "0".repeat(64) }]) {
+      const refused = await promoteFromAmem(f.home, { vault: "mine", id, ...target, ...confirm }, { env: f.env, project });
+      expect(refused).toMatchObject({ ok: false, applied: false, path: null, issues: [{ code: "AMEM" }] });
+      expect(refused.fingerprint).toBeUndefined();
+      expect(refused.text).toBeUndefined();
+      expect(refused.issues).toEqual(absent.issues); // the refusal does not reveal which check failed
+    }
+  }
+  expect(existsSync(join(f.vault, "notes", "ineligible-entry.md"))).toBe(false);
+  expect(readFileSync(existing, "utf8")).toBe(EXISTING);
+  expect(existsSync(join(f.vault, "log"))).toBe(false);
+});
+
+function supersede(memoryDir: string, id: string) {
+  const store = new MemoryStore({ memoryDir, deferPromotions: true });
+  try { store.supersede(id, store.note({ ...lesson, title: "Replacement lesson", text: "A replacement lesson supersedes the earlier synthetic text." }), "person", project); } finally { store.close(); }
+}
+
+test("a source superseded after the preview cannot use its fingerprint, create or link (#487 AC1)", async () => {
+  for (const linkTo of [undefined, "rollout-checklist"]) {
+    const f = await fixture();
+    writeFileSync(join(f.vault, "notes", "rollout-checklist.md"), EXISTING);
+    const request = { vault: "mine", id: f.id, ...f.meta, ...(linkTo ? { linkTo } : {}) };
+    const preview = await promoteFromAmem(f.home, request, { env: f.env, project });
+    expect(preview).toMatchObject({ ok: true, preview: true, action: linkTo ? "link" : "create" });
+    supersede(f.memoryDir, f.id);
+    expect(await promoteFromAmem(f.home, { ...request, confirm: true, fingerprint: preview.fingerprint }, { env: f.env, project })).toMatchObject({ ok: false, applied: false, issues: [{ code: "AMEM" }] });
+    expect(existsSync(join(f.vault, "notes", "explicit-generation-witnesses.md"))).toBe(false);
+    expect(existsSync(join(f.vault, "log"))).toBe(false);
+  }
+});
+
+test("a source superseded while the confirm is planned leaves no note and no log line (#487 AC1, AC3)", async () => {
+  const f = await fixture();
+  const preview = await promoteFromAmem(f.home, { vault: "mine", id: f.id, ...f.meta }, { env: f.env, project });
+  const seam: SeamFactory = async options => {
+    const real = await openAmem(options);
+    // linkedPath runs after the first entry read, so the entry changes between that read and the note write.
+    return { ...real, linkedPath: id => { supersede(f.memoryDir, f.id); return real.linkedPath(id); } };
+  };
+  const refused = await promoteFromAmem(f.home, { vault: "mine", id: f.id, ...f.meta, confirm: true, fingerprint: preview.fingerprint }, { env: f.env, project, seam });
+  expect(refused).toMatchObject({ ok: false, applied: false, issues: [{ code: "AMEM" }] });
+  expect(existsSync(join(f.vault, "notes", "explicit-generation-witnesses.md"))).toBe(false);
+  expect(existsSync(join(f.vault, "log"))).toBe(false);
+});
+
+test("a failed link-only confirm returns a structured refusal, and a linked entry still resolves (#487 AC1, AC2)", async () => {
+  const f = await fixture();
+  writeFileSync(join(f.vault, "notes", "rollout-checklist.md"), EXISTING);
+  let fail = true;
+  const seam: SeamFactory = async options => {
+    const real = await openAmem(options);
+    return { ...real, recordLink: async (id, path) => { if (fail) throw new Error("injected link failure"); return real.recordLink(id, path); } };
+  };
+  const request = { vault: "mine", id: f.id, linkTo: "rollout-checklist" }, path = "notes/rollout-checklist.md";
+  const preview = await promoteFromAmem(f.home, request, { env: f.env, project, seam });
+  const confirm = { ...request, confirm: true, fingerprint: preview.fingerprint };
+  const broken = await promoteFromAmem(f.home, confirm, { env: f.env, project, seam });
+  expect(broken).toMatchObject({ ok: false, applied: false, action: "link", path, linked: null, issues: [{ code: "LINK" }] });
+  expect(broken.issues[0]!.message).toContain("injected link failure");
+  fail = false;
+  expect(await promoteFromAmem(f.home, confirm, { env: f.env, project, seam })).toMatchObject({ ok: true, applied: true, linked: path });
+  const again = await promoteFromAmem(f.home, request, { env: f.env, project, seam });
+  expect(again).toMatchObject({ ok: true, preview: true, action: "link", alreadyLinked: true, linked: path });
+  expect(await promoteFromAmem(f.home, { ...request, confirm: true, fingerprint: again.fingerprint }, { env: f.env, project, seam })).toMatchObject({ ok: true, applied: false, linked: path });
+  expect(readFileSync(join(f.vault, path), "utf8")).toBe(EXISTING);
 });
 
 test("shared-v1 (non-generation) memory refuses promotion and listing", async () => {

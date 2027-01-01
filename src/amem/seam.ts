@@ -13,7 +13,7 @@ export interface AmemCandidate { id: string; project: string; kind: string; titl
 export interface AmemSeam {
   readonly project: string;
   candidates(limit: number): Promise<AmemCandidate[]>;
-  /** The durable entry when it is still selectable by policy, linked or not. */
+  /** The entry when agent-mem's durable selection and policy still accept it, linked or not. */
   entry(id: string): Promise<AmemCandidate | undefined>;
   linkedPath(id: string): string | undefined;
   recordLink(id: string, path: string): Promise<string>;
@@ -68,9 +68,11 @@ export async function openAmem(options: AmemOptions = {}): Promise<AmemSeam> {
     async candidates(limit) { return (await amem.vaultCandidates(store, selection(limit))).map(view); },
     async entry(id) {
       if (!ID.test(id)) return undefined;
-      const found = store.vaultEntries(project).find(row => row.view.id === id);
-      // The same policy screen as candidate listing runs before any entry text reaches a preview.
-      return found && await policy.screen(found.view) ? view(found.view) : undefined;
+      const rows = store.vaultEntries(project).filter(row => row.view.id === id);
+      // The listing's own selection, asked about this entry alone: no link hides it and no limit cuts it off.
+      const one: MemoryStore = Object.create(store, { vaultEntries: { value: () => rows }, vaultLinks: { value: () => [] } });
+      const found = (await amem.vaultCandidates(one, selection())).find(value => value.id === id);
+      return found && view(found);
     },
     linkedPath(id) { return store.vaultLinks(project).find(row => row.target === id)?.path; },
     recordLink(id, path) { return amem.recordVaultLink(store, id, path, selection()); },
