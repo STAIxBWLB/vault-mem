@@ -156,11 +156,11 @@ export async function promoteFromAmem(home: string, request: PromoteRequest, opt
   if (!ID.test(request.id)) return { ...base, issues: [issue("AMEM", "expected a 32-hex agent-mem entry id")] };
   const { spec, all, denyPaths } = vaultSpec(home, request.vault);
   if (spec.write === "none" || (request.channel === "mcp" && spec.write !== "mcp")) return { ...base, issues: [issue("POLICY", "vault write policy refuses this channel")] };
-  const open = () => (options.seam ?? defaultSeam)({ env: options.env, ...(options.project ? { project: options.project } : {}), ...(options.cwd ? { cwd: options.cwd } : {}), piiPatterns: loadRegistry(home).piiPatterns });
+  const open = (project = options.project) => (options.seam ?? defaultSeam)({ env: options.env, ...(project ? { project } : {}), ...(options.cwd ? { cwd: options.cwd } : {}), piiPatterns: loadRegistry(home).piiPatterns });
   const seam = await open();
   // An open store answers from its last index while another process holds the index lock. Opening one reads the log or throws.
   const reread = async <T>(read: (fresh: AmemSeam) => T | Promise<T>): Promise<T> => {
-    const fresh = await open();
+    const fresh = await open(seam.project);
     try { return await read(fresh); } finally { fresh.close(); }
   };
   /** Records the link; returns what went wrong, or undefined once it is saved. agent-mem can fail after the link is on disk. */

@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -288,10 +288,12 @@ test("an entry that cannot be read again before the write is a structured refusa
   const f = await fixture();
   const request = { vault: "mine", id: f.id, ...f.meta };
   const preview = await promoteFromAmem(f.home, request, { env: f.env, project });
-  let opened = 0;
-  const seam: SeamFactory = async options => { if (opened++) throw new Error("injected busy index"); return openAmem(options); };
+  const opened: (string | undefined)[] = [];
+  const seam: SeamFactory = async options => { if (opened.push(options.project) > 1) throw new Error("injected busy index"); return { ...await openAmem({ ...options, project }), project }; };
   const confirm = { ...request, confirm: true, fingerprint: preview.fingerprint };
-  const refused = await promoteFromAmem(f.home, confirm, { env: f.env, project, seam });
+  const refused = await promoteFromAmem(f.home, confirm, { env: f.env, seam });
+  // The reopened store is bound to the project of the first one, not to a second default lookup.
+  expect(opened).toEqual([undefined, project]);
   expect(refused).toMatchObject({ ok: false, applied: false, issues: [{ code: "AMEM" }] });
   expect(refused.issues[0]?.message).toContain("run the same confirm again");
   expect(existsSync(join(f.vault, "notes", "explicit-generation-witnesses.md"))).toBe(false);
@@ -373,6 +375,27 @@ test("CLI is non-TTY and agent-runnable: list, preview, --body -, confirm", asyn
   const bin = Bun.spawnSync([process.execPath, "bin/vmem.js", "promote-from-amem", "mine", "--project", project, "--json"], { env: { ...process.env, ...f.env }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
   expect(bin.exitCode).toBe(0);
   expect(JSON.parse(bin.stdout.toString()).projects[0].candidates).toHaveLength(1);
+});
+
+test("MCP reports a failed link-only step as LINK without refused, absent or unconfirmed (#487 AC1)", async () => {
+  for (const readable of [true, false]) {
+    const f = await fixture();
+    writeFileSync(join(f.vault, "notes/rollout-checklist.md"), EXISTING);
+    const server = createVaultMcp(f.home, f.env);
+    const args = { vault: "mine", id: `mem:${f.id}`, project, linkTo: "rollout-checklist" };
+    const preview = await server.handlers.vmem_promote_from_amem!(args) as any;
+    const links = spyOn(MemoryStore.prototype, "vaultLinks");
+    const record = spyOn(MemoryStore.prototype, "recordVaultLink").mockImplementation(() => {
+      if (!readable) links.mockImplementation(() => { throw new Error("injected read failure"); });
+      throw new Error("injected link failure");
+    });
+    try {
+      const result = await server.handlers.vmem_promote_from_amem!({ ...args, confirm: true, fingerprint: preview.fingerprint }) as any;
+      expect(result).toMatchObject({ ok: false, applied: false, action: "link", issues: [{ code: "LINK" }] });
+      expect(result.refused).toBeUndefined();
+      expect(result.issues[0].message).toContain(readable ? "was not recorded" : "could not be confirmed");
+    } finally { record.mockRestore(); links.mockRestore(); }
+  }
 });
 
 test("MCP vmem_promote_from_amem is two-step with a current fingerprint and requires write=mcp", async () => {
