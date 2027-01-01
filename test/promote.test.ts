@@ -273,13 +273,39 @@ test("a source superseded while the confirm is planned leaves no note and no log
   const preview = await promoteFromAmem(f.home, { vault: "mine", id: f.id, ...f.meta }, { env: f.env, project });
   const seam: SeamFactory = async options => {
     const real = await openAmem(options);
+    // An open store keeps answering from its last index while the index is locked; only a reopened one sees the change.
+    const first = await real.entry(f.id);
     // linkedPath runs after the first entry read, so the entry changes between that read and the note write.
-    return { ...real, linkedPath: id => { supersede(f.memoryDir, f.id); return real.linkedPath(id); } };
+    return { ...real, entry: async () => first, linkedPath: id => { supersede(f.memoryDir, f.id); return real.linkedPath(id); } };
   };
   const refused = await promoteFromAmem(f.home, { vault: "mine", id: f.id, ...f.meta, confirm: true, fingerprint: preview.fingerprint }, { env: f.env, project, seam });
   expect(refused).toMatchObject({ ok: false, applied: false, issues: [{ code: "AMEM" }] });
   expect(existsSync(join(f.vault, "notes", "explicit-generation-witnesses.md"))).toBe(false);
   expect(existsSync(join(f.vault, "log"))).toBe(false);
+});
+
+test("a link saved before agent-mem fails counts as recorded, and an unreadable outcome is not a refusal (#487 AC1, AC2)", async () => {
+  const path = "notes/explicit-generation-witnesses.md", target = "notes/rollout-checklist.md";
+  for (const linkTo of [undefined, "rollout-checklist"]) for (const readable of [true, false]) {
+    const f = await fixture();
+    writeFileSync(join(f.vault, target), EXISTING);
+    let saved = false;
+    const seam: SeamFactory = async options => {
+      if (saved && !readable) throw new Error("injected open failure");
+      const real = await openAmem(options);
+      return { ...real, recordLink: async (id, to) => { await real.recordLink(id, to); saved = true; throw new Error("injected refresh failure"); } };
+    };
+    const request = { vault: "mine", id: f.id, ...f.meta, ...(linkTo ? { linkTo } : {}) }, linked = linkTo ? target : path;
+    const preview = await promoteFromAmem(f.home, request, { env: f.env, project });
+    const result = await promoteFromAmem(f.home, { ...request, confirm: true, fingerprint: preview.fingerprint }, { env: f.env, project, seam });
+    if (readable) expect(result).toMatchObject({ ok: true, applied: true, linked, issues: [] });
+    else {
+      expect(result).toMatchObject({ ok: false, applied: !linkTo, linked: null, issues: [{ code: "LINK" }] });
+      expect(result.issues[0]!.message).toContain("may have been recorded");
+      expect(renderPromote(result, PLAIN, { argv: [], positional: [] })).not.toContain("refused");
+    }
+    expect(await promoteFromAmem(f.home, request, { env: f.env, project })).toMatchObject({ ok: true, action: "link", alreadyLinked: true, path: linked });
+  }
 });
 
 test("a failed link-only confirm returns a structured refusal, and a linked entry still resolves (#487 AC1, AC2)", async () => {
@@ -296,7 +322,8 @@ test("a failed link-only confirm returns a structured refusal, and a linked entr
   const broken = await promoteFromAmem(f.home, confirm, { env: f.env, project, seam });
   expect(broken).toMatchObject({ ok: false, applied: false, action: "link", path, linked: null, issues: [{ code: "LINK" }] });
   expect(broken.issues[0]!.message).toContain("injected link failure");
-  expect(renderPromote(broken, PLAIN, { argv: [], positional: [] })).toContain("refused: nothing written"); // never reads as a created note
+  expect(broken.issues[0]!.message).toContain("was not recorded");
+  expect(renderPromote(broken, PLAIN, { argv: [], positional: [] })).toContain("not confirmed; no note was changed"); // never reads as a created note
   fail = false;
   expect(await promoteFromAmem(f.home, confirm, { env: f.env, project, seam })).toMatchObject({ ok: true, applied: true, linked: path });
   const again = await promoteFromAmem(f.home, request, { env: f.env, project, seam });

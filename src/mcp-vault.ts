@@ -240,7 +240,8 @@ export function createVaultMcp(home: string, env: NodeJS.ProcessEnv = runtimeEnv
       const result = await promoteFromAmem(home, { vault: pick(args).id, id, channel: "mcp", confirm: args.confirm === true,
         ...Object.fromEntries(["stem", "type", "domain", "description", "title", "body", "linkTo", "fingerprint"].filter(key => str(args[key]) !== undefined).map(key => [key, str(args[key])])),
         ...(Array.isArray(args.topics) ? { topics: args.topics as string[] } : {}) }, { env, cwd: runtimeCwd(), ...(str(args.project) ? { project: str(args.project) } : {}) });
-      return result.ok || result.applied ? result : { ...result, refused: true };
+      // A failed link step is an attempt whose issue states the outcome, not a refusal.
+      return result.ok || result.applied || result.issues.some(i => i.code === "LINK") ? result : { ...result, refused: true };
     },
     vmem_skills_mine: async args => {
       const { mineSkills } = await import("./skills-mine.ts");

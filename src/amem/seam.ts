@@ -15,7 +15,8 @@ export interface AmemSeam {
   candidates(limit: number): Promise<AmemCandidate[]>;
   /** The entry when agent-mem's durable selection and policy still accept it, linked or not. */
   entry(id: string): Promise<AmemCandidate | undefined>;
-  linkedPath(id: string): string | undefined;
+  /** The entry's first vault link, or with `path` that exact link. */
+  linkedPath(id: string, path?: string): string | undefined;
   recordLink(id: string, path: string): Promise<string>;
   close(): void;
 }
@@ -74,7 +75,7 @@ export async function openAmem(options: AmemOptions = {}): Promise<AmemSeam> {
       const found = (await amem.vaultCandidates(one, selection())).find(value => value.id === id);
       return found && view(found);
     },
-    linkedPath(id) { return store.vaultLinks(project).find(row => row.target === id)?.path; },
+    linkedPath(id, path) { return store.vaultLinks(project).find(row => row.target === id && (path === undefined || row.path === path))?.path; },
     recordLink(id, path) { return amem.recordVaultLink(store, id, path, selection()); },
     close() { store.close(); },
   };

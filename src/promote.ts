@@ -156,7 +156,20 @@ export async function promoteFromAmem(home: string, request: PromoteRequest, opt
   if (!ID.test(request.id)) return { ...base, issues: [issue("AMEM", "expected a 32-hex agent-mem entry id")] };
   const { spec, all, denyPaths } = vaultSpec(home, request.vault);
   if (spec.write === "none" || (request.channel === "mcp" && spec.write !== "mcp")) return { ...base, issues: [issue("POLICY", "vault write policy refuses this channel")] };
-  const seam = await (options.seam ?? defaultSeam)({ env: options.env, ...(options.project ? { project: options.project } : {}), ...(options.cwd ? { cwd: options.cwd } : {}), piiPatterns: loadRegistry(home).piiPatterns });
+  const open = () => (options.seam ?? defaultSeam)({ env: options.env, ...(options.project ? { project: options.project } : {}), ...(options.cwd ? { cwd: options.cwd } : {}), piiPatterns: loadRegistry(home).piiPatterns });
+  const seam = await open();
+  // An open store answers from its last index while another process holds the index lock. Opening one reads the log or throws.
+  const reread = async <T>(read: (fresh: AmemSeam) => T | Promise<T>): Promise<T> => {
+    const fresh = await open();
+    try { return await read(fresh); } finally { fresh.close(); }
+  };
+  /** Records the link; returns what went wrong, or undefined once it is saved. agent-mem can fail after the link is on disk. */
+  const recordLink = async (path: string): Promise<string | undefined> => {
+    try { await seam.recordLink(request.id, path); return undefined; } catch (error) {
+      try { return await reread(fresh => fresh.linkedPath(request.id, path)) === path ? undefined : `was not recorded (${reason(error)})`; }
+      catch { return `could not be confirmed and may have been recorded (${reason(error)})`; }
+    }
+  };
   try {
     const entry = await seam.entry(request.id);
     if (!entry) return { ...base, issues: [unavailable()] };
@@ -172,9 +185,8 @@ export async function promoteFromAmem(home: string, request: PromoteRequest, opt
       if (request.confirm !== true) return { ...result, preview: true };
       if (request.fingerprint !== fingerprint) return { ...result, ok: false, issues: [issue("V09", "stale or missing preview fingerprint")] };
       if (linked === existing) return { ...result, applied: false };
-      try { await seam.recordLink(request.id, existing); } catch (error) {
-        return { ...result, ok: false, issues: [issue("LINK", `the agent-mem link was not recorded (${reason(error)}); no note was changed; rerun the same confirm, or preview again if it is refused`)] };
-      }
+      const failed = await recordLink(existing);
+      if (failed) return { ...result, ok: false, issues: [issue("LINK", `the agent-mem link ${failed}; no note was changed; preview again to see whether the link exists`)] };
       return { ...result, applied: true, linked: existing };
     }
     const draft = draftNote(entry, request, now);
@@ -197,17 +209,14 @@ export async function promoteFromAmem(home: string, request: PromoteRequest, opt
     if (request.confirm !== true || !planned.ok) return { ...result, preview: request.confirm !== true };
     if (request.fingerprint !== fingerprint) return { ...result, ok: false, issues: [issue("V09", "stale or missing preview fingerprint")] };
     // Planning takes time and the two stores share no lock: ask again right before the write. Later changes end in LINK.
-    if (!await seam.entry(request.id)) return { ...base, issues: [unavailable()] };
+    if (!await reread(fresh => fresh.entry(request.id))) return { ...base, issues: [unavailable()] };
     const note = applyWrite(home, { vault: spec.id, operation, channel: request.channel ?? "cli",
       log: { type: "LEARN", project: logProjectFor(seam.project, request.logProject), source: `mem:${request.id}`, dest: path, note: `promoted: ${entry.kind}` } }, { env: options.env, now });
     if (!note.ok || !note.applied) return { ...result, ok: false, applied: note.applied, note, issues: note.issues };
-    try {
-      await seam.recordLink(request.id, path);
-      return { ...result, ok: note.log?.ok !== false, applied: true, note, linked: path, issues: note.log?.ok === false ? note.log.issues : [] };
-    } catch (error) {
-      return { ...result, ok: false, applied: true, note, linked: null, choices: [`link-only ${path}`],
-        issues: [issue("LINK", `note created but the agent-mem link failed (${reason(error)}); rerun to record the link only`)] };
-    }
+    const failed = await recordLink(path);
+    if (failed) return { ...result, ok: false, applied: true, note, linked: null, choices: [`link-only ${path}`],
+      issues: [issue("LINK", `note created but the agent-mem link ${failed}; rerun to record the link only`)] };
+    return { ...result, ok: note.log?.ok !== false, applied: true, note, linked: path, issues: note.log?.ok === false ? note.log.issues : [] };
   } finally { seam.close(); }
 }
 /** Candidate table: one project (default: the current one) or every readable project. */
