@@ -12,6 +12,8 @@ import { amemVersion, checkHostApi } from "./host-api.ts";
 export interface AmemCandidate { id: string; project: string; kind: string; title: string | null; text: string; about: string[]; at: string }
 export interface AmemSeam {
   readonly project: string;
+  /** The resolved memory home; pass it back as `home` to open the same store again. */
+  readonly home?: string;
   candidates(limit: number): Promise<AmemCandidate[]>;
   /** The entry when agent-mem's durable selection and policy still accept it, linked or not. */
   entry(id: string): Promise<AmemCandidate | undefined>;
@@ -20,7 +22,7 @@ export interface AmemSeam {
   recordLink(id: string, path: string): Promise<string>;
   close(): void;
 }
-export interface AmemOptions { env?: NodeJS.ProcessEnv; project?: string; cwd?: string; piiPatterns?: string[] }
+export interface AmemOptions { env?: NodeJS.ProcessEnv; home?: string; project?: string; cwd?: string; piiPatterns?: string[] }
 const ID = /^[a-f0-9]{32}$/;
 /** Load the agent-mem root now. `vmem mcp` calls it at start; every other caller keeps the lazy load. */
 async function loadAmem() {
@@ -54,7 +56,7 @@ function sessionProjectKey(amem: Awaited<ReturnType<typeof loadAmem>>, cwd: stri
 /** Open the curated store of one project. Listing and linking both require the generation profile. */
 export async function openAmem(options: AmemOptions = {}): Promise<AmemSeam> {
   const amem = await loadAmem();
-  const env = options.env ?? runtimeEnv(), base = sessionMemoryHome(amem, env);
+  const env = options.env ?? runtimeEnv(), base = options.home ?? sessionMemoryHome(amem, env);
   const project = options.project ?? sessionProjectKey(amem, options.cwd ?? runtimeCwd(), env);
   if (!project.trim() || project.length > 400) throw new Error("amem: invalid project key");
   const policy = amem.createStandalonePolicy({ ...(options.piiPatterns?.length ? { piiPatterns: [...options.piiPatterns] } : {}) });
@@ -66,6 +68,7 @@ export async function openAmem(options: AmemOptions = {}): Promise<AmemSeam> {
   const selection = (limit?: number) => ({ project, policy, ...(limit !== undefined ? { limit } : {}) });
   return {
     project,
+    home: base,
     async candidates(limit) { return (await amem.vaultCandidates(store, selection(limit))).map(view); },
     async entry(id) {
       if (!ID.test(id)) return undefined;

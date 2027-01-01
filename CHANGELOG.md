@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- Promotion from agent-mem accepts only entries that agent-mem's own durable selection accepts (#487). Before, an entry that `vmem promote-from-amem <vault>` does not list, such as a task-status note, could be previewed by id; confirming created a note whose link could never be recorded, or with `--link-to` ended in an uncaught error. Preview and confirm now refuse it with `AMEM`. Confirm also reads the entry again, from a newly opened store, just before the note is written, and refuses with `AMEM` when it cannot be read. When recording the link fails, confirm checks whether the link was saved after all: a saved link counts as success, and otherwise a link-only confirm returns a `LINK` issue with `applied: false` instead of an uncaught error. Fingerprints, arguments and output fields are unchanged.
+- Promotion from agent-mem accepts only entries that agent-mem's own durable selection accepts (#487). Before, an entry that `vmem promote-from-amem <vault>` does not list, such as a task-status note, could be previewed by id; confirming created a note whose link could never be recorded, or with `--link-to` ended in an uncaught error. Preview and confirm now refuse it with `AMEM`. Confirm also reads the entry again, from a newly opened store, just before the note is written, and refuses with `AMEM` when it cannot be read. When recording the link fails, confirm checks whether the link was saved after all: a saved link counts as success, and otherwise a link-only confirm returns a `LINK` issue instead of an uncaught error, with `applied: false` when the link is absent and `applied: null` when that could not be checked. Fingerprints and arguments are unchanged.
 
 ## [0.26.4] - 2026-12-24
 

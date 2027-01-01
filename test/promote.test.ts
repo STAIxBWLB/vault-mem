@@ -288,12 +288,12 @@ test("an entry that cannot be read again before the write is a structured refusa
   const f = await fixture();
   const request = { vault: "mine", id: f.id, ...f.meta };
   const preview = await promoteFromAmem(f.home, request, { env: f.env, project });
-  const opened: (string | undefined)[] = [];
-  const seam: SeamFactory = async options => { if (opened.push(options.project) > 1) throw new Error("injected busy index"); return { ...await openAmem({ ...options, project }), project }; };
+  const opened: (string | undefined)[][] = [];
+  const seam: SeamFactory = async options => { if (opened.push([options.home, options.project]) > 1) throw new Error("injected busy index"); return { ...await openAmem({ ...options, project }), project }; };
   const confirm = { ...request, confirm: true, fingerprint: preview.fingerprint };
   const refused = await promoteFromAmem(f.home, confirm, { env: f.env, seam });
-  // The reopened store is bound to the project of the first one, not to a second default lookup.
-  expect(opened).toEqual([undefined, project]);
+  // The reopened store keeps the home and project of the first one, without a second default lookup.
+  expect(opened).toEqual([[undefined, undefined], [realpathSync(f.memoryDir), project]]);
   expect(refused).toMatchObject({ ok: false, applied: false, issues: [{ code: "AMEM" }] });
   expect(refused.issues[0]?.message).toContain("run the same confirm again");
   expect(existsSync(join(f.vault, "notes", "explicit-generation-witnesses.md"))).toBe(false);
@@ -317,9 +317,9 @@ test("a link saved before agent-mem fails counts as recorded, and an unreadable 
     const result = await promoteFromAmem(f.home, { ...request, confirm: true, fingerprint: preview.fingerprint }, { env: f.env, project, seam });
     if (readable) expect(result).toMatchObject({ ok: true, applied: true, linked, issues: [] });
     else {
-      expect(result).toMatchObject({ ok: false, applied: !linkTo, linked: null, issues: [{ code: "LINK" }] });
+      expect(result).toMatchObject({ ok: false, applied: linkTo ? null : true, linked: null, issues: [{ code: "LINK" }] });
       expect(result.issues[0]!.message).toContain("may have been recorded");
-      expect(renderPromote(result, PLAIN, { argv: [], positional: [] })).not.toContain("refused");
+      expect(renderPromote(result, PLAIN, { argv: [], positional: [] })).not.toContain("refused: nothing written");
     }
     expect(await promoteFromAmem(f.home, request, { env: f.env, project })).toMatchObject({ ok: true, action: "link", alreadyLinked: true, path: linked });
   }
@@ -377,8 +377,8 @@ test("CLI is non-TTY and agent-runnable: list, preview, --body -, confirm", asyn
   expect(JSON.parse(bin.stdout.toString()).projects[0].candidates).toHaveLength(1);
 });
 
-test("MCP reports a failed link-only step as LINK without refused, absent or unconfirmed (#487 AC1)", async () => {
-  for (const readable of [true, false]) {
+test("MCP and CLI report a failed link-only step as LINK, absent or unconfirmed, never as a refusal (#487 AC1)", async () => {
+  for (const cli of [false, true]) for (const readable of [true, false]) {
     const f = await fixture();
     writeFileSync(join(f.vault, "notes/rollout-checklist.md"), EXISTING);
     const server = createVaultMcp(f.home, f.env);
@@ -390,8 +390,14 @@ test("MCP reports a failed link-only step as LINK without refused, absent or unc
       throw new Error("injected link failure");
     });
     try {
-      const result = await server.handlers.vmem_promote_from_amem!({ ...args, confirm: true, fingerprint: preview.fingerprint }) as any;
-      expect(result).toMatchObject({ ok: false, applied: false, action: "link", issues: [{ code: "LINK" }] });
+      let result: any;
+      if (cli) {
+        const done = await f.run(["promote-from-amem", "mine", args.id, "--project", project, "--link-to", args.linkTo, "--confirm", "--fingerprint", preview.fingerprint, "--json"]);
+        expect(done.code).toBe(1);
+        result = JSON.parse(done.text);
+      } else result = await server.handlers.vmem_promote_from_amem!({ ...args, confirm: true, fingerprint: preview.fingerprint });
+      // agent-mem's vault-promote reads `applied: false` as proof that nothing was saved, so an unknown outcome must not say it.
+      expect(result).toMatchObject({ ok: false, applied: readable ? false : null, action: "link", issues: [{ code: "LINK" }] });
       expect(result.refused).toBeUndefined();
       expect(result.issues[0].message).toContain(readable ? "was not recorded" : "could not be confirmed");
     } finally { record.mockRestore(); links.mockRestore(); }
