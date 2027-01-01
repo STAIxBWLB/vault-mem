@@ -33,7 +33,7 @@ Reads: `notes/` through `vmem_read` / `vmem_read_many` / `vmem_search` / `vmem_l
 
 ### Write results
 
-Read the whole receipt, never one field. `ok: true` with `applied: true` saved its changes. A write that persisted changes and then failed returns `ok: false` with `applied: true` — that is the one partial-write signal, for direct note writes since vmem 0.6.0 and for `vmem_promote` / `vmem_promote_from_amem` since 0.7.0. In that case stop, report the receipt, reconcile the note and log, and never retry blindly. `ok: false` with `applied: false` wrote nothing, so its issues are the whole result. Always check `changes` and `logged` too: a saved note whose log line failed is `applied: true, logged: false`, which is a warning, not a rollback.
+Read the whole receipt, never one field. `ok: true` with `applied: true` saved its changes. A write that persisted changes and then failed returns `ok: false` with `applied: true` — that is the one partial-write signal, for direct note writes since vmem 0.6.0 and for `vmem_promote` / `vmem_promote_from_amem` since 0.7.0. In that case stop, report the receipt, reconcile the note and log, and never retry blindly. `ok: false` with `applied: false` changed nothing, so its issues are the whole result. `applied: null` means it is unknown whether the change was saved. `vmem_promote_from_amem` returns it with a `LINK` issue when a `linkTo` or link-only confirm could not check the agent-mem link: no note changed, but the link may be saved. Preview the same request again before you report it: `alreadyLinked: true` means the link is saved. Confirm again only when the new preview is still `action: link` for the same `path`, which never records that link twice. If it is refused, or proposes another action or path, stop and ask the person. Always check `changes` and `logged` too: a saved note whose log line failed is `applied: true, logged: false`, which is a warning, not a rollback.
 
 Skills link to this section (§Write results) instead of restating the rule.
 
@@ -89,7 +89,7 @@ Do not append to the log with `>>` or any other filesystem write.
 
 ### Log failure handling
 
-Read the whole receipt per §Write results. The one rule this section adds: on `ok: false, applied: false`, record a `failed: <reason or issue codes>` line with `vmem_log_append` under the workflow's TYPE and report the issues.
+Read the whole receipt per §Write results. The one rule this section adds: on `ok: false, applied: false` (for `applied: null`, only after the new preview shows no link), record a `failed: <reason or issue codes>` line with `vmem_log_append` under the workflow's TYPE and report the issues.
 
 ```text
 YYYY-MM-DD HH:MM  TYPE  project  source → dest  — note

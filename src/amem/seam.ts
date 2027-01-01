@@ -12,14 +12,17 @@ import { amemVersion, checkHostApi } from "./host-api.ts";
 export interface AmemCandidate { id: string; project: string; kind: string; title: string | null; text: string; about: string[]; at: string }
 export interface AmemSeam {
   readonly project: string;
+  /** The resolved memory home; pass it back as `home` to open the same store again. */
+  readonly home?: string;
   candidates(limit: number): Promise<AmemCandidate[]>;
-  /** The durable entry when it is still selectable by policy, linked or not. */
+  /** The entry when agent-mem's durable selection and policy still accept it, linked or not. */
   entry(id: string): Promise<AmemCandidate | undefined>;
-  linkedPath(id: string): string | undefined;
+  /** The entry's first vault link, or with `path` that exact link. */
+  linkedPath(id: string, path?: string): string | undefined;
   recordLink(id: string, path: string): Promise<string>;
   close(): void;
 }
-export interface AmemOptions { env?: NodeJS.ProcessEnv; project?: string; cwd?: string; piiPatterns?: string[] }
+export interface AmemOptions { env?: NodeJS.ProcessEnv; home?: string; project?: string; cwd?: string; piiPatterns?: string[] }
 const ID = /^[a-f0-9]{32}$/;
 /** Load the agent-mem root now. `vmem mcp` calls it at start; every other caller keeps the lazy load. */
 async function loadAmem() {
@@ -53,7 +56,7 @@ function sessionProjectKey(amem: Awaited<ReturnType<typeof loadAmem>>, cwd: stri
 /** Open the curated store of one project. Listing and linking both require the generation profile. */
 export async function openAmem(options: AmemOptions = {}): Promise<AmemSeam> {
   const amem = await loadAmem();
-  const env = options.env ?? runtimeEnv(), base = sessionMemoryHome(amem, env);
+  const env = options.env ?? runtimeEnv(), base = options.home ?? sessionMemoryHome(amem, env);
   const project = options.project ?? sessionProjectKey(amem, options.cwd ?? runtimeCwd(), env);
   if (!project.trim() || project.length > 400) throw new Error("amem: invalid project key");
   const policy = amem.createStandalonePolicy({ ...(options.piiPatterns?.length ? { piiPatterns: [...options.piiPatterns] } : {}) });
@@ -65,14 +68,17 @@ export async function openAmem(options: AmemOptions = {}): Promise<AmemSeam> {
   const selection = (limit?: number) => ({ project, policy, ...(limit !== undefined ? { limit } : {}) });
   return {
     project,
+    home: base,
     async candidates(limit) { return (await amem.vaultCandidates(store, selection(limit))).map(view); },
     async entry(id) {
       if (!ID.test(id)) return undefined;
-      const found = store.vaultEntries(project).find(row => row.view.id === id);
-      // The same policy screen as candidate listing runs before any entry text reaches a preview.
-      return found && await policy.screen(found.view) ? view(found.view) : undefined;
+      const rows = store.vaultEntries(project).filter(row => row.view.id === id);
+      // The listing's own selection, asked about this entry alone: no link hides it and no limit cuts it off.
+      const one: MemoryStore = Object.create(store, { vaultEntries: { value: () => rows }, vaultLinks: { value: () => [] } });
+      const found = (await amem.vaultCandidates(one, selection())).find(value => value.id === id);
+      return found && view(found);
     },
-    linkedPath(id) { return store.vaultLinks(project).find(row => row.target === id)?.path; },
+    linkedPath(id, path) { return store.vaultLinks(project).find(row => row.target === id && (path === undefined || row.path === path))?.path; },
     recordLink(id, path) { return amem.recordVaultLink(store, id, path, selection()); },
     close() { store.close(); },
   };
