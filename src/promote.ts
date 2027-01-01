@@ -209,7 +209,10 @@ export async function promoteFromAmem(home: string, request: PromoteRequest, opt
     if (request.confirm !== true || !planned.ok) return { ...result, preview: request.confirm !== true };
     if (request.fingerprint !== fingerprint) return { ...result, ok: false, issues: [issue("V09", "stale or missing preview fingerprint")] };
     // Planning takes time and the two stores share no lock: ask again right before the write. Later changes end in LINK.
-    if (!await reread(fresh => fresh.entry(request.id))) return { ...base, issues: [unavailable()] };
+    let current: unknown;
+    try { current = await reread(fresh => fresh.entry(request.id)); }
+    catch (error) { return { ...base, issues: [issue("AMEM", `the entry could not be read again before the write (${reason(error)}); nothing was written; run the same confirm again`)] }; }
+    if (!current) return { ...base, issues: [unavailable()] };
     const note = applyWrite(home, { vault: spec.id, operation, channel: request.channel ?? "cli",
       log: { type: "LEARN", project: logProjectFor(seam.project, request.logProject), source: `mem:${request.id}`, dest: path, note: `promoted: ${entry.kind}` } }, { env: options.env, now });
     if (!note.ok || !note.applied) return { ...result, ok: false, applied: note.applied, note, issues: note.issues };

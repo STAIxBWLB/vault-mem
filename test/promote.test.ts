@@ -284,6 +284,21 @@ test("a source superseded while the confirm is planned leaves no note and no log
   expect(existsSync(join(f.vault, "log"))).toBe(false);
 });
 
+test("an entry that cannot be read again before the write is a structured refusal (#487 AC3)", async () => {
+  const f = await fixture();
+  const request = { vault: "mine", id: f.id, ...f.meta };
+  const preview = await promoteFromAmem(f.home, request, { env: f.env, project });
+  let opened = 0;
+  const seam: SeamFactory = async options => { if (opened++) throw new Error("injected busy index"); return openAmem(options); };
+  const confirm = { ...request, confirm: true, fingerprint: preview.fingerprint };
+  const refused = await promoteFromAmem(f.home, confirm, { env: f.env, project, seam });
+  expect(refused).toMatchObject({ ok: false, applied: false, issues: [{ code: "AMEM" }] });
+  expect(refused.issues[0]?.message).toContain("run the same confirm again");
+  expect(existsSync(join(f.vault, "notes", "explicit-generation-witnesses.md"))).toBe(false);
+  expect(existsSync(join(f.vault, "log"))).toBe(false);
+  expect(await promoteFromAmem(f.home, confirm, { env: f.env, project })).toMatchObject({ ok: true, applied: true });
+});
+
 test("a link saved before agent-mem fails counts as recorded, and an unreadable outcome is not a refusal (#487 AC1, AC2)", async () => {
   const path = "notes/explicit-generation-witnesses.md", target = "notes/rollout-checklist.md";
   for (const linkTo of [undefined, "rollout-checklist"]) for (const readable of [true, false]) {
