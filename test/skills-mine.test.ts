@@ -91,6 +91,8 @@ test("where the end of a path is not certain more is hidden, and the rest of the
     // A quote after a flag or a prefix, and names that start with a sign.
     ["cc -I'c:/My SDK/include' demo.c", "cc -I'[PATH]' demo.c"], ["open(r'C:\\My Files\\a b.md')", "open(r'[PATH]')"], ['read "~/!Archive/Client Report.md" now', 'read "[PATH]" now'], ['read "/,a b/c" now', 'read "[PATH]" now'],
     ["see ~/!Archive/a.md now", "see [PATH] now"], ["either / or 'a'/'b' and \"/\" stay", "either / or 'a'/'b' and \"/\" stay"], ["请使用-isystemc:\\sdk\\include 选项", "请使用-isystem[PATH] 选项"], ["파일-Ic:/sdk 확인", "파일-I[PATH] 확인"],
+    [`cc -DNAME="" -I"c:/My SDK/include" demo.c`, `cc -DNAME="" -I"[PATH]" demo.c`], [`cc -DNAME='' -I'c:/My SDK/include' demo.c`, `cc -DNAME='' -I'[PATH]' demo.c`], [`cc -DNAME="" -I"/My SDK/include" demo.c`, `cc -DNAME="" -I"[PATH]" demo.c`],
+    ['read "~/「자료」/Client Report.md" now', 'read "[PATH]" now'], ["read ~/★자료/notes.md now", "read [PATH] now"], ['split("/", "a b") and \'/\' stay', 'split("/", "a b") and \'/\' stay'],
     // Lists.
     ["PATH=/usr/bin:/opt/my+bin next", "PATH=[PATH] next"], ["a) /srv/a, /srv/b and /srv/c.", "a) [PATH], [PATH] and [PATH]"], ["Kim's /srv/a and Lee's notes", "Kim's [PATH] and Lee's notes"],
     // No path.

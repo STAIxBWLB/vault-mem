@@ -7,12 +7,13 @@ const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 // dash, `-https://` are none of these.
 const DRIVE = String.raw`(?:[A-Z](?=:\\)|(?<![A-Za-z0-9_])[A-Za-z]|(?<=(?<![A-Za-z0-9_])[-/][A-Za-z])[A-Za-z]|(?<=(?<![A-Za-z0-9_])[-/][A-Za-z]{2,12})[A-Za-z](?=:(?:\\|\/(?!\/)))):[\\/]+`;
 // Where the text does not say where a path ends, more is hidden and not less (#506).
-const DRIVE_AT = new RegExp(DRIVE, "uy"), POSIX_AT = /~?\/(?:[\p{L}\p{N}\p{M}_.\-/([{@#$+&%]|[!,;=^~]+[\p{L}\p{N}_])/uy;
-/** Right after an opening quote, which says where the path ends, any name can start with any sign. */
-const QUOTED_AT = /~?\/[^\s\p{Cc}<>|"'`“”‘’«»「」『』]/uy;
-const LINE_END = /[\n\r\v\f\x85\u2028\u2029]/g;
 /** What no name holds: blanks, controls, angle signs, the bar, quotes, and the punctuation and arrows of a sentence in other widths. */
-const ENDS = /[\s\p{Cc}<>|"`“”„‟«»‹›「」『』《》〈〉【】。、，；！？…←→↔⇐⇒⇔]/u;
+const ENDING = String.raw`\s\p{Cc}<>|"\x60“”„‟«»‹›「」『』《》〈〉【】。、，；！？…←→↔⇐⇒⇔`, ENDS = new RegExp(`[${ENDING}]`, "u");
+// A name that starts with another sign needs a letter, digit or underscore after it.
+const DRIVE_AT = new RegExp(DRIVE, "uy"), POSIX_AT = new RegExp(String.raw`~?\/(?:[\p{L}\p{N}\p{M}_.\-/([{@#$+&%]|[^${ENDING}'‘’\\*?:)\]}]{1,8}[\p{L}\p{N}_])`, "uy");
+/** Right after an opening quote, which says where the path ends, a name can start with any sign but the closing quote. */
+const QUOTED_AT = /~?\/([^\s\p{Cc}<>|])/uy;
+const LINE_END = /[\n\r\v\f\x85\u2028\u2029]/g;
 const OPEN = "([{（［｛", CLOSE = ")]}）］｝";
 /** Opening quotes with the closing one of each. */
 const QUOTES: Record<string, string> = { '"': '"', "'": "'", "`": "`", "“": "”", "‘": "’", "«": "»", "「": "」", "『": "』" };
@@ -48,11 +49,12 @@ function* paths(text: string, lines: boolean): Generator<[start: number, end: nu
     DRIVE_AT.lastIndex = at + 1;
     if (close && lines && (!apostrophe(text, at) || DRIVE_AT.test(text))) {
       const before = text[at - 1];
-      if (before !== char) quotes[char] = (quotes[char] ?? 0) + 1;
-      // The same sign opens and closes: an odd one opens, and so does one after a blank or a bracket.
-      const opens = close !== char || quotes[char]! % 2 === 1 || before === undefined || /[\s([{]/.test(before);
+      // A run of backticks is one sign; two other quotes are an empty text.
+      if (before !== char || char !== "`") quotes[char] = (quotes[char] ?? 0) + 1;
+      // The same sign opens and closes: an odd one opens, and so does one after a blank, a bracket or itself.
+      const opens = close !== char || quotes[char]! % 2 === 1 || before === undefined || before === char || /[\s([{]/.test(before);
       DRIVE_AT.lastIndex = QUOTED_AT.lastIndex = at + 1;
-      if (opens && !unclosed.includes(char) && (DRIVE_AT.test(text) || QUOTED_AT.test(text))) {
+      if (opens && !unclosed.includes(char) && (DRIVE_AT.test(text) || ![undefined, char, close].includes(QUOTED_AT.exec(text)?.[1]))) {
         let end = text.indexOf(close, at + 1);
         while (end !== -1 && end < lineEnd && apostrophe(text, end)) end = text.indexOf(close, end + 1);
         if (end !== -1 && end < lineEnd) { yield [at + 1, end]; nameTo = end; at = end - 1; quotes[char] = 1; continue; }
