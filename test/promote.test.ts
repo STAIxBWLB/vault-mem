@@ -800,25 +800,6 @@ test("with a withheld key the shard that failed is named, and none when the fail
     expect(await skippedOf(f, true)).toEqual([named(relative(f.memoryDir, dir))]);
     expect(await skippedOf(f)).toEqual([named(renamed)]);
   }
-  // Damage inside the older shard, which the current one is not named for, also in a home that has no shared shard yet.
-  const damage: [file: string, content: string | undefined][] = [["generation-seal.json", "{broken"], ["machine.json", "{}"], ["project.json", JSON.stringify({ key: project })], ["machine.json", undefined], ["log", undefined]];
-  for (const shared of [true, false]) for (const [file, content] of damage) {
-    const f = await fixture({ sharded: true }), dir = shardDir(f.memoryDir, project), path = join(dir, file);
-    openShardStore({ memoryDir: f.memoryDir, project: renamed, deferPromotions: true }).close();
-    rename(f.memoryDir, project);
-    if (content !== undefined) writeFileSync(path, content);
-    else { const moved = join(f.root, "moved"); if (existsSync(path)) renameSync(path, moved); else mkdirSync(moved); symlinkSync(moved, path); }
-    if (!shared) rmSync(join(f.memoryDir, "user"), { recursive: true });
-    expect([file, shared, await skippedOf(f, true)]).toEqual([file, shared, [{ ...named(relative(f.memoryDir, dir)), remedy: "Run amem doctor." }]]);
-  }
-  // The directory and the next step are of the same shard.
-  {
-    const f = await fixture({ sharded: true }), old = shardDir(f.memoryDir, project), moved = join(f.root, "moved");
-    openShardStore({ memoryDir: f.memoryDir, project: renamed, deferPromotions: true }).close();
-    rename(f.memoryDir, project);
-    renameSync(old, moved); symlinkSync(moved, old); rmSync(join(shardDir(f.memoryDir, renamed), "project.json"));
-    expect(await skippedOf(f, true)).toEqual([{ ...named(relative(f.memoryDir, shardDir(f.memoryDir, renamed))), remedy: "Run amem doctor." }]);
-  }
   // A file that agent-mem does not read says nothing about the current shard.
   if (process.getuid?.() !== 0) {
     const f = await fixture({ sharded: true }), old = shardDir(f.memoryDir, project);
@@ -841,6 +822,28 @@ test("with a withheld key the shard that failed is named, and none when the fail
   const g = await fixture({ sharded: true }), read = MemoryStore.prototype.vaultEntries;
   const spy = spyOn(MemoryStore.prototype, "vaultEntries").mockImplementation(function (this: MemoryStore, key: string) { if (this.profile.shardKey === project) throw new Error("too many entries together"); return read.call(this, key); });
   try { expect((await allProjectCandidates({ env: g.env, piiPatterns: ["promo-l[a-z]b"] })).skipped).toEqual([{ project: "(withheld)", cause: "curated-unavailable", remedy: "Run amem doctor." }]); } finally { spy.mockRestore(); }
+});
+
+// Damage inside the older shard, which the current one is not named for, also in a home that has no shared shard yet.
+for (const shared of [true, false]) test(`damage inside an older shard names that shard, ${shared ? "with" : "without"} a shared one (#502 AC3, AC4)`, async () => {
+  const damage: [file: string, content: string | undefined][] = [["generation-seal.json", "{broken"], ["machine.json", "{}"], ["project.json", JSON.stringify({ key: project })], ["machine.json", undefined], ["log", undefined]];
+  for (const [file, content] of damage) {
+    const f = await fixture({ sharded: true }), dir = shardDir(f.memoryDir, project), path = join(dir, file);
+    openShardStore({ memoryDir: f.memoryDir, project: renamed, deferPromotions: true }).close();
+    rename(f.memoryDir, project);
+    if (content !== undefined) writeFileSync(path, content);
+    else { const moved = join(f.root, "moved"); if (existsSync(path)) renameSync(path, moved); else mkdirSync(moved); symlinkSync(moved, path); }
+    if (!shared) rmSync(join(f.memoryDir, "user"), { recursive: true });
+    expect([file, shared, await skippedOf(f, true)]).toEqual([file, shared, [{ ...named(relative(f.memoryDir, dir)), remedy: "Run amem doctor." }]]);
+  }
+});
+
+test("the directory and the next step are of the same shard (#502 AC4)", async () => {
+  const f = await fixture({ sharded: true }), old = shardDir(f.memoryDir, project), moved = join(f.root, "moved");
+  openShardStore({ memoryDir: f.memoryDir, project: renamed, deferPromotions: true }).close();
+  rename(f.memoryDir, project);
+  renameSync(old, moved); symlinkSync(moved, old); rmSync(join(shardDir(f.memoryDir, renamed), "project.json"));
+  expect(await skippedOf(f, true)).toEqual([{ ...named(relative(f.memoryDir, shardDir(f.memoryDir, renamed))), remedy: "Run amem doctor." }]);
 });
 
 test("the listing does not read the alias log again for every older key (#502)", async () => {
