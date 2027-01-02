@@ -1,7 +1,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, relative } from "node:path";
 import { PassThrough } from "node:stream";
 // Test-only: the fixture authors entries through agent-mem's own store; src/ reaches the root only via the seam.
 import { appendAlias, appendLifecycle, CaptureStore, createStandalonePolicy, MemoryStore, migrate, migrateShards, openShardStore, recordVaultLink, shardDir } from "@staix/agent-mem";
@@ -696,6 +696,15 @@ test("a shard that lost its project.json is skipped by its directory when nothin
   const list = await listPromotionCandidates({ env: f.env, allProjects: true });
   expect(existsSync(captured)).toBe(true);
   expect(list).toEqual({ projects: [], skipped: [{ project: `projects/${basename(dir)}`, cause: "curated-unavailable", remedy: expect.stringContaining("amem doctor") }] });
+});
+
+test("a linked shard or projects directory is reported without following it (#499 AC2)", async () => {
+  for (const name of ["projects", undefined]) {
+    const f = await fixture({ sharded: true }), dir = name ? join(f.memoryDir, name) : shardDir(f.memoryDir, project), outside = join(f.root, "outside");
+    renameSync(dir, outside); symlinkSync(outside, dir);
+    const list = await listPromotionCandidates({ env: f.env, allProjects: true });
+    expect(list).toEqual({ projects: [], skipped: [{ project: relative(f.memoryDir, dir), cause: "curated-unavailable", remedy: expect.stringContaining("symbolic link") }] });
+  }
 });
 
 test("--link-to accepts a note that starts with Korean text or a BOM (#489 AC2)", async () => {
