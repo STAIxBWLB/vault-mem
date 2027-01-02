@@ -98,6 +98,8 @@ test("where the end of a path is not certain more is hidden, and the rest of the
     ['read "~/ Client Files/Annual Report.md" now', 'read "[PATH]" now'], ['read "~/|자료/Client Report.md" now', 'read "[PATH]" now'], ['<a href="x"/> <b c="y z"> "/ " stay', '<a href="x"/> <b c="y z"> "/ " stay'],
     ["see ‹c:/Case Study/Client Report.md› now", "see ‹[PATH]› now"], ["see „c:/Case Study/Client Report.md“ now", "see „[PATH]“ now"], ["see »/Case Study/a b.md« now", "see »[PATH]« now"], ["r'c:/My Docs/x'if y", "r'[PATH]'if y"],
     ["copy ＂C:\\My Docs\\Budget.xlsx＂ to .\\backup\\a.xlsx now", "copy ＂[PATH]＂ to .\\backup\\a.xlsx now"], ["copy ＇C:\\My Docs\\a.md＇ to .\\b now", "copy ＇[PATH]＇ to .\\b now"],
+    ['read "~/> Client Files/Annual Report.md" now', 'read "[PATH]" now'], ['read "/> Client Files/a b.md" now', 'read "[PATH]" now'], ['copy "/opt"/tools to "Backup Folder" now', 'copy "[PATH]"[PATH]"Backup Folder" now'],
+    ['read `cat "/etc/hosts"` (`~/My Files/Annual Report.md`) today', 'read `cat "[PATH]"` (`[PATH]`) today'], ['{"cwd":"C:\\\\"}', '{"cwd":"[PATH]"}'], ['{"cwd":"C:\\"}', '{"cwd":"C:\\"}'],
     // A name of signs, or one that starts with a blank.
     ["open C:\\! Important\\Budget.xlsx now", "open [PATH] now"], ["open C:\\ Important\\Budget.xlsx now", "open [PATH] now"], ["open C:/! Important", "open [PATH] Important"],
     // Lists.
@@ -106,11 +108,14 @@ test("where the end of a path is not certain more is hidden, and the rest of the
     ["say \"hi there\" and 'a b' or 5 / 2 = 2.5", "say \"hi there\" and 'a b' or 5 / 2 = 2.5"], ["match \\d+ or abc:\\n here, https: and a: b", "match \\d+ or abc:\\n here, https: and a: b"], ["c:\\ and d: \\ stay", "c:\\ and d: \\ stay"],
   ];
   expect(cases.map(([text]) => maskText(text, []))).toEqual(cases.map(([, masked]) => masked));
+  // A sample hides exactly the same, also where the text has a terminal sequence.
+  for (const start of ["", "\x1b[1m\x1b[0m"]) expect(cases.map(([text]) => sampleText(`${start}${text}`, [], [], 1000))).toEqual(cases.map(([, masked]) => oneLine(masked)));
   // A sample is one line, but a path does not reach over a line break of the record.
   expect(sampleText("open c:\\a b\\c first\nthen .\\d \"e\nf\"", [], [], 160)).toBe('open [PATH] first then .\\d "e f"');
   for (const end of ["\n", "\r\n"]) expect(sampleText(`Read /docs/brief.md\\${end}Next steps`, [], [], 160)).toBe("Read [PATH] Next steps");
-  // A page break is not printed, but ends a line of the record too.
+  // A page break ends a line of the record too, and shows as a space.
   for (const page of ["\f", "\v", "\x85", "\f가 "]) expect(sampleText(`open C:\\docs\\report.txt first ${page}then copy .\\notes.md now`, [], [], 160)).toBe(`open [PATH] first ${page.slice(1)}then copy .\\notes.md now`);
+  for (const page of ["\f", "\v", "\x85"]) expect(sampleText(`open C:\\Case Study\\notes.md${page}Next steps Page1${page}c:\\Case Study\\report.docx now`, [], [], 160)).toBe("open [PATH] Next steps Page1 [PATH] now");
   expect(sampleText("open \x1b[1mc:\\a b\\c\x1b[0m first\r\nthen .\\d", [], [], 160)).toBe("open [PATH] first then .\\d");
 });
 
