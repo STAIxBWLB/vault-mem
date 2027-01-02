@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, opendirSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, lstatSync, opendirSync, realpathSync } from "node:fs";
+import { basename, join, posix } from "node:path";
 import { inMcpSession, runtimeEnv, runtimeCwd, runtimeHome, runtimePath } from "../runtime.ts";
 /**
  * The only module that imports the `@staix/agent-mem` root. Promotion and mining load it lazily, so reads,
@@ -124,11 +124,31 @@ function openProject(amem: Amem, base: string, split: boolean, project: string, 
   });
 }
 /**
- * The memory home's own policy, then the vault's patterns. Newer agent-mem versions add the former to every read by themselves, older ones
- * do not. Two policies and not one list, because agent-mem limits the patterns of each.
+ * The memory home's own policy, then the configured patterns. Newer agent-mem versions add the former to every read by themselves, older ones
+ * do not. Two policies and not one list, because agent-mem limits the patterns of each. agent-mem compares patterns as literal text; `regex`
+ * also matches them as the regular expressions they are when vmem writes a note.
  */
-const homePolicy = (amem: Amem, base: string, piiPatterns?: readonly string[]) =>
-  amem.configuredPolicy(base, undefined, piiPatterns?.length ? { host: amem.createStandalonePolicy({ piiPatterns: [...piiPatterns] }) } : {});
+function homePolicy(amem: Amem, base: string, piiPatterns: readonly string[] = [], regex = true) {
+  const expressions = regex ? piiPatterns.map(pattern => new RegExp(pattern)) : [];
+  const host = { async screen(value: unknown) {
+    if (!expressions.length) return true;
+    const { shownTexts } = await import("../entry-text.ts");
+    return !shownTexts(value).some(text => expressions.some(expression => expression.test(text) || expression.test(text.normalize("NFKC"))));
+  } };
+  return amem.configuredPolicy(base, undefined, piiPatterns.length ? { host: amem.createStandalonePolicy({ piiPatterns: [...piiPatterns], host }) } : {});
+}
+/**
+ * Whether a text matches the memory home's own `piiPatterns` or `denyPaths`, compared as agent-mem's policy does but without its built-in
+ * rules: mining masks an email or a path in a captured row and keeps the row. Throws when agent-mem cannot use the configuration.
+ */
+async function homeDenies(amem: Amem, base: string): Promise<(texts: readonly string[]) => boolean> {
+  const { analysisRead } = await import("../analysis-input.ts");
+  amem.configuredPolicy(base);
+  const config = JSON.parse(analysisRead(join(realpathSync(base), "amem.config.json"), 64 * 1024) ?? "{}") as { piiPatterns?: string[]; denyPaths?: string[] };
+  const patterns = (config.piiPatterns ?? []).map(amem.fold), denied = (config.denyPaths ?? []).map(path => posix.normalize(amem.fold(path)));
+  const named = (text: string) => [text, amem.nodePath(text), ...amem.pathCandidates(text), ...text.split(/[\s"'`(){}\[\],;:=<>]+/)].filter(path => !!path).map(path => posix.normalize(path!));
+  return texts => texts.map(amem.fold).some(text => patterns.some(pattern => text.includes(pattern)) || denied.length > 0 && named(text).some(path => denied.some(entry => path.includes(entry))));
+}
 /** Which version of the home's own configuration is in place, from the file's identity alone; its name and place are agent-mem's documented ones. */
 function homeConfig(base: string): string {
   const stat = lstatSync(join(base, "amem.config.json"), { bigint: true, throwIfNoEntry: false });
@@ -187,13 +207,14 @@ export async function readAmemCuratedTexts(ids: readonly string[], options: { en
   const api = amem as unknown as { readCuratedEntries?: (base: string, ids: readonly string[], options: { policy: unknown }) => Promise<{ entries: Map<string, View>; incomplete: boolean }>; READ_CURATED_MAX_IDS?: number };
   if (typeof api.readCuratedEntries !== "function" || !Bun.semver.satisfies(options.version ?? amemVersion(), `>=${AMEM_CURATED_MIN_VERSION}`)) return { texts, incomplete: true, supported: false };
   const base = sessionMemoryHome(amem, options.env ?? runtimeEnv());
-  const policy = amem.createStandalonePolicy({ ...(options.piiPatterns?.length ? { piiPatterns: [...options.piiPatterns] } : {}) });
+  const policy = homePolicy(amem, base, options.piiPatterns);
   const chunk = api.READ_CURATED_MAX_IDS ?? 256;
   let incomplete = false;
   for (let at = 0; at < wanted.length; at += chunk) {
     const result = await api.readCuratedEntries(base, wanted.slice(at, at + chunk), { policy });
     if (result.incomplete) incomplete = true;
-    for (const [id, entry] of result.entries) texts.set(id, entry.text);
+    // agent-mem screens the key an entry was stored under. Ask about the current key of a renamed project too.
+    for (const [id, entry] of result.entries) { const project = amem.resolveAlias(base, entry.project); if (project === entry.project || await policy.screen({ project })) texts.set(id, entry.text); }
   }
   return { texts, incomplete, supported: true };
 }
@@ -203,17 +224,16 @@ export interface MineAmemRead { records: MineAmemRecord[]; projects: string[]; s
 const MINE_KINDS = new Set(["decision", "finding", "contract", "fail"]);
 const MINE_EVENTS = new Set(["UserPromptSubmit", "observation", "summary", "Recap", "Compact", "Record"]);
 /**
- * Skill mining input, read-only: curated entries (screened by amem's standalone policy plus the vault's piiPatterns) and
- * capture rows (events UserPromptSubmit/observation/summary/Recap/Compact/Record) of every active project, or one. Opens nothing that does not
+ * Skill mining input, read-only: curated entries (screened by agent-mem's policy for this home plus vmem's piiPatterns) and
+ * capture rows (screened by the home's own patterns and deny paths; events UserPromptSubmit/observation/summary/Recap/Compact/Record) of every active project, or one. Opens nothing that does not
  * exist: an absent home, a capture-only shard or an unsplit home without curated logs yields no rows, never a new store.
  */
 export async function readAmemForMining(options: { env?: NodeJS.ProcessEnv; project?: string; since: string; piiPatterns?: string[]; maxCaptureRows?: number }): Promise<MineAmemRead> {
   const amem = await loadAmem();
-  const { existsSync } = await import("node:fs"), { basename, join } = await import("node:path");
   const base = sessionMemoryHome(amem, options.env ?? runtimeEnv()), maxRows = options.maxCaptureRows ?? 20000;
   const out: MineAmemRead = { records: [], projects: [], screened: 0, truncatedCapture: 0, unreadable: 0, malformedRecord: 0, recordOutsideWindow: 0, recordOutsideCapped: 0, recordOutsideUnavailable: 0 };
   if (!existsSync(base)) return out;
-  const policy = amem.createStandalonePolicy({ ...(options.piiPatterns?.length ? { piiPatterns: [...options.piiPatterns] } : {}) });
+  const config = homeConfig(base), policy = homePolicy(amem, base, options.piiPatterns, false), denied = await homeDenies(amem, base), captures = new Set<string>();
   const state = amem.lifecycleResolver(base);
   const sharded = existsSync(join(base, "shards.json"));
   const unsplitCurated = !sharded && ["log", "local", "generations"].some(name => existsSync(join(base, name)));
@@ -227,20 +247,24 @@ export async function readAmemForMining(options: { env?: NodeJS.ProcessEnv; proj
       .sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
     if (options.project !== undefined && !shards.length) throw new Error(`amem: no active project shard for ${options.project}`);
     for (const shard of shards) {
-      out.projects.push(shard.key);
+      // An older key of a renamed project: agent-mem opens the captures of the current key for it.
+      const project = amem.resolveAlias(base, shard.key);
+      if (!denied([shard.key, project])) out.projects.push(shard.key);
       const store: MemoryStore | undefined = shared ?? (sharded && existsSync(join(amem.shardDir(base, shard.key), "generation.json"))
         ? amem.openShardStore({ memoryDir: base, project: shard.key, deferPromotions: true, lifecycle: "ignore" }) : undefined);
       try {
         for (const { view } of store?.vaultEntries(shard.key) ?? []) {
           if (!MINE_KINDS.has(view.kind) || view.supersededBy || view.at < options.since) continue;
-          if (!await policy.screen(view)) { out.screened++; continue; }
+          if (!await policy.screen(view) || project !== view.project && !await policy.screen(project)) { out.screened++; continue; }
           out.records.push({ source: "curated", kind: view.kind, at: view.at, text: [view.title, view.text].filter(Boolean).join("\n"), project: shard.key });
         }
       } catch { out.unreadable++; }
       finally { if (store && store !== shared) store.close(); }
       for (const dir of shard.machineDirs) {
         // agent-mem 0.24 keeps the curated brief cache in the machine directory, so a curated-only project has one without a capture database.
-        if (!existsSync(join(dir, "capture.db"))) continue;
+        const opened = `${basename(dir)} ${project}`;
+        if (!existsSync(join(dir, "capture.db")) || captures.has(opened)) continue;
+        captures.add(opened);
         let capture: InstanceType<typeof amem.CaptureStore> | undefined;
         try {
           capture = new amem.CaptureStore({ memoryDir: base, project: shard.key, machine: basename(dir), readOnly: true, recentReadRows: true, maxReadRows: maxRows });
@@ -256,22 +280,26 @@ export async function readAmemForMining(options: { env?: NodeJS.ProcessEnv; proj
             : capture.rows({ limit: maxRows });
           for (const row of rows) {
             if (!MINE_EVENTS.has(row.event) || row.at < options.since) continue;
+            // The row was screened when it was saved; the home's configuration can have changed since. Every stored value counts, also without text to mine.
+            if (denied([project, ...Object.values(row).flat().filter(value => typeof value === "string")])) { out.screened++; continue; }
+            const records: MineAmemRecord[] = [];
             if (row.event === "Record") {
               const parsed = amem.parseRecordLines(row.excerpt);
               if (parsed.incomplete || !parsed.records.length || Object.keys(parsed.drops).length) { out.malformedRecord++; continue; }
               for (const record of parsed.records) {
                 // Anchors enter the same matching, screening, masking and byte bounds as the authored text.
-                out.records.push({ source: "capture", kind: record.kind, at: row.at, text: [record.text, ...record.anchors].join("\n"), project: shard.key });
+                records.push({ source: "capture", kind: record.kind, at: row.at, text: [record.text, ...record.anchors].join("\n"), project });
               }
-              continue;
-            }
-            if (row.excerpt.trim()) out.records.push({ source: "capture", kind: row.event, at: row.at, text: row.excerpt, project: shard.key });
+            } else if (row.excerpt.trim()) records.push({ source: "capture", kind: row.event, at: row.at, text: row.excerpt, project });
+            if (denied(records.map(record => record.text))) out.screened++;
+            else out.records.push(...records);
           }
         } catch { out.unreadable++; }
         finally { capture?.close(); }
       }
     }
   } finally { shared?.close(); }
+  if (homeConfig(base) !== config) throw new Error("amem: the configuration of this memory home changed during the read; run the command again");
   return out;
 }
 export interface SkippedProject { project: string; cause: string; remedy: string }
@@ -306,7 +334,9 @@ export async function allProjectCandidates(options: { env?: NodeJS.ProcessEnv; l
         // The home's own PII policy is no matter of one project. agent-mem's root does not export this class.
         if (error instanceof Error && error.constructor.name === "HostPolicyFloorError") throw error;
         const next = error instanceof Error ? /^amem: .*; (.+)$/.exec(error.message)?.[1] : undefined;
-        skipped.push({ project, cause: "curated-unavailable", remedy: next ? `${next[0]!.toUpperCase()}${next.slice(1)}.` : "Run amem doctor, or list it alone with --project to see the reason." });
+        // A key that the policy withholds from the listing is not shown here either, and a remedy from agent-mem could name it.
+        const shown = await policy.screen({ project });
+        skipped.push({ project: shown ? project : "(withheld)", cause: "curated-unavailable", remedy: !shown ? "Run amem doctor." : next ? `${next[0]!.toUpperCase()}${next.slice(1)}.` : "Run amem doctor, or list it alone with --project to see the reason." });
       } finally { opened?.close(); }
     }
   } finally { shared?.close(); }

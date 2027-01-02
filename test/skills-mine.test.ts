@@ -1,10 +1,10 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 // Test-only: the fixture authors amem rows through agent-mem's own stores; src/ reaches the root only via the seam.
-import { CaptureStore, MemoryStore, migrate } from "@staix/agent-mem";
+import { appendAlias, CaptureStore, MemoryStore, migrate } from "@staix/agent-mem";
 import { readAmemForMining } from "../src/amem/seam.ts";
 import { addVault } from "../src/registry.ts";
 import { runAsync } from "../src/cli.ts";
@@ -411,5 +411,82 @@ test("Record capture is parsed into kinds and anchor context, with malformed row
   for (let i = 0; i < before.length; i++) {
     const content = (value: Map<string, string>) => new Map([...value].filter(([file]) => !/\.db-(wal|shm)$/.test(file)));
     expect(content(after[i]!)).toEqual(content(before[i]!));
+  }
+});
+
+test("the memory home's own patterns and deny paths withhold curated entries and captured rows (#498 AC1, AC3)", async () => {
+  const f = await fixture(), file = join(f.memoryDir, "amem.config.json"), read = () => readAmemForMining({ env: f.env, since: "2026-10-01T00:00:00.000Z" });
+  const capture = new CaptureStore({ memoryDir: f.memoryDir, project, now: () => NOW.getTime() });
+  for (const [event, excerpt] of [["Recap", "Summarize the synthetic Harbor Plan for kim@example.org"], ["Record", "amem: decision | src/a.ts | Keep the short lantern list"], ["Recap", "Check Client Files/./sealed/a.md today"], ["Recap", "Check Client Files/./sealed/b.md for kim@example.org"], ["Recap", "Look at Client Files/sealed/../open/c.md"], ["Recap", "Look at Client Files/sealed/../open/d.md for kim@example.org"]])
+    capture.append({ project, agent: "claude", event: event!, excerpt: excerpt!, at: "2026-10-30T10:00:00.000Z", ...(event === "Record" ? { paths: ["src/lantern-index.ts"] } : {}) } as never);
+  capture.close();
+  const all = await read();
+  expect(all.records.filter(row => /lantern list/.test(row.text)).map(row => row.kind)).toEqual(["decision"]);
+  const count = async (config: object, gone: RegExp) => {
+    writeFileSync(file, JSON.stringify(config));
+    const left = await read(), dropped = all.records.filter(row => gone.test(row.text));
+    expect(left.records).toEqual(all.records.filter(row => !gone.test(row.text)));
+    expect(left.screened).toBe(all.screened + dropped.length);
+    return new Set(dropped.map(row => row.source));
+  };
+  expect(await count({ piiPatterns: ["EMAIL DIGEST"] }, /email digest/i)).toEqual(new Set(["curated"]));
+  expect(await count({ piiPatterns: ["harbor plan"] }, /harbor plan/i)).toEqual(new Set(["capture"]));
+  // agent-mem normalizes paths with spaces too, whether or not its built-in rules know something else in the row.
+  expect(await count({ denyPaths: ["Client Files/sealed"] }, /sealed\/[ab]/)).toEqual(new Set(["capture"]));
+  // Every stored value counts, also those that are not mined as text.
+  const recaps = all.records.filter(row => row.kind === "Recap").length;
+  writeFileSync(file, JSON.stringify({ piiPatterns: ["recap"] }));
+  const without = await read();
+  expect(without.records.filter(row => row.kind === "Recap")).toEqual([]);
+  expect(without.screened).toBeGreaterThanOrEqual(all.screened + recaps);
+  writeFileSync(file, JSON.stringify({ piiPatterns: ["claude"] }));
+  expect((await read()).records.filter(row => row.source === "capture")).toEqual([]);
+  // A row without any text left to mine still counts once.
+  const blank = new CaptureStore({ memoryDir: f.memoryDir, project, now: () => NOW.getTime() });
+  blank.append({ project, agent: "blank-agent", event: "UserPromptSubmit", excerpt: "", at: "2026-10-30T10:00:00.000Z" } as never); blank.close();
+  writeFileSync(file, JSON.stringify({ piiPatterns: ["blank-agent"] }));
+  expect((await read()).screened).toBe(all.screened + 1);
+  // A malformed Record row that the home withholds counts as screened, not as malformed.
+  const broken = new CaptureStore({ memoryDir: f.memoryDir, project, now: () => NOW.getTime() });
+  broken.append({ project, agent: "broken-agent", event: "Record", excerpt: "not a record line", at: "2026-10-30T10:00:00.000Z" } as never); broken.close();
+  writeFileSync(file, JSON.stringify({ piiPatterns: ["no such literal"] }));
+  expect(await read()).toMatchObject({ malformedRecord: all.malformedRecord + 1, screened: all.screened });
+  writeFileSync(file, JSON.stringify({ piiPatterns: ["broken-agent"] }));
+  expect(await read()).toMatchObject({ malformedRecord: all.malformedRecord, screened: all.screened + 1 });
+  // Only stored and mined text counts, not the names vmem gives the fields.
+  for (const name of ["mined", "excerpt", "tool:"]) expect(await count({ piiPatterns: [name] }, /$^/)).toEqual(new Set());
+  // A Record row is asked about as it is stored, with its prefix and its paths.
+  for (const literal of ["amem: decision", "lantern-index"]) expect(await count({ piiPatterns: [literal] }, /lantern list/)).toEqual(new Set(["capture"]));
+  // agent-mem's built-in rules stay with the documented masking: the rows with an email or a path are kept.
+  expect(await count({ piiPatterns: ["no such literal"] }, /$^/)).toEqual(new Set());
+});
+
+test("captures of a renamed project are read once and screened under both keys (#498 AC1)", async () => {
+  const f = await fixture(), file = join(f.memoryDir, "amem.config.json"), renamed = "github.com/synthetic/renamed-mine", at = "2026-10-30T10:00:00.000Z";
+  appendAlias(f.memoryDir, { alias: project, key: renamed, actor: "person", machine: "synthetic" });
+  const capture = new CaptureStore({ memoryDir: f.memoryDir, project: renamed, now: () => NOW.getTime() });
+  capture.append({ project: renamed, agent: "claude", event: "Recap", excerpt: "Summarize the synthetic harbor plan", at } as never); capture.close();
+  const mine = async (only?: string) => { const read = await readAmemForMining({ env: f.env, since: "2026-10-01T00:00:00.000Z", ...(only ? { project: only } : {}) }); return { ...read, records: read.records.filter(row => row.source === "capture") }; };
+  expect((await mine()).records).toEqual([{ source: "capture", kind: "Recap", at, text: "Summarize the synthetic harbor plan", project: renamed }]);
+  writeFileSync(file, JSON.stringify({ piiPatterns: ["renamed-mine"] }));
+  for (const only of [undefined, project, renamed]) {
+    const read = await mine(only);
+    expect(read.records).toEqual([]);
+    expect(read.screened).toBeGreaterThan(0);
+    expect(read.projects.filter(key => key !== other)).toEqual([]);
+  }
+});
+
+test("a change of the memory home's configuration during mining ends it (#498)", async () => {
+  const f = await fixture(), file = join(f.memoryDir, "amem.config.json"), close = CaptureStore.prototype.close;
+  const spy = spyOn(CaptureStore.prototype, "close").mockImplementation(function (this: CaptureStore) { if (!existsSync(file)) writeFileSync(file, JSON.stringify({ piiPatterns: ["anything"] })); return close.call(this); });
+  try { await expect(readAmemForMining({ env: f.env, since: "2026-10-01T00:00:00.000Z" })).rejects.toThrow("changed during the read"); } finally { spy.mockRestore(); }
+});
+
+test("a memory home configuration that cannot be read ends mining (#498 AC2)", async () => {
+  const f = await fixture(), file = join(f.memoryDir, "amem.config.json");
+  for (const text of ["{", JSON.stringify({ piiPatterns: "x" })]) {
+    writeFileSync(file, text);
+    await expect(mineSkills(f.home, { vault: "mine", env: f.env, vocab: join(FIXTURES, "vocab"), now: NOW })).rejects.toThrow();
   }
 });

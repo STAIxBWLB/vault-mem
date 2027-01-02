@@ -4,7 +4,7 @@ import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { addVault, loadRegistry } from "../src/registry.ts";
-import { MemoryStore } from "@staix/agent-mem";
+import { appendAlias, MemoryStore } from "@staix/agent-mem";
 import { readAmemCuratedTexts } from "../src/amem/seam.ts";
 import { crossStoreEvidenceReport, evidenceReport, noteSnapshot, siblingNote } from "../src/evidence.ts";
 import { run, runAsync } from "../src/cli.ts";
@@ -259,6 +259,23 @@ test("an agent-mem below the minimum version or a prerelease is not looked up ev
     expect(report.evidence.map(e => [e.status, e.reason])).toEqual([["unverified_external", "amem_lookup_unsupported"]]);
   }
   expect(tree(f.memoryDir)).toEqual(before);
+});
+
+test("an entry that matches the home's policy or a configured regular expression is withheld from the lookup (#498, #499)", async () => {
+  const f = withAmem(), config = join(f.env.AMEM_HOME, "amem.config.json"), word = LESSON.match(/[A-Za-z]{6,}/)![0];
+  const found = async (piiPatterns: string[]) => (await readAmemCuratedTexts([f.id], { env: f.env, piiPatterns })).texts.size;
+  expect(await found(["no such [0-9]+ text"])).toBe(1);
+  expect(await found([`${word.slice(0, 4)}[a-z]+`])).toBe(0);
+  appendAlias(f.env.AMEM_HOME, { alias: "github.com/synthetic/evidence-lab", key: "github.com/synthetic/renamed-evidence", actor: "person", machine: "synthetic" });
+  expect(await found(["renamed-evid[a-z]+"])).toBe(0);
+  expect(await found([])).toBe(1);
+  writeFileSync(config, JSON.stringify({ piiPatterns: [word.toUpperCase()] }));
+  expect(await found([])).toBe(0);
+  // agent-mem asks its own check about the stored key only, so this answer comes from the policy that vmem passes on.
+  writeFileSync(config, JSON.stringify({ piiPatterns: ["renamed-evidence"] }));
+  expect(await found([])).toBe(0);
+  writeFileSync(config, "{");
+  await expect(found([])).rejects.toThrow();
 });
 
 test("the CLI marks verified_amem as ok, like the other verified statuses", async () => {

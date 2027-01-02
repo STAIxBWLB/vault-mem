@@ -65,7 +65,7 @@ Each entry names a literal flat `notes/<name>.md` path in that vault (at most 25
 - Categories:
   - `email`;
   - `phone`;
-  - `custom`, the global `piiPatterns`;
+  - `custom`, the global `piiPatterns` (regular expressions; agent-mem entries are also compared with them as literal text, see [promotion](promotion-and-sync.md));
   - named per-vault `patterns` (at most 32; names `[a-z][a-z0-9-]{0,31}`, regexes compiled with the `u` flag).
 - Surfaces:
   - `notes`: note and report writes, frontmatter screening, tidy value echo;
