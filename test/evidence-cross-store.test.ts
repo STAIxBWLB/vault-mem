@@ -278,6 +278,21 @@ test("an entry that matches the home's policy or a configured regular expression
   await expect(found([])).rejects.toThrow();
 });
 
+test("a log of renamed projects that cannot be read verifies nothing (#504 AC4)", async () => {
+  const f = withAmem();
+  f.cite(f.mine, "c", [{ source: `amem:${f.id}`, sha256: sha(LESSON), quote: "immutable identity" }]);
+  const status = async () => (await crossStoreEvidenceReport(f.spec("mine"), "c", loadRegistry(f.home), f.reader)).evidence.map(e => [e.status, e.reason]);
+  expect((await status())[0]![0]).toBe("verified_amem");
+  const log = join(f.env.AMEM_HOME, "aliases.jsonl");
+  for (const broken of [() => mkdirSync(log), () => symlinkSync(join(f.env.AMEM_HOME, "gone.jsonl"), log)]) {
+    broken();
+    expect(await status()).toEqual([["unverified_external", "amem_index_incomplete"]]);
+    rmSync(log, { recursive: true });
+  }
+  writeFileSync(log, "");
+  expect((await status())[0]![0]).toBe("verified_amem");
+});
+
 test("the CLI marks verified_amem as ok, like the other verified statuses", async () => {
   const f = withAmem();
   f.cite(f.mine, "c", [{ source: `amem:${f.id}`, sha256: sha(LESSON), quote: "immutable identity" }]);
