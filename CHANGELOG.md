@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- `vmem promote-from-amem --all-projects` reports under `skipped` a renamed project that has only an unreadable shard of its older key, and a shard whose `project.json` is missing, by its directory (#502). Both were left out without a word. Where the policy withholds a project's key, the directory of a shard with damaged descriptor files is named instead of `(withheld)`, and the next step is shown.
+- Promotion reports a symbolic link in place of a project shard and refuses a memory home split into shards whose `projects` directory is one (#502).
+
 ## [0.26.8] - 2027-01-02
 
 - `vmem skills mine` applies the memory home's own `piiPatterns` and `denyPaths` to curated entries and captured rows, and stops when that configuration cannot be read (#498). `vmem evidence --cross-store` applies them with every supported agent-mem version.

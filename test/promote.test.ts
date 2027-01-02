@@ -1,7 +1,8 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import * as fs from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { PassThrough } from "node:stream";
 // Test-only: the fixture authors entries through agent-mem's own store; src/ reaches the root only via the seam.
 import { appendAlias, appendLifecycle, CaptureStore, createStandalonePolicy, MemoryStore, migrate, migrateShards, openShardStore, recordVaultLink, shardDir } from "@staix/agent-mem";
@@ -746,12 +747,148 @@ test("--project names the project it read by its current key, also when the patt
   expect(await listPromotionCandidates({ env: f.env, project, piiPatterns: ["renamed-l[a-z]b"] })).toEqual({ projects: [{ project: renamed, candidates: [] }] });
 });
 
-test("a skipped project whose key the patterns withhold is reported without its key or a directory (#499 AC1)", async () => {
+test("a skipped project whose key the patterns withhold is named by the shard that failed (#499 AC1, #502)", async () => {
   const f = await fixture({ sharded: true }), dir = shardDir(f.memoryDir, project);
   const skipped = async (piiPatterns: string[]) => (await allProjectCandidates({ env: f.env, piiPatterns })).skipped;
   rmSync(join(dir, "generation.json"));
   expect(await skipped([])).toEqual([{ project, cause: "curated-unavailable", remedy: expect.stringContaining("amem doctor") }]);
-  for (const pattern of ["promo-l[a-z]b$", "PROMO-LAB"]) expect(await skipped([pattern])).toEqual([{ project: "(withheld)", cause: "curated-unavailable", remedy: "Run amem doctor." }]);
+  for (const pattern of ["promo-l[a-z]b$", "PROMO-LAB"]) expect(await skipped([pattern])).toEqual([{ project: relative(f.memoryDir, dir), cause: "curated-unavailable", remedy: "Run amem doctor: a memory shard that it needs has lost its generation.json." }]);
+});
+
+const rename = (memoryDir: string, ...older: string[]) => { for (const alias of older) appendAlias(memoryDir, { alias, key: renamed, actor: "person", machine: "synthetic" }); };
+const named = (name: string) => ({ project: name, cause: "curated-unavailable", remedy: expect.stringMatching(/^[A-Z].*\.$/) });
+/** The skipped list of all projects, with the renamed project's key withheld when asked. */
+const skippedOf = async (f: { env: Record<string, string> }, withheld = false, version?: string) =>
+  (await allProjectCandidates({ env: f.env, version, piiPatterns: withheld ? ["renamed-l[a-z]b"] : [] })).skipped;
+
+test("a renamed project with only an unreadable older shard is skipped under its current key (#502 AC1)", async () => {
+  const f = await fixture({ sharded: true }), old = shardDir(f.memoryDir, project);
+  rename(f.memoryDir, project);
+  expect(await skippedOf(f)).toEqual([]);
+  if (process.getuid?.() !== 0) {
+    chmodSync(old, 0o000);
+    try { expect(await skippedOf(f)).toEqual([named(renamed)]); } finally { chmodSync(old, 0o700); }
+  }
+  rmSync(join(old, "project.json"));
+  expect(await skippedOf(f)).toEqual([named(renamed)]);
+  rmSync(join(old, "generation.json"));
+  expect(await skippedOf(f)).toEqual([named(renamed)]);
+});
+
+test("a shard whose key cannot be learned is skipped by its directory, one that only captured is not (#502 AC2)", async () => {
+  const f = await fixture({ sharded: true }), dir = shardDir(f.memoryDir, project), captured = shardDir(f.memoryDir, absent);
+  new CaptureStore({ memoryDir: f.memoryDir, project: absent }).close();
+  rmSync(join(captured, "project.json")); rmSync(join(dir, "project.json"));
+  const list = await listPromotionCandidates({ env: f.env, allProjects: true });
+  expect(list).toEqual({ projects: [], skipped: [{ ...named(relative(f.memoryDir, dir)), remedy: expect.stringContaining("project.json") }] });
+  // A project that the person archived or forgot stays out.
+  for (const op of ["archive", "forget"] as const) {
+    const g = await fixture({ sharded: true });
+    appendLifecycle(g.memoryDir, { op, key: project, actor: "person", machine: "synthetic" });
+    rmSync(join(shardDir(g.memoryDir, project), "project.json"));
+    expect(await listPromotionCandidates({ env: g.env, allProjects: true })).toEqual({ projects: [] });
+  }
+});
+
+test("with a withheld key the shard that failed is named, and none when the failure is no shard's (#502 AC3, AC4)", async () => {
+  for (const damaged of ["older", "current"] as const) for (const file of ["project.json", "generation.json"]) {
+    const f = await fixture({ sharded: true });
+    openShardStore({ memoryDir: f.memoryDir, project: renamed, deferPromotions: true }).close();
+    rename(f.memoryDir, project);
+    const dir = shardDir(f.memoryDir, damaged === "older" ? project : renamed);
+    rmSync(join(dir, file));
+    expect(await skippedOf(f, true)).toEqual([named(relative(f.memoryDir, dir))]);
+    expect(await skippedOf(f)).toEqual([named(renamed)]);
+  }
+  // A file that agent-mem does not read says nothing about the current shard.
+  if (process.getuid?.() !== 0) {
+    const f = await fixture({ sharded: true }), old = shardDir(f.memoryDir, project);
+    openShardStore({ memoryDir: f.memoryDir, project: renamed, deferPromotions: true }).close();
+    rename(f.memoryDir, project);
+    const log = join(shardDir(f.memoryDir, renamed), "log"); mkdirSync(log, { recursive: true });
+    writeFileSync(join(log, "ignored.bak"), "x", { mode: 0o000 }); rmSync(join(old, "project.json"));
+    expect(await skippedOf(f, true)).toEqual([named(relative(f.memoryDir, old))]);
+  }
+  // Both shards are healthy, but this agent-mem cannot merge them.
+  const f = await fixture({ sharded: true });
+  openShardStore({ memoryDir: f.memoryDir, project: renamed, deferPromotions: true }).close();
+  rename(f.memoryDir, project);
+  expect(await skippedOf(f, true, "0.51.0")).toEqual([{ project: "(withheld)", cause: "curated-unavailable", remedy: "Update agent-mem to 0.52.0 or later." }]);
+  // The same next step when the pattern or an older key is a word of it, and when a shard is damaged as well.
+  rename(f.memoryDir, "agent-mem");
+  writeFileSync(join(shardDir(f.memoryDir, project), "machine.json"), "{broken");
+  expect((await allProjectCandidates({ env: f.env, version: "0.51.0", piiPatterns: ["renamed-l[a-z]b", "agent-mem"] })).skipped).toEqual([{ project: "(withheld)", cause: "curated-unavailable", remedy: "Update agent-mem to 0.52.0 or later." }]);
+  // Each store can be read, but not the project's together with the shared one.
+  const g = await fixture({ sharded: true }), read = MemoryStore.prototype.vaultEntries;
+  const spy = spyOn(MemoryStore.prototype, "vaultEntries").mockImplementation(function (this: MemoryStore, key: string) { if (this.profile.shardKey === project) throw new Error("too many entries together"); return read.call(this, key); });
+  try { expect((await allProjectCandidates({ env: g.env, piiPatterns: ["promo-l[a-z]b"] })).skipped).toEqual([{ project: "(withheld)", cause: "curated-unavailable", remedy: "Run amem doctor." }]); } finally { spy.mockRestore(); }
+});
+
+// Damage inside the older shard, which the current one is not named for, also in a home that has no shared shard yet.
+for (const shared of [true, false]) test(`damage inside an older shard names that shard, ${shared ? "with" : "without"} a shared one (#502 AC3, AC4)`, async () => {
+  const damage: [file: string, content: string | undefined][] = [["generation-seal.json", "{broken"], ["machine.json", "{}"], ["project.json", JSON.stringify({ key: project })], ["machine.json", undefined], ["log", undefined]];
+  for (const [file, content] of damage) {
+    const f = await fixture({ sharded: true }), dir = shardDir(f.memoryDir, project), path = join(dir, file);
+    openShardStore({ memoryDir: f.memoryDir, project: renamed, deferPromotions: true }).close();
+    rename(f.memoryDir, project);
+    if (content !== undefined) writeFileSync(path, content);
+    else { const moved = join(f.root, "moved"); if (existsSync(path)) renameSync(path, moved); else mkdirSync(moved); symlinkSync(moved, path); }
+    if (!shared) rmSync(join(f.memoryDir, "user"), { recursive: true });
+    expect([file, shared, await skippedOf(f, true)]).toEqual([file, shared, [{ ...named(relative(f.memoryDir, dir)), remedy: "Run amem doctor." }]]);
+  }
+});
+
+test("the directory and the next step are of the same shard (#502 AC4)", async () => {
+  const f = await fixture({ sharded: true }), old = shardDir(f.memoryDir, project), moved = join(f.root, "moved");
+  openShardStore({ memoryDir: f.memoryDir, project: renamed, deferPromotions: true }).close();
+  rename(f.memoryDir, project);
+  renameSync(old, moved); symlinkSync(moved, old); rmSync(join(shardDir(f.memoryDir, renamed), "project.json"));
+  expect(await skippedOf(f, true)).toEqual([{ ...named(relative(f.memoryDir, shardDir(f.memoryDir, renamed))), remedy: "Run amem doctor." }]);
+});
+
+test("the listing does not read the alias log again for every older key (#502)", async () => {
+  const f = await fixture({ sharded: true }), log = join(f.memoryDir, "aliases.jsonl");
+  const reads = async () => { const spy = spyOn(fs, "readFileSync"); try { await allProjectCandidates({ env: f.env }); return spy.mock.calls.filter(([path]) => String(path) === log).length; } finally { spy.mockRestore(); } };
+  const add = (from: number, to: number) => { for (let i = from; i < to; i++) appendAlias(f.memoryDir, { alias: `${absent}-old-${i}`, key: `${absent}-${i}`, actor: "person", machine: "synthetic" }); };
+  add(0, 1); const one = await reads(); add(1, 12);
+  expect([one > 0, await reads()]).toEqual([true, one]);
+  // Older keys of one project with entries.
+  const more = (from: number, to: number) => { for (let i = from; i < to; i++) rename(f.memoryDir, `${absent}-was-${i}`, project); };
+  more(0, 1); const first = await reads(); more(1, 12);
+  expect(await reads()).toBe(first);
+});
+
+test("an archived older key is never the reported directory (#502 AC5)", async () => {
+  const f = await fixture({ sharded: true }), archived = shardDir(f.memoryDir, absent), failed = shardDir(f.memoryDir, project);
+  openShardStore({ memoryDir: f.memoryDir, project: absent, deferPromotions: true }).close();
+  appendLifecycle(f.memoryDir, { op: "archive", key: absent, actor: "person", machine: "synthetic" });
+  rename(f.memoryDir, absent, project);
+  rmSync(join(archived, "project.json"));
+  for (const withheld of [false, true]) expect(await skippedOf(f, withheld)).toEqual([]);
+  rmSync(join(failed, "generation.json"));
+  expect(await skippedOf(f, true)).toEqual([named(relative(f.memoryDir, failed))]);
+});
+
+test("a linked shard is reported and not followed, and a linked projects directory ends the command (#502 AC6)", async () => {
+  const f = await fixture({ sharded: true }), dir = shardDir(f.memoryDir, project), outside = join(f.root, "outside");
+  renameSync(dir, outside); symlinkSync(outside, dir);
+  const before = tree(outside), link = { remedy: expect.stringContaining("symbolic link") };
+  const calls = (["readFileSync", "openSync", "readdirSync", "opendirSync"] as const).map(name => spyOn(fs, name));
+  const through = () => calls.flatMap(spy => spy.mock.calls.map(([path]) => String(path))).filter(path => path.startsWith(dir) || path.startsWith(outside));
+  expect(await listPromotionCandidates({ env: f.env, allProjects: true })).toEqual({ projects: [], skipped: [{ ...named(relative(f.memoryDir, dir)), ...link }] });
+  // With a key from the alias log the project is named; an empty or missing target is not taken for a project without entries.
+  rename(f.memoryDir, project);
+  expect(await skippedOf(f)).toEqual([{ ...named(renamed), ...link }]);
+  expect(await skippedOf(f, true)).toEqual([{ ...named(relative(f.memoryDir, dir)), ...link }]);
+  await expect(openAmem({ env: f.env, project: renamed })).rejects.toThrow("symbolic link");
+  expect([calls.slice(0, 3).map(spy => spy.mock.calls.length > 0), through()]).toEqual([[true, true, true], []]);
+  for (const spy of calls) spy.mockRestore();
+  expect(tree(outside)).toEqual(before);
+  rmSync(outside, { recursive: true });
+  expect(await skippedOf(f)).toEqual([named(renamed)]);
+  const g = await fixture({ sharded: true }), moved = join(g.root, "moved");
+  renameSync(join(g.memoryDir, "projects"), moved); symlinkSync(moved, join(g.memoryDir, "projects"));
+  for (const which of [{ project }, { allProjects: true }]) await expect(listPromotionCandidates({ env: g.env, ...which })).rejects.toThrow("projects directory of this memory home is a symbolic link");
 });
 
 test("--link-to accepts a note that starts with Korean text or a BOM (#489 AC2)", async () => {
