@@ -42,7 +42,7 @@ function bytes(root: string): Record<string, string> {
   return out;
 }
 const entry: AmemCandidate = { id: "a".repeat(32), project: "p", kind: "decision", title: "Durable choice", text: "We keep the index derived.", about: [], at: "2026-10-01T00:00:00Z" };
-const seam: SeamFactory = async () => ({ project: "p", candidates: async () => [entry], entry: async id => id === entry.id ? entry : undefined, linkedPath: () => undefined, recordLink: async () => "linked", close() {} });
+const seam: SeamFactory = async () => ({ project: "p", candidates: async () => [entry], entry: async id => id === entry.id ? entry : undefined, linkedPath: () => undefined, checkLink: async () => {}, recordLink: async () => "linked", close() {} });
 /** Each write kind, run as its caller runs it (two-step kinds preview, then confirm with the fingerprint). */
 function writes(home: string, env: Record<string, string>): [string, () => Promise<{ ok: boolean; issues: { code: string; message: string }[] }>][] {
   const write = (operation: WriteOp) => async () => applyWrite(home, { vault: "mine", operation, channel: "cli" }, { env });
