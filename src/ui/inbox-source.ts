@@ -1,7 +1,7 @@
 /** One read-only inbox source. Runs off the request thread, with a parent-enforced deadline. */
 import type { InboxItem } from "@staix/agent-console/contract";
 import { analysisInput } from "../analysis-input.ts";
-import { listPromotionCandidates } from "../promote.ts";
+import { consoleCandidates } from "../promote.ts";
 import { loadRegistry } from "../registry.ts";
 import type { VaultSpec } from "../config.ts";
 import { isDenied } from "../platform.ts";
@@ -16,7 +16,7 @@ export async function collectInboxSource(home: string, source: InboxSource): Pro
     // Fetch one beyond the payload cap. The API limits per project and has no cheap total.
     // `more` is "at least N more" when any project saturates: it cannot fall as candidates
     // are added to the same population, and a single overflowing project never reports zero.
-    const { projects } = await listPromotionCandidates({ allProjects: true, limit: 51, piiPatterns: loadRegistry(home).piiPatterns });
+    const { projects } = await consoleCandidates({ limit: 51, piiPatterns: loadRegistry(home).piiPatterns });
     const items: InboxItem[] = projects.flatMap(p => p.candidates.map(c => ({
       id: `mem:${c.id}`, group: "candidate" as const, kind: "promotion", title: c.title ?? c.kind, detail: `${c.kind} memory to promote into a vault note`,
       project: c.project, at: new Date(c.at).toISOString(), verbs: [],

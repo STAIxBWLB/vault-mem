@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- `vmem promote-from-amem --all-projects` now refuses a missing memory home and one without a generation profile, as `--project` does; it used to report no candidates, or candidates that no preview accepted (#494). The console still shows an empty list without a memory home.
+- `--all-projects` names the projects it could not read, in `skipped` with `--json` and under "Not read" in the text output, and includes the shared entries of projects without a shard (#494). Both were left out without a word.
+- Entries kept under an aliased older project key are listed, previewed and linked under the current key (#494). `--all-projects` lists them once, under the current key.
+- `vmem promote-from-amem --link-to` is refused with `PII_POLICY` when the vault's PII policy has members this vmem does not know, as the configuration reference already said (#494).
+
 ## [0.26.6] - 2027-01-02
 
 - Previewing a promotion and listing the candidates of one project no longer create a memory home or a project shard (#489). A project without a shard is read from the shared shard, so its shared entries are still listed and can be promoted. A missing memory home, an unfinished split migration, and a project or shared shard that lost its `generation.json` are refused with a message that names the problem.

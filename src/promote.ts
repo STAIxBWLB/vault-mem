@@ -1,14 +1,14 @@
 import { canonRowsForVault, matchCanonRows, type CanonRowIndex, type CanonRowMatch } from "./canon-tables.ts";
 import { localDate } from "./local-date.ts";
 import { createHash } from "node:crypto";
-import type { VaultSpec } from "./config.ts";
+import { unenforceablePii, type VaultSpec } from "./config.ts";
 import { emitFrontmatter, parseFrontmatter } from "./frontmatter.ts";
 import { loadRegistry } from "./registry.ts";
 import { VaultIndex } from "./vault-index.ts";
 import { applyWrite } from "./writer.ts";
 import { notePath, planOperation, stampContentChanges } from "./write-operations.ts";
 import type { WriteIssue, WriteReceipt } from "./write-types.ts";
-import type { AmemCandidate, AmemSeam, AmemOptions } from "./amem/seam.ts";
+import type { AmemCandidate, AmemSeam, AmemOptions, SkippedProject } from "./amem/seam.ts";
 
 /** Explicit metadata that overrides the prefill from the agent-mem entry. */
 export interface PromoteMetadata { stem?: string; type?: string; domain?: string; topics?: string[]; description?: string; title?: string; body?: string; logProject?: string }
@@ -157,6 +157,9 @@ export async function promoteFromAmem(home: string, request: PromoteRequest, opt
   if (!ID.test(request.id)) return { ...base, issues: [issue("AMEM", "expected a 32-hex agent-mem entry id")] };
   const { spec, all, denyPaths } = vaultSpec(home, request.vault);
   if (spec.write === "none" || (request.channel === "mcp" && spec.write !== "mcp")) return { ...base, issues: [issue("POLICY", "vault write policy refuses this channel")] };
+  // A create is refused by applyWrite; a link writes no note, so it is asked here for both.
+  const unenforceable = unenforceablePii(spec);
+  if (unenforceable) return { ...base, issues: [issue("PII_POLICY", unenforceable)] };
   const open = (bound?: AmemSeam) => (options.seam ?? defaultSeam)({ env: options.env, ...(bound ? { ...(bound.home ? { home: bound.home } : {}), project: bound.project } : options.project ? { project: options.project } : {}), ...(options.cwd ? { cwd: options.cwd } : {}), piiPatterns: loadRegistry(home).piiPatterns });
   const seam = await open();
   // An open store answers from its last index while another process holds the index lock. Opening one reads the log or throws.
@@ -237,16 +240,27 @@ export async function promoteFromAmem(home: string, request: PromoteRequest, opt
     return { ...result, ok: note.log?.ok !== false, applied: true, note, linked: path, issues: note.log?.ok === false ? note.log.issues : [] };
   } finally { seam.close(); }
 }
+export interface PromotionCandidates {
+  projects: { project: string; candidates: { id: string; project: string; kind: string; title: string | null; at: string }[] }[];
+  /** Only with `allProjects`: projects that could not be read, with agent-mem's cause and remedy. */
+  skipped?: SkippedProject[];
+}
 /** Candidate table: one project (default: the current one) or every readable project. */
-export async function listPromotionCandidates(options: { env?: NodeJS.ProcessEnv; project?: string; cwd?: string; allProjects?: boolean; limit?: number; piiPatterns?: string[]; seam?: SeamFactory }): Promise<{ projects: { project: string; candidates: { id: string; project: string; kind: string; title: string | null; at: string }[] }[] }> {
+export async function listPromotionCandidates(options: { env?: NodeJS.ProcessEnv; project?: string; cwd?: string; allProjects?: boolean; limit?: number; piiPatterns?: string[]; seam?: SeamFactory }): Promise<PromotionCandidates> {
   const limit = options.limit ?? 50;
   if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new Error("limit: expected integer 1..200");
   const brief = (c: AmemCandidate) => ({ id: c.id, project: c.project, kind: c.kind, title: c.title ?? firstSentence(c.text), at: c.at });
   if (options.allProjects) {
     const { allProjectCandidates } = await import("./amem/seam.ts");
-    return { projects: (await allProjectCandidates({ env: options.env, limit, piiPatterns: options.piiPatterns })).map(p => ({ project: p.project, candidates: p.candidates.map(brief) })) };
+    const { projects, skipped } = await allProjectCandidates({ env: options.env, limit, piiPatterns: options.piiPatterns });
+    return { projects: projects.map(p => ({ project: p.project, candidates: p.candidates.map(brief) })), ...(skipped.length ? { skipped } : {}) };
   }
   const seam = await (options.seam ?? defaultSeam)({ env: options.env, ...(options.project ? { project: options.project } : {}), ...(options.cwd ? { cwd: options.cwd } : {}), piiPatterns: options.piiPatterns });
   try { return { projects: [{ project: seam.project, candidates: (await seam.candidates(limit)).map(brief) }] }; }
   finally { seam.close(); }
+}
+/** The console's list over all projects. It also serves people who do not use agent-mem, so without a memory home it is empty. */
+export async function consoleCandidates(options: { limit: number; piiPatterns?: string[]; env?: NodeJS.ProcessEnv }): Promise<PromotionCandidates> {
+  try { return await listPromotionCandidates({ ...options, allProjects: true }); }
+  catch (error) { if ((error as { code?: unknown } | null)?.code === "AMEM_HOME_MISSING") return { projects: [] }; throw error; }
 }

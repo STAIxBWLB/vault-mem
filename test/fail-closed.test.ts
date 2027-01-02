@@ -65,6 +65,10 @@ function writes(home: string, env: Record<string, string>): [string, () => Promi
       const preview = await promoteFromAmem(home, { vault: "mine", id: entry.id, ...meta }, { env, project: "p", seam });
       return preview.ok ? promoteFromAmem(home, { vault: "mine", id: entry.id, ...meta, confirm: true, fingerprint: preview.fingerprint }, { env, project: "p", seam }) : preview;
     }],
+    ["promote-from-amem --link-to", async () => {
+      const request = { vault: "mine", id: entry.id, linkTo: "alpha" }, preview = await promoteFromAmem(home, request, { env, project: "p", seam });
+      return preview.ok ? promoteFromAmem(home, { ...request, confirm: true, fingerprint: preview.fingerprint }, { env, project: "p", seam }) : preview;
+    }],
     ["promote", async () => {
       const request = { from: "mine", note: "alpha", to: "team", channel: "cli" as const };
       const preview = promoteToOrg(home, request, { env });
