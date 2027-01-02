@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, opendirSync, readFileSync, readdirSync } from "node:fs";
-import { basename, join, posix, relative } from "node:path";
+import { existsSync, lstatSync, opendirSync, readdirSync, realpathSync } from "node:fs";
+import { basename, dirname, join, posix, relative } from "node:path";
 import { inMcpSession, runtimeEnv, runtimeCwd, runtimeHome, runtimePath } from "../runtime.ts";
 /**
  * The only module that imports the `@staix/agent-mem` root. Promotion and mining load it lazily, so reads,
@@ -8,6 +8,7 @@ import { inMcpSession, runtimeEnv, runtimeCwd, runtimeHome, runtimePath } from "
  * is indexed or copied here: the seam lists candidates from amem's own selection and records amem's own vault link.
  */
 import type { MemoryStore, View } from "@staix/agent-mem";
+import { analysisRead } from "../analysis-input.ts";
 import { amemVersion, checkHostApi } from "./host-api.ts";
 
 export interface AmemCandidate { id: string; project: string; kind: string; title: string | null; text: string; about: string[]; at: string }
@@ -82,6 +83,9 @@ function holds(path: string): boolean {
 }
 /** Whether a shard has a curated store to open; a shard that lost its descriptor is refused instead of being read as absent. */
 function usable(shard: string, label: string): boolean {
+  // agent-mem follows no link to a shard; ask nothing through one. The home itself may be a link.
+  const parent = dirname(shard), linked = (path: string) => lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink();
+  if (linked(shard) || basename(parent) === "projects" && linked(parent)) throw new Error(`amem: ${label} memory shard is a symbolic link, which agent-mem does not follow; run amem doctor before promoting from it`);
   if (existsSync(join(shard, "generation.json"))) return true;
   if (AUTHORED.some(name => holds(join(shard, name)))) throw new Error(`amem: ${label} memory shard has lost its generation.json; run amem doctor before promoting from it`);
   return false;
@@ -148,20 +152,15 @@ function homePolicy(amem: Amem, base: string, piiPatterns: readonly string[] = [
   return amem.configuredPolicy(base, undefined, piiPatterns.length ? { host: amem.createStandalonePolicy({ piiPatterns: [...piiPatterns], host }) } : {});
 }
 /**
- * Whether the memory home's own `piiPatterns` or `denyPaths` withhold a value made of texts. agent-mem's built-in rules alone never do: mining
- * masks an email or a path in a captured row and keeps the row. agent-mem answers for every value its built-in rules accept. For the others,
- * which it would not save today, the configured entries are compared here. Throws when agent-mem cannot use the configuration.
+ * Whether a text matches the memory home's own `piiPatterns` or `denyPaths`, compared as agent-mem's policy does but without its built-in
+ * rules: mining masks an email or a path in a captured row and keeps the row. Throws when agent-mem cannot use the configuration.
  */
-function homeDenies(amem: Amem, base: string): (value: Record<string, string | string[]>) => Promise<boolean> {
-  const own = amem.configuredPolicy(base), builtIn = amem.createStandalonePolicy({}), file = join(base, "amem.config.json");
-  const config = (existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {}) as { piiPatterns?: string[]; denyPaths?: string[] };
-  const patterns = (config.piiPatterns ?? []).map(amem.fold), paths = (config.denyPaths ?? []).map(path => posix.normalize(amem.fold(path)));
-  return async value => {
-    if (!patterns.length && !paths.length) return false;
-    if (await builtIn.screen(value)) return !await own.screen(value);
-    return Object.values(value).flat().map(amem.fold).some(text => patterns.some(pattern => text.includes(pattern))
-      || paths.length > 0 && [text, ...[text, ...text.split(/[\s"'`(){}\[\],;:=<>]+/).filter(Boolean)].map(part => posix.normalize(part))].some(part => paths.some(path => part.includes(path))));
-  };
+function homeDenies(amem: Amem, base: string): (texts: readonly string[]) => boolean {
+  amem.configuredPolicy(base);
+  const config = JSON.parse(analysisRead(join(realpathSync(base), "amem.config.json"), 64 * 1024) ?? "{}") as { piiPatterns?: string[]; denyPaths?: string[] };
+  const patterns = (config.piiPatterns ?? []).map(amem.fold), denied = (config.denyPaths ?? []).map(path => posix.normalize(amem.fold(path)));
+  const named = (text: string) => [text, amem.nodePath(text), ...amem.pathCandidates(text), ...text.split(/[\s"'`(){}\[\],;:=<>]+/)].filter(path => !!path).map(path => posix.normalize(path!));
+  return texts => texts.map(amem.fold).some(text => patterns.some(pattern => text.includes(pattern)) || denied.length > 0 && named(text).some(path => denied.some(entry => path.includes(entry))));
 }
 /** Which version of the home's own configuration is in place, from the file's identity alone; its name and place are agent-mem's documented ones. */
 function homeConfig(base: string): string {
@@ -262,13 +261,13 @@ export async function readAmemForMining(options: { env?: NodeJS.ProcessEnv; proj
     for (const shard of shards) {
       // An older key of a renamed project: agent-mem opens the captures of the current key for it.
       const project = amem.resolveAlias(base, shard.key);
-      if (!await denied({ project: shard.key, current: project })) out.projects.push(shard.key);
+      if (!denied([shard.key, project])) out.projects.push(shard.key);
       const store: MemoryStore | undefined = shared ?? (sharded && existsSync(join(amem.shardDir(base, shard.key), "generation.json"))
         ? amem.openShardStore({ memoryDir: base, project: shard.key, deferPromotions: true, lifecycle: "ignore" }) : undefined);
       try {
         for (const { view } of store?.vaultEntries(shard.key) ?? []) {
           if (!MINE_KINDS.has(view.kind) || view.supersededBy || view.at < options.since) continue;
-          if (!await policy.screen(project === view.project ? view : { ...view, current: project })) { out.screened++; continue; }
+          if (!await policy.screen(view) || project !== view.project && !await policy.screen(project)) { out.screened++; continue; }
           out.records.push({ source: "curated", kind: view.kind, at: view.at, text: [view.title, view.text].filter(Boolean).join("\n"), project: shard.key });
         }
       } catch { out.unreadable++; }
@@ -303,7 +302,7 @@ export async function readAmemForMining(options: { env?: NodeJS.ProcessEnv; proj
               }
             } else if (row.excerpt.trim()) records.push({ source: "capture", kind: row.event, at: row.at, text: row.excerpt, project });
             // The row was screened when it was saved; the home's configuration can have changed since. It is asked about as stored and as mined.
-            if (records.length && await denied({ project: row.project, current: project, tool: row.tool ?? "", paths: row.paths, excerpt: row.excerpt, mined: records.map(record => record.text) })) out.screened++;
+            if (records.length && denied([row.project, project, row.tool ?? "", ...row.paths, row.excerpt, ...records.map(record => record.text)])) out.screened++;
             else out.records.push(...records);
           }
         } catch { out.unreadable++; }

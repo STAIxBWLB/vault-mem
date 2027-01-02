@@ -417,7 +417,7 @@ test("Record capture is parsed into kinds and anchor context, with malformed row
 test("the memory home's own patterns and deny paths withhold curated entries and captured rows (#498 AC1, AC3)", async () => {
   const f = await fixture(), file = join(f.memoryDir, "amem.config.json"), read = () => readAmemForMining({ env: f.env, since: "2026-10-01T00:00:00.000Z" });
   const capture = new CaptureStore({ memoryDir: f.memoryDir, project, now: () => NOW.getTime() });
-  for (const [event, excerpt] of [["Recap", "Summarize the synthetic Harbor Plan for kim@example.org"], ["Record", "amem: decision | src/a.ts | Keep the short lantern list"], ["Recap", "Check Client Files/./sealed/a.md today"], ["Recap", "Check Client Files/./sealed/b.md for kim@example.org"], ["Recap", "Look at Client Files/sealed/../open/c.md"]])
+  for (const [event, excerpt] of [["Recap", "Summarize the synthetic Harbor Plan for kim@example.org"], ["Record", "amem: decision | src/a.ts | Keep the short lantern list"], ["Recap", "Check Client Files/./sealed/a.md today"], ["Recap", "Check Client Files/./sealed/b.md for kim@example.org"], ["Recap", "Look at Client Files/sealed/../open/c.md"], ["Recap", "Look at Client Files/sealed/../open/d.md for kim@example.org"]])
     capture.append({ project, agent: "claude", event: event!, excerpt: excerpt!, at: "2026-10-30T10:00:00.000Z", ...(event === "Record" ? { paths: ["src/lantern-index.ts"] } : {}) } as never);
   capture.close();
   const all = await read();
@@ -433,6 +433,8 @@ test("the memory home's own patterns and deny paths withhold curated entries and
   expect(await count({ piiPatterns: ["harbor plan"] }, /harbor plan/i)).toEqual(new Set(["capture"]));
   // agent-mem normalizes paths with spaces too, whether or not its built-in rules know something else in the row.
   expect(await count({ denyPaths: ["Client Files/sealed"] }, /sealed\/[ab]/)).toEqual(new Set(["capture"]));
+  // Only stored and mined text counts, not the names vmem gives the fields.
+  for (const name of ["mined", "excerpt", "tool:"]) expect(await count({ piiPatterns: [name] }, /$^/)).toEqual(new Set());
   // A Record row is asked about as it is stored, with its prefix and its paths.
   for (const literal of ["amem: decision", "lantern-index"]) expect(await count({ piiPatterns: [literal] }, /lantern list/)).toEqual(new Set(["capture"]));
   // agent-mem's built-in rules stay with the documented masking: the rows with an email or a path are kept.

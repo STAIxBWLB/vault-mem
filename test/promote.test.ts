@@ -704,6 +704,11 @@ test("a linked shard or projects directory is reported without following it (#49
     renameSync(dir, outside); symlinkSync(outside, dir);
     const list = await listPromotionCandidates({ env: f.env, allProjects: true });
     expect(list).toEqual({ projects: [], skipped: [{ project: relative(f.memoryDir, dir), cause: "curated-unavailable", remedy: expect.stringContaining("symbolic link") }] });
+    // With a key from the alias log the project is named, and the empty target is not taken for a project without entries.
+    appendAlias(f.memoryDir, { alias: project, key: renamed, actor: "person", machine: "synthetic" });
+    rmSync(outside, { recursive: true }); mkdirSync(outside);
+    expect((await listPromotionCandidates({ env: f.env, allProjects: true })).skipped!.map(entry => entry.project)).toContain(renamed);
+    await expect(openAmem({ env: f.env, project: renamed })).rejects.toThrow("symbolic link");
   }
 });
 
