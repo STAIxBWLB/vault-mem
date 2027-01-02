@@ -54,29 +54,56 @@ test("dictionary matching, slugs and masking match the Python materialize.py fun
 test("emails and drive paths are masked in every width, and other text stays as written (#503 AC1, AC2)", () => {
   const cases: [string, string][] = [
     ["mail kim＠example.org now", "mail [EMAIL] now"], ["mail ｋｉｍ＠ｅｘａｍｐｌｅ．ｏｒｇ now", "mail [EMAIL] now"], ["mail kim\u200b@exam\u00adple.org now", "mail [EMAIL] now"],
-    ["open c:\\users\\kim\\a.md now", "open [PATH] now"], ["open Ｃ：＼users＼kim now", "open [PATH] now"], ["c:\\a and ABC:\\b", "[PATH] and AB[PATH]"],
+    ["open c:\\users\\kim\\a.md now", "open [PATH] now"], ["open Ｃ：＼users＼kim now", "open [PATH] now"], ["c:/a and ABC:\\b", "[PATH]"], ["see ABC:\\b now", "see AB[PATH] now"],
     ["가격 １０００원 ＠ 오늘, １：１ ⅓ ℅ 담당", "가격 １０００원 ＠ 오늘, １：１ ⅓ ℅ 담당"], ["abc:\\n stays", "abc:\\n stays"], ["👍🏽 a＠b 👨‍👩‍👧 kim@example.org 끝", "👍🏽 a＠b 👨‍👩‍👧 [EMAIL] 끝"],
     // A character that stands for several, and marks that join the letter before them.
     ["mail kim＠ﬁrm.example now", "mail [EMAIL] now"], ["open C:\\ｶﾞｲﾄﾞ\\메모.md now", "open [PATH] now"], ["open /home/cafe\u0301/a.md now", "open [PATH] now"],
     ["open c:\\users/kim\\a.md now", "open [PATH] now"], ["open c:\\\\users\\\\kim now", "open [PATH] now"], ["see https://example.org/a now", "see https:[PATH] now"],
     ["open C:\\reports\\⑴매출.md now", "open [PATH] now"], ["open ｃ：＼reports＼⑴매출.md now", "open [PATH] now"], ["`foo`/bar and `baz`", "`foo`[PATH] and `baz`"],
-    // A path ends where file names are not plain any more, and what follows stays.
-    ["open C:\\work 폴더에서 src\\main.ts", "open [PATH] 폴더에서 src\\main.ts"], ["copy 'C:\\docs\\a.docx' to .\\backup\\a.docx now", "copy '[PATH]' to .\\backup\\a.docx now"], ["open c:\\Case Study\\a.md", "open [PATH] Study\\a.md"],
-    ["cc -Ic:\\sdk\\include -IC:\\sdk\\lib now", "cc -I[PATH] -I[PATH] now"], ["cl /Ic:\\sdk\\include now", "cl [PATH] now"],
+    ["copy 'C:\\docs\\a.docx' to .\\backup\\a.docx now", "copy '[PATH]' to .\\backup\\a.docx now"],
+    ["cc -Ic:\\sdk\\include now", "cc -I[PATH] now"], ["cc -IC:\\sdk\\lib now", "cc -I[PATH] now"], ["cl /Ic:\\sdk\\include now", "cl [PATH] now"],
     // A lowercase drive letter after a script without spaces, and after a longer flag with either separator (#507 AC1).
     ["请打开c:\\docs\\report.docx。然后", "请打开[PATH]。然后"], ["파일c:/docs/report.docx, 다음", "파일[PATH], 다음"], ["ファイルｃ：＼docs＼a.md", "ファイル[PATH]"],
-    ["cc -isystemc:/sdk\\include -isystemC:/sdk/lib -isystemc:\\sdk\\x demo.c", "cc -isystem[PATH] -isystem[PATH] -isystem[PATH] demo.c"],
-    ["go 파일c:/a-Ic:\\sdk\\x and c:/a-Ic:\\sdk\\y now", "go 파일[PATH] and [PATH] now"],
+    ["cc -isystemc:/sdk\\include demo.c", "cc -isystem[PATH] demo.c"], ["cc -isystemC:/sdk/lib demo.c", "cc -isystem[PATH] demo.c"], ["cc -isystemc:\\sdk\\x demo.c", "cc -isystem[PATH] demo.c"],
+    ["go 파일c:/a-Ic:\\sdk\\x now", "go 파일[PATH] now"], ["go c:/a-Ic:\\sdk\\y now", "go [PATH] now"],
     ["alpha_c:\\n alpha1c:\\n -https://example.org", "alpha_c:\\n alpha1c:\\n -https:[PATH]"],
   ];
   expect(cases.map(([text]) => maskText(text, []))).toEqual(cases.map(([, masked]) => masked));
 });
 
+test("where the end of a path is not certain more is hidden, and the rest of the text stays (#506 AC2)", () => {
+  const cases: [string, string][] = [
+    // In quotes: to the closing one on the same line.
+    ['see "c:/Case Study/my notes.md" now', 'see "[PATH]" now'], ["see “c:/Case Study/my notes.md” now", "see “[PATH]” now"], ["see 「c:/Case Study/my notes.md」を確認", "see 「[PATH]」を確認"],
+    ['cc -I"c:/Case Study/Project Name/include" -c main.c', 'cc -I"[PATH]" -c main.c'], ['open(r"C:\\reports\\my notes.md") and \\d', 'open(r"[PATH]") and \\d'],
+    ["run `/opt/My Tools/run me` now", "run `[PATH]` now"], ["run ``/opt/My Tools/run me`` now", "run ``[PATH]`` now"], ["`foo`/bar and `baz qux`", "`foo`[PATH] and `baz qux`"],
+    ["don't open 'c:\\Kim's Files\\a b.md' now", "don't open '[PATH]' now"], ["'C:\\docs\\a.md'를 확인하고 'b c'", "'[PATH]'를 확인하고 'b c'"],
+    ['"c:/Case Study/a b.md', '"[PATH] Study[PATH] b.md'], ['"/home/a\nsays "hello there" again', '"[PATH]\nsays "hello there" again'],
+    // A drive path without quotes: to the last name on the line that a backslash comes before.
+    ["open c:\\Case Study\\notes.md now", "open [PATH] now"], ["C:\\My Files\\plan.md 를 열고", "[PATH] 를 열고"], ["c:\\Node.js Projects\\demo\\main.js", "[PATH]"], ["c:\\docs\\Plan.v2 Drafts\\minutes.md", "[PATH]"],
+    ["open C:\\work 폴더에서 src\\main.ts 확인", "open [PATH] 확인"], ["c:\\a b\\c and d:\\e f\\g then", "[PATH] then"], ["c:\\a b\\ then", "[PATH] then"], ["cl /Ic:\\My Sdk\\include now", "cl [PATH] now"],
+    ["c:\\reports\\my plan.md stays", "[PATH] plan.md stays"], ["open c:\\a\nsee .\\b c", "open [PATH]\nsee .\\b c"], ["open c:\\a\r\nsee .\\b c", "open [PATH]\r\nsee .\\b c"],
+    ["see c:/Case Study/notes.md", "see [PATH] Study[PATH]"], ["see /home/Case Study/notes.md", "see [PATH] Study[PATH]"], ["ls /home/Case\\ Study/a.md now", "ls [PATH] now"],
+    // Signs belong to a name, and the punctuation after it does not.
+    ["c:\\reports\\budget+plan.xlsx now", "[PATH] now"], ["c:\\test\\folder+info/자료.txt now", "[PATH] now"], ["c:\\work\\C++20-tutorial.pdf now", "[PATH] now"], ["C:/C++Projects/Hello/main.cpp now", "[PATH] now"],
+    ["c:\\reports\\[draft]sales.xlsx now", "[PATH] now"], ["/srv/app/(group)/[id]/page.tsx now", "[PATH] now"], ["/data/a&b#1@2=3,4.csv, then", "[PATH], then"], ["see /srv/a+b; or /srv/c! Then", "see [PATH]; or [PATH]! Then"],
+    ["(see /srv/a(1).md) and [c:/b[2].md], x", "(see [PATH]) and [[PATH]], x"], ["**/srv/a** |/srv/b| </div>", "**[PATH]** |[PATH]| <[PATH]>"], ["go to /srv/a：다음, /srv/b，然后", "go to [PATH], [PATH]，然后"],
+    // Lists.
+    ["PATH=/usr/bin:/opt/my+bin next", "PATH=[PATH] next"], ["a) /srv/a, /srv/b and /srv/c.", "a) [PATH], [PATH] and [PATH]"], ["Kim's /srv/a and Lee's notes", "Kim's [PATH] and Lee's notes"],
+    // No path.
+    ["say \"hi there\" and 'a b' or 5 / 2 = 2.5", "say \"hi there\" and 'a b' or 5 / 2 = 2.5"], ["match \\d+ or abc:\\n here, https: and a: b", "match \\d+ or abc:\\n here, https: and a: b"], ["c:\\ and d: \\ stay", "c:\\ and d: \\ stay"],
+  ];
+  expect(cases.map(([text]) => maskText(text, []))).toEqual(cases.map(([, masked]) => masked));
+  // A sample is one line, but a path does not reach over a line break of the record.
+  expect(sampleText("open c:\\a b\\c first\nthen .\\d \"e\nf\"", [], [], 160)).toBe('open [PATH] first then .\\d "e f"');
+  expect(sampleText("open \x1b[1mc:\\a b\\c\x1b[0m first\r\nthen .\\d", [], [], 160)).toBe("open [PATH] first then .\\d");
+});
+
 test("a path of plain names is hidden whole wherever it stands, and the text around it stays (#503 AC1, AC2)", () => {
   const names = ["dir", "자료", "x.y-z_1", "⑴매출"], wrong: string[] = [];
   const quotes = ['""', "''", "``", "“”", "‘’", "«»", "「」", "『』"], prose = [" now", ".", ", 그리고 다음", "를 확인하세요. 다음 단계", "を確認してください。", "입니다. 다음", "→결과"];
-  const around: [before: string, after: string, shown?: string][] = [["open ", " now"], ["open ", ", then"], ["open ", "。次に"], ["open ", "→결과"], ["open ", "、次"], ["open ", ",그리고"],
-    ["PATH=", ";D:\\other\\bin", ";[PATH]"], ["PATH=", ";d:/other/bin", ";[PATH]"], ["cc -I", " now"], ["cl -I", " -Ic:/other now", " -I[PATH] now"],
+  const around: [before: string, after: string, shown?: string][] = [["open ", " now"], ["open ", ", then"], ["open ", "。次に"], ["open ", "→결과"], ["open ", "、次"], ["open ", ",그리고", ""],
+    ["PATH=", ";D:\\other\\bin", ""], ["PATH=", ";d:/other/bin", ""], ["cc -I", " now"], ["cl -I", " -Ic:/other now", " -I[PATH] now"],
     ...prose.map((text): [string, string] => ["(", `)${text}`]), ...quotes.flatMap(([open, close]) => prose.map((text): [string, string] => [`자료 ${open}`, `${close}${text}`]))];
   for (const drive of ["C:", "c:"]) for (const [first, second] of [["\\", "\\"], ["/", "/"], ["\\", "/"], ["/", "\\"]] as const) for (const folder of names) for (const file of names) for (const [before, after, shown] of around) {
     const text = `${before}${drive}${first}${folder}${second}${file}${after}`, masked = maskText(text, []);
