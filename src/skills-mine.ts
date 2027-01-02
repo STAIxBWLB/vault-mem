@@ -300,7 +300,7 @@ export function vaultRecords(home: string, vault: string, since: string, expecte
     if (new Date(timestamp(at)!).toISOString() < since) continue;
     const title = typeof data.title === "string" ? data.title : note.path.replace(/^notes\//, "").replace(/\.md$/, "");
     const description = typeof data.description === "string" ? data.description : "";
-    const joined = (content: string) => [title, description, content].filter(Boolean).join("\n"), text = joined(body.trim()), raw = joined(body.trim() && body);
+    const joined = (content: string) => [title, description, content].filter(Boolean).join("\n"), text = joined(body.trim()), raw = joined(body);
     records.push({ source: "vault", kind: type || "note", at, text, project: `vault:${vault}`, ...(raw !== text ? { raw } : {}) });
   }
   return { records, config, registry: spec.registry, unreadable };

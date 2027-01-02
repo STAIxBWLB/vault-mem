@@ -93,6 +93,13 @@ test("where the end of a path is not certain more is hidden, and the rest of the
     ["see ~/!Archive/a.md now", "see [PATH] now"], ["either / or 'a'/'b' and \"/\" stay", "either / or 'a'/'b' and \"/\" stay"], ["请使用-isystemc:\\sdk\\include 选项", "请使用-isystem[PATH] 选项"], ["파일-Ic:/sdk 확인", "파일-I[PATH] 확인"],
     [`cc -DNAME="" -I"c:/My SDK/include" demo.c`, `cc -DNAME="" -I"[PATH]" demo.c`], [`cc -DNAME='' -I'c:/My SDK/include' demo.c`, `cc -DNAME='' -I'[PATH]' demo.c`], [`cc -DNAME="" -I"/My SDK/include" demo.c`, `cc -DNAME="" -I"[PATH]" demo.c`],
     ['read "~/「자료」/Client Report.md" now', 'read "[PATH]" now'], ["read ~/★자료/notes.md now", "read [PATH] now"], ['split("/", "a b") and \'/\' stay', 'split("/", "a b") and \'/\' stay'],
+    // A quote right before a path opens, whatever stands before it, in every pair of quotes.
+    ["cc -I'Headers' -I'c:/My SDK/include' main.c", "cc -I'Headers' -I'[PATH]' main.c"], ["cc -I'Headers' -I'/My SDK/include' main.c", "cc -I'Headers' -I'[PATH]' main.c"], ['say "foo"/bar and "baz"', 'say "foo"[PATH]"baz"'],
+    ['read "~/ Client Files/Annual Report.md" now', 'read "[PATH]" now'], ['read "~/|자료/Client Report.md" now', 'read "[PATH]" now'], ['<a href="x"/> <b c="y z"> "/ " stay', '<a href="x"/> <b c="y z"> "/ " stay'],
+    ["see ‹c:/Case Study/Client Report.md› now", "see ‹[PATH]› now"], ["see „c:/Case Study/Client Report.md“ now", "see „[PATH]“ now"], ["see »/Case Study/a b.md« now", "see »[PATH]« now"], ["r'c:/My Docs/x'if y", "r'[PATH]'if y"],
+    ["copy ＂C:\\My Docs\\Budget.xlsx＂ to .\\backup\\a.xlsx now", "copy ＂[PATH]＂ to .\\backup\\a.xlsx now"], ["copy ＇C:\\My Docs\\a.md＇ to .\\b now", "copy ＇[PATH]＇ to .\\b now"],
+    // A name of signs, or one that starts with a blank.
+    ["open C:\\! Important\\Budget.xlsx now", "open [PATH] now"], ["open C:\\ Important\\Budget.xlsx now", "open [PATH] now"], ["open C:/! Important", "open [PATH] Important"],
     // Lists.
     ["PATH=/usr/bin:/opt/my+bin next", "PATH=[PATH] next"], ["a) /srv/a, /srv/b and /srv/c.", "a) [PATH], [PATH] and [PATH]"], ["Kim's /srv/a and Lee's notes", "Kim's [PATH] and Lee's notes"],
     // No path.
@@ -102,6 +109,8 @@ test("where the end of a path is not certain more is hidden, and the rest of the
   // A sample is one line, but a path does not reach over a line break of the record.
   expect(sampleText("open c:\\a b\\c first\nthen .\\d \"e\nf\"", [], [], 160)).toBe('open [PATH] first then .\\d "e f"');
   for (const end of ["\n", "\r\n"]) expect(sampleText(`Read /docs/brief.md\\${end}Next steps`, [], [], 160)).toBe("Read [PATH] Next steps");
+  // A page break is not printed, but ends a line of the record too.
+  for (const page of ["\f", "\v", "\x85", "\f가 "]) expect(sampleText(`open C:\\docs\\report.txt first ${page}then copy .\\notes.md now`, [], [], 160)).toBe(`open [PATH] first ${page.slice(1)}then copy .\\notes.md now`);
   expect(sampleText("open \x1b[1mc:\\a b\\c\x1b[0m first\r\nthen .\\d", [], [], 160)).toBe("open [PATH] first then .\\d");
 });
 
@@ -292,6 +301,9 @@ test("a blank line after the frontmatter changes neither a match, a duplicate no
   const root = realpathSync(mkdtempSync(join(tmpdir(), "vmem-mine-"))), home = join(root, "state"), vault = join(root, "vault"); roots.push(root);
   mkdirSync(join(vault, "notes"), { recursive: true });
   addVault(home, { id: "mine", path: vault, kind: "personal", write: "mcp" });
+  const blank = join(vault, "notes", "blank.md"); writeFileSync(blank, "---\ntitle: Note\ntype: decision\ndescription: Harbor Plan\ncreated: 2026-10-20\n---\n\n\n");
+  const [only] = vaultRecords(home, "mine", "2026-10-01T00:00:00.000Z").records; rmSync(blank);
+  expect([only!.text, /Harbor Plan\n+$/.test(only!.raw!), sampleText(only!.text, [], ["Harbor Plan\\n+$"], 160, only!.raw)]).toEqual(["Note\nHarbor Plan", true, "Note [PII]"]);
   const bodies = ["Plan to summarize the meeting 0", "\nPlan to summarize the meeting 0\n", "\nPlan to summarize the meeting 1", "\nPlan to summarize the meeting 2"];
   bodies.forEach((body, i) => writeFileSync(join(vault, "notes", `n${i}.md`), `---\ntitle: Note\ntype: decision\ndescription: Harbor\ncreated: 2026-10-2${i}\n---\n${body}\n`));
   const { records } = vaultRecords(home, "mine", "2026-10-01T00:00:00.000Z");
