@@ -74,7 +74,7 @@ function aliasLogFails(base: string): boolean {
   } catch { return true; }
 }
 function requireAliasLog(base: string): void {
-  if (aliasLogFails(base)) throw new Error("amem: the log of renamed projects (aliases.jsonl) in this memory home cannot be read; check its permissions, then run the command again");
+  if (aliasLogFails(base)) throw new Error("amem: the log of renamed projects (aliases.jsonl) in this memory home cannot be read; check that it is a regular file of at most 64 MiB that you may read, then run the command again");
 }
 /** Refuse a home that no promotion can use, before any store opens. Returns whether the home is split into shards. */
 function checkHome(amem: Amem, base: string): boolean {

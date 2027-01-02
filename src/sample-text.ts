@@ -3,18 +3,21 @@ interface Span { start: number; end: number; label: string }
 const isAscii = (text: string) => /^[\x00-\x7f]*$/.test(text);
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 const WORD = String.raw`[\p{L}\p{N}_]`;
-// A drive letter: an uppercase one before a backslash also inside a word, any one at the start of a word, and before a backslash also right
-// after a compiler flag such as -I. The scheme of `https:/` is none of these.
-const DRIVE = String.raw`(?:[A-Z](?=:\\)|(?<!${WORD})[A-Za-z]|(?<=(?<!${WORD})[-/][A-Za-z]{1,12})[a-z](?=:\\)):[\\/]+`;
-// Punctuation belongs to a name only when more of the name follows soon, so that the end of a sentence or a bracket stays.
-const NAME = String.raw`(?:[^\s\p{P}<>|\x60]|[_.\-]|(?![\\/:*?"'])\p{P}(?=\S{0,8}?${WORD}))`;
+// A drive letter: an uppercase one before a backslash also inside a word, any one at the start of a word or right after a compiler flag such
+// as -I, which before a backslash can be longer. The scheme of `https:/` is none of these.
+const DRIVE = String.raw`(?:[A-Z](?=:\\)|(?<!${WORD})[A-Za-z]|(?<=(?<!${WORD})[-/][A-Za-z])[A-Za-z]|(?<=(?<!${WORD})[-/][A-Za-z]{1,12})[a-z](?=:\\)):[\\/]+`;
+// Punctuation belongs to a name only when more of the name follows soon, so that the end of a sentence or a bracket stays. It ends
+// where another drive path starts, as in a list of them.
+const NAME = String.raw`(?!(?<!${WORD})[A-Za-z]:[\\/])(?:[^\s\p{P}<>|\x60]|[_.\-]|(?![\\/:*?"'])\p{P}(?=\S{0,8}?${WORD}))`;
 // Each is looked for on its own, because one can start inside another.
 const PATHS = [
+  // The plain rule that #503 extends; what it finds stays hidden.
+  String.raw`(?:\/|~\/)[\p{L}\p{N}_.\-/]+|[A-Z]:\\[\p{L}\p{N}_.\-\\]+`,
   // In quotes, a path ends at the closing one.
-  String.raw`(?<=(["'\x60]))(?:${DRIVE}|~?\/)(?:(?!\1)[^\n])+(?=\1)`,
+  ...['""', "''", "\x60\x60", "“”", "‘’", "«»", "「」", "『』"].map(([open, close]) => String.raw`(?<=${open})(?:${DRIVE}|~?\/)[^${close}\n]+(?=${close})`),
   // Outside them, a folder of a drive path may hold spaces when a backslash follows; the last name may not.
-  String.raw`${DRIVE}(?:[^\\/:*?"<>|\n]+\\[\\/]*|[^\s\\/:*?"<>|]+\/[\\/]*)*${NAME}*`,
-  String.raw`~?\/(?:${NAME}|\/)+`,
+  String.raw`${DRIVE}(?:[^\\/:*?"<>|\n]+\\[\\/]*|[^\s\\/:*?"<>|]+\/[\\/]*)*(?:${NAME})*`,
+  String.raw`~?\/(?:\/|${NAME})+`,
 ].map(source => new RegExp(source, "gu"));
 
 /** NFKC form without invisible characters, as agent-mem's own rules read a text, and the source range of each of its units. */

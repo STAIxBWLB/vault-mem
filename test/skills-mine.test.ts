@@ -66,6 +66,19 @@ test("emails and drive paths are masked in every width, and other text stays as 
   expect(cases.map(([text]) => maskText(text, []))).toEqual(cases.map(([, masked]) => masked));
 });
 
+test("a path is hidden whole wherever it stands (#503 AC1)", () => {
+  const names = ["dir", "Case Study", "a+b", "자료", "x.y-z_1"], wrong: string[] = [];
+  const around: [string, string, boolean][] = [["open ", " now", false], ["(", "), then", false], ["PATH=", ";D:\\other\\bin", false], ["PATH=", ";d:/other/bin", false], ["cc -I", " now", false], ["cl /I", " now", false],
+    ...["\"\"", "''", "``", "“”", "‘’", "«»", "「」", "『』"].map(([open, close]): [string, string, boolean] => [`open ${open}`, `${close} now`, true])];
+  for (const drive of ["C:", "c:"]) for (const [first, second] of ["\\\\", "//", "\\/", "/\\"].map(pair => [pair[0]!, pair[1]!] as const)) for (const folder of names) for (const file of names) for (const [before, after, quoted] of around) {
+    // Outside quotes, only a folder name that a backslash follows may hold a space.
+    if (!quoted && (file.includes(" ") || folder.includes(" ") && second === "/")) continue;
+    const path = `${drive}${first}${folder}${second}${file}`, masked = maskText(before + path + after, []);
+    if (/dir|Case|Study|a\+b|자료|x\.y|other|bin|[CcDd]:/.test(masked)) wrong.push(`${before}${path}${after} => ${masked}`);
+  }
+  expect(wrong).toEqual([]);
+});
+
 test("samples from every source are masked as they are shown: in one line, without terminal sequences and after the cut (#503 AC1, #504 AC2)", () => {
   const mine = (text: string, piiPatterns: string[]) => {
     const records: MineRecord[] = (["curated", "capture", "vault"] as const).map((source, i) => ({ source, kind: "decision", at: `2026-10-2${i}T10:00:00.000Z`, text: `${text}\nsummarize the meeting ${i}`, project }));
@@ -526,7 +539,7 @@ test("a home phrase that only the one-line form holds is withheld and counted on
 test("a log of renamed projects that cannot be read ends mining (#504 AC4)", async () => {
   const f = await fixture();
   mkdirSync(join(f.memoryDir, "aliases.jsonl"));
-  await expect(readAmemForMining({ env: f.env, since: "2026-10-01T00:00:00.000Z" })).rejects.toThrow("cannot be read; check its permissions");
+  await expect(readAmemForMining({ env: f.env, since: "2026-10-01T00:00:00.000Z" })).rejects.toThrow("cannot be read; check that it is a regular file");
 });
 
 test("captures of a renamed project are read once and screened under both keys (#498 AC1)", async () => {

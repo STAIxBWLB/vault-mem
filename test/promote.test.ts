@@ -737,7 +737,7 @@ test("the console leaves out a candidate whose cut title matches, before its lim
 test("a log of renamed projects that cannot be read ends promotion (#504 AC4)", async () => {
   const f = await fixture({ sharded: true });
   mkdirSync(join(f.memoryDir, "aliases.jsonl"));
-  for (const which of [{ project }, { allProjects: true }]) await expect(listPromotionCandidates({ env: f.env, ...which })).rejects.toThrow("cannot be read; check its permissions");
+  for (const which of [{ project }, { allProjects: true }]) await expect(listPromotionCandidates({ env: f.env, ...which })).rejects.toThrow("cannot be read; check that it is a regular file");
 });
 
 test("--project names the project it read by its current key, also when the patterns withhold every entry (#499)", async () => {
