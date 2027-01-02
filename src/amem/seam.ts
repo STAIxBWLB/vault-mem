@@ -123,31 +123,38 @@ function shardDirs(base: string): string[] {
   const root = join(base, "projects");
   return (existsSync(root) ? readdirSync(root, { withFileTypes: true }) : []).filter(entry => (entry.isDirectory() || entry.isSymbolicLink()) && /^[0-9a-f]{16}$/.test(entry.name)).map(entry => join(root, entry.name)).sort();
 }
+/** agent-mem's own discovery leaves out a shard with a larger project.json. */
+const MAX_DESCRIPTOR_BYTES = 4096;
 /**
- * The first of these keys whose own shard agent-mem refuses by its paths and descriptors. Opening a store proves nothing about one shard,
- * because agent-mem reads the shared one with every project. The shared shard takes the same checks: when it fails them too, or is not there
- * to tell, the cause can be the state of the whole home.
+ * The first of these keys' shards that agent-mem refuses by its own paths and descriptors, with the code of that refusal. Opening a store
+ * proves nothing about one shard, because agent-mem reads the shared one with every project. The profile check also reads state of the whole
+ * home, so it counts only where the shared shard passes it.
  */
-function refusedShard(amem: Amem, base: string, keys: readonly string[]): string | undefined {
-  const refused = (check: () => boolean) => { try { return check(); } catch { return true; } };
+function refusedShard(amem: Amem, base: string, keys: readonly string[]): { dir: string; code: string } | undefined {
+  const refusal = (check: () => boolean): { code: string } | undefined => { try { return check() ? { code: "" } : undefined; } catch (error) { return { code: String((error as { code?: unknown } | null)?.code) }; } };
   const profile = (shard: { user: true } | { project: string }) => { amem.assertCuratedShardPaths(base, shard); amem.resolveShardProfile(base, shard); return false; };
-  const home = refused(() => !sharedUsable(base) || profile({ user: true }));
-  return keys.find(key => refused(() => {
-    const dir = amem.shardDir(base, key);
-    if (!usable(dir, "this project's")) return false;
-    return linked(join(dir, "project.json")) || amem.readShardDescriptor(base, basename(dir))?.key !== key || !home && profile({ project: key });
-  }));
+  const home = refusal(() => !sharedUsable(base) || profile({ user: true }));
+  for (const key of keys) {
+    const dir = amem.shardDir(base, key), refused = refusal(() => {
+      if (!usable(dir, "this project's")) return false;
+      amem.assertCuratedShardLayout(base, { project: key });
+      const descriptor = lstatSync(join(dir, "project.json"), { throwIfNoEntry: false });
+      return !descriptor || descriptor.size > MAX_DESCRIPTOR_BYTES || amem.readShardDescriptor(base, basename(dir))?.key !== key || !home && profile({ project: key });
+    });
+    if (refused) return { dir, ...refused };
+  }
+  return undefined;
 }
 const sharedUsable = (base: string) => usable(join(base, "user"), "the shared");
 /** Older keys that now mean `project`, without those the person archived or forgot. */
-const activeAliases = (amem: Amem, base: string, project: string) => amem.aliasedKeys(base, project).filter(key => amem.projectState(base, key) === "active");
+function activeAliases(amem: Amem, base: string, project: string): string[] { const state = amem.lifecycleResolver(base); return amem.aliasedKeys(base, project).filter(key => state(key) === "active"); }
 /**
  * The store that holds one project's entries, or undefined when it has none yet; nothing is created. agent-mem decides in one merged
  * read what is current across the project's shard, the shards of its older keys and the shared one. Without a shard of its own, the first
  * older shard is the base of that read, and every row is handed on under `project`, so agent-mem screens the key that is shown.
  */
-function openProject(amem: Amem, base: string, split: boolean, project: string, version: string): MemoryStore | undefined {
-  const aliases = activeAliases(amem, base, project), plain = { memoryDir: base, deferPromotions: true };
+function openProject(amem: Amem, base: string, split: boolean, project: string, aliases: readonly string[], version: string): MemoryStore | undefined {
+  const plain = { memoryDir: base, deferPromotions: true };
   if (aliases.length && !Bun.semver.satisfies(version, `>=${AMEM_ALIAS_MIN_VERSION}`)) throw Object.assign(new Error(`amem: this agent-mem cannot read the older keys of this project; update agent-mem to ${AMEM_ALIAS_MIN_VERSION} or later`), { code: "AMEM_ALIAS_VERSION" });
   const merged = (canonical: string) => aliases.length ? { ...plain, reconcile: { canonical, aliases: [project, ...aliases].filter(key => key !== canonical) } } : plain;
   if (!split) return new amem.MemoryStore(merged(project));
@@ -219,7 +226,7 @@ export async function openAmem(options: AmemOptions = {}): Promise<AmemSeam> {
   const project = amem.resolveAlias(base, key);
   amem.assertProjectActive(base, project);
   const policy = await homePolicy(amem, base, options.piiPatterns, { titleChars: options.titleChars });
-  const store = openProject(amem, base, split, project, options.version ?? amemVersion()), close = () => store?.close();
+  const store = openProject(amem, base, split, project, activeAliases(amem, base, project), options.version ?? amemVersion()), close = () => store?.close();
   if (store && store.profile.kind !== "generation") { close(); throw new Error("amem: promotion requires a generation memory profile; run amem's migration first"); }
   const selection = { project, policy };
   const bound = (): MemoryStore => {
@@ -399,7 +406,7 @@ export async function allProjectCandidates(options: { env?: NodeJS.ProcessEnv; l
         const sharded = split && names.filter(key => usable(amem.shardDir(base, key), "this project's")).length > 0;
         // A project that only captured has nothing to read.
         if (!sharded && !names.some(key => sharedKeys.has(key))) continue;
-        if (sharded || aliases.length) opened = openProject(amem, base, split, project, options.version ?? amemVersion());
+        if (sharded || aliases.length) opened = openProject(amem, base, split, project, aliases, options.version ?? amemVersion());
         const store = opened ?? shared;
         const rows = store ? await amem.vaultCandidates(store, { project, policy, ...(options.limit !== undefined ? { limit: options.limit } : {}) }) : [];
         if (rows.length) projects.push({ project, candidates: rows.map(view) });
@@ -409,8 +416,8 @@ export async function allProjectCandidates(options: { env?: NodeJS.ProcessEnv; l
         const code = String((error as { code?: unknown } | null)?.code), shown = await policy.screen({ project });
         // A key that the policy withholds from the listing is not shown here either. A shard that agent-mem refuses by itself stands for it.
         const broken = shown || !split || code === "AMEM_ALIAS_VERSION" ? undefined : refusedShard(amem, base, names);
-        skipped.push({ project: shown ? project : broken !== undefined ? relative(base, amem.shardDir(base, broken)) : "(withheld)", cause: "curated-unavailable",
-          remedy: NEXT[code] ?? (shown ? "Run amem doctor, or list it alone with --project to see the reason." : "Run amem doctor.") });
+        skipped.push({ project: shown ? project : broken ? relative(base, broken.dir) : "(withheld)", cause: "curated-unavailable",
+          remedy: NEXT[broken ? broken.code : code] ?? (shown ? "Run amem doctor, or list it alone with --project to see the reason." : "Run amem doctor.") });
       } finally { opened?.close(); }
     }
   } finally { shared?.close(); }
