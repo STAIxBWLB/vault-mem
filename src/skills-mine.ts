@@ -5,9 +5,9 @@ import { lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { analysisInput, analysisRead } from "./analysis-input.ts";
 import type { VaultSpec, VmemConfig } from "./config.ts";
-import { oneLine } from "./entry-text.ts";
 import { parseFrontmatter } from "./frontmatter.ts";
 import { canonicalPath, isDenied } from "./platform.ts";
+import { sampleText } from "./sample-text.ts";
 import { codePointCompare as compare, labelCommunities } from "./vault-graph.ts";
 import { SECRET_PATTERNS } from "./write-validation.ts";
 import { PLAIN, UsageError, type TextOptions } from "./text-output.ts";
@@ -109,38 +109,6 @@ export function findMatches(text: string, index: readonly Surface[]): Set<string
   }
   return hits;
 }
-const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
-const PATH = /(?:(?:\/|~\/)[\p{L}\p{N}_.\-/]+|(?:[A-Z]|(?<![\p{L}\p{N}_])[a-z]):\\[\p{L}\p{N}_.\-\\]+)/gu;
-/**
- * Replaces matches in `text`, found without regard to the width of a character or to invisible ones, as agent-mem's own rules do. Everything
- * else stays as written.
- */
-function replaceFolded(text: string, pattern: RegExp, label: string): string {
-  let folded = "", at = 0, out = "", last = 0;
-  const starts: number[] = [], ends: number[] = [];
-  for (const char of text) {
-    const form = /\p{Default_Ignorable_Code_Point}/u.test(char) ? "" : char.normalize("NFKC"), end = at + char.length;
-    // A character that stands for several, such as the care-of sign, is not part of an address or a path.
-    const used = form.length > 1 ? char : form;
-    for (let i = 0; i < used.length; i++) { starts.push(at); ends.push(end); }
-    folded += used; at = end;
-  }
-  for (const match of folded.matchAll(pattern)) {
-    out += text.slice(last, starts[match.index]!) + label; last = ends[match.index + match[0].length - 1]!;
-  }
-  return out + text.slice(last);
-}
-/** mask_text(): emails, absolute paths, then registry people (longest first). */
-export function maskText(text: string, people: readonly string[]): string {
-  let masked = replaceFolded(replaceFolded(text, EMAIL, "[EMAIL]"), PATH, "[PATH]");
-  for (const name of people) {
-    if (!name) continue;
-    // Same rule as findMatches: ASCII names case-insensitively, others (Hangul) exactly; names are literals.
-    const literal = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    masked = masked.replace(new RegExp(literal, isAscii(name) ? "gi" : "g"), "[PERSON]");
-  }
-  return masked;
-}
 /** Host runtimes inject these envelopes through UserPromptSubmit; they are not human prompts. */
 const SYNTHETIC_PREFIXES = ["<task-notification>", "<task-notification ", "<channel ", "<agent-message "] as const;
 /** True for a capture UserPromptSubmit record whose text, after leading whitespace, starts with a synthetic envelope. */
@@ -148,22 +116,6 @@ export function isSyntheticPrompt(record: Pick<MineRecord, "source" | "kind" | "
   if (record.source !== "capture" || record.kind !== "UserPromptSubmit") return false;
   const text = record.text.trimStart();
   return SYNTHETIC_PREFIXES.some(prefix => text.startsWith(prefix));
-}
-/** The vault config's `piiPatterns` (regular expressions, as everywhere in vmem) redact sample text from every source to `[PII]`. */
-export function redactPatterns(text: string, patterns: readonly string[]): string {
-  let out = text;
-  for (const pattern of patterns) if (pattern) out = out.replace(new RegExp(pattern, "gi"), "[PII]");
-  return out;
-}
-/**
- * The line that a report shows of a record. Names and patterns are looked for in the text as written, in that line and in its cut form,
- * because each can match where the one before did not.
- */
-function sampleText(text: string, people: readonly string[], piiPatterns: readonly string[]): string {
-  // A pattern can match the label of an earlier pass; it stays one label.
-  const hide = (value: string) => redactPatterns(maskText(value, people), piiPatterns).replace(/\[+PII\]+/g, "[PII]");
-  const line = hide(oneLine(hide(text))), points = Array.from(line);
-  return points.length > SAMPLE_CHARS ? hide(points.slice(0, SAMPLE_CHARS).join("")) + "…" : line;
 }
 export function allPeople(projects: RegistryProject[]): string[] {
   const names = new Set<string>();
@@ -259,7 +211,7 @@ export function communityToCandidate(cid: number, members: readonly string[], gr
   for (const id of records) sources[graph.records.get(id)!.source]++;
   const samples = records.slice(0, 5).map(id => {
     const record = graph.records.get(id)!;
-    return { source: record.source, kind: record.kind, at: record.at, text: sampleText(record.text, people, piiPatterns) };
+    return { source: record.source, kind: record.kind, at: record.at, text: sampleText(record.text, people, piiPatterns, SAMPLE_CHARS) };
   });
   return {
     cid, label, gloss, size: records.length, day_span: daySpan, unique_days: uniqueDays, cohesion: round3(cohesion), novelty: round3(novelty), rank: round3(rank),

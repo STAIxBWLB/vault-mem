@@ -5,12 +5,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 // Test-only: the fixture authors amem rows through agent-mem's own stores; src/ reaches the root only via the seam.
 import { appendAlias, CaptureStore, MemoryStore, migrate } from "@staix/agent-mem";
+import { terminalText } from "@staix/cli-output";
 import { readAmemForMining } from "../src/amem/seam.ts";
+import { maskText, oneLine, sampleText } from "../src/sample-text.ts";
 import { addVault } from "../src/registry.ts";
 import { runAsync } from "../src/cli.ts";
 import { createVaultMcp, VMEM_TOOL_NAMES } from "../src/mcp-vault.ts";
 import {
-  allPeople, buildSurfaceIndex, isSyntheticPrompt, communityToCandidate, findMatches, jaccard, maskText, mineRecords, mineSkills, nodeId, skillFrontmatter, slugify, tokenize,
+  allPeople, buildSurfaceIndex, isSyntheticPrompt, communityToCandidate, findMatches, jaccard, mineRecords, mineSkills, nodeId, skillFrontmatter, slugify, tokenize,
   type MineRecord, type RegistryProject, type ScoreGraph, type SurfaceKind,
 } from "../src/skills-mine.ts";
 
@@ -54,6 +56,10 @@ test("emails and drive paths are masked in every width, and other text stays as 
     ["mail kim＠example.org now", "mail [EMAIL] now"], ["mail ｋｉｍ＠ｅｘａｍｐｌｅ．ｏｒｇ now", "mail [EMAIL] now"], ["mail kim\u200b@exam\u00adple.org now", "mail [EMAIL] now"],
     ["open c:\\users\\kim\\a.md now", "open [PATH] now"], ["open Ｃ：＼users＼kim now", "open [PATH] now"], ["c:\\a and ABC:\\b", "[PATH] and AB[PATH]"],
     ["가격 １０００원 ＠ 오늘, １：１ ⅓ ℅ 담당", "가격 １０００원 ＠ 오늘, １：１ ⅓ ℅ 담당"], ["abc:\\n stays", "abc:\\n stays"], ["👍🏽 a＠b 👨‍👩‍👧 kim@example.org 끝", "👍🏽 a＠b 👨‍👩‍👧 [EMAIL] 끝"],
+    // A character that stands for several, and marks that join the letter before them.
+    ["mail kim＠ﬁrm.example now", "mail [EMAIL] now"], ["open C:\\ｶﾞｲﾄﾞ\\메모.md now", "open [PATH] now"], ["open /home/cafe\u0301/a.md now", "open [PATH] now"],
+    ['open "c:\\Case Study\\my notes.md" now', 'open "[PATH]" now'], ["open '/home/kim/Case Study/a.md' now", "open '[PATH]' now"], ["open c:\\Case Study\\notes.md now", "open [PATH] now"],
+    ["open c:\\users/kim\\a.md now", "open [PATH] now"], ["open c:\\\\users\\\\kim now", "open [PATH] now"], ["see https://example.org/a now", "see https:[PATH] now"],
   ];
   expect(cases.map(([text]) => maskText(text, []))).toEqual(cases.map(([, masked]) => masked));
 });
@@ -63,20 +69,27 @@ test("samples from every source are masked as they are shown: in one line, witho
     const records: MineRecord[] = (["curated", "capture", "vault"] as const).map((source, i) => ({ source, kind: "decision", at: `2026-10-2${i}T10:00:00.000Z`, text: `${text}\nsummarize the meeting ${i}`, project }));
     const result = mineRecords({ vault: "mine", days: 30, since: "2026-10-01T00:00:00.000Z", projects: [], records, vocab: { actions, objects }, registry: projects, skills: [], minSize: 3, minNovelty: 0, today: "2026-10-31", piiPatterns });
     expect(result.records).toEqual({ curated: 1, capture: 1, vault: 1 });
-    const samples = result.candidates.flatMap(candidate => candidate.samples.map(sample => sample.text));
-    expect(samples).toHaveLength(3);
-    for (const sample of samples) expect(result.report).toContain(sample);
-    return samples[0]!;
+    const samples = result.candidates.flatMap(candidate => candidate.samples).sort((a, b) => a.at.localeCompare(b.at));
+    expect(samples.map(sample => sample.source)).toEqual(["curated", "capture", "vault"]);
+    for (const sample of samples) expect(result.report).toContain(`[${sample.source}/decision ${sample.at.slice(0, 10)}] ${sample.text}\n`);
+    const shown = samples.map(sample => sample.text.replace(/ summarize the meeting \d$/, ""));
+    expect(new Set(shown).size).toBe(1);
+    return shown[0]!;
   };
-  expect(mine("Mail kim＠example.org from c:\\users\\kim", [])).toBe("Mail [EMAIL] from [PATH] summarize the meeting 0");
-  expect(mine("The Harbor\nPlan is short", ["Harbor P[a-z]+"])).toBe("The [PII] is short summarize the meeting 0");
-  expect(mine("The Harbor \x1b[1mPlan\x1b[0m is short", ["Harbor P[a-z]+"])).toBe("The [PII] is short summarize the meeting 0");
-  expect(mine("Ask Kim\nMinsu today", [])).toBe("Ask [PERSON] today summarize the meeting 0");
-  // A pattern that stops at a line break hides that line only, and one that matches a label leaves one label.
-  expect(mine("Owner: someone\nKeep this", ["Owner: .*", "PII"])).toBe("[PII] Keep this summarize the meeting 0");
+  expect(mine("Mail kim＠example.org from c:\\users\\kim", [])).toBe("Mail [EMAIL] from [PATH]");
+  expect(mine("The Harbor\nPlan is short", ["Harbor P[a-z]+"])).toBe("The [PII] is short");
+  expect(mine("The Harbor \x1b[1mPlan\x1b[0m is short", ["Harbor P[a-z]+"])).toBe("The [PII] is short");
+  expect(mine("Ask Kim\nMinsu today", [])).toBe("Ask [PERSON] today");
+  // No replacement hides another match from the search, and a label is never searched.
+  expect(mine("The Harbor\nPlan is short", ["Harbor P[a-z]+", "Plan"])).toBe("The [PII] is short");
+  expect(mine("Open c:\\Users\\\x1b[1mkim\x1b[0m\\report.md today", [])).toBe("Open [PATH] today");
+  expect(sampleText("Ask Mr Son today", ["Son"], ["PERSON", "PII"], 160)).toBe("Ask Mr [PERSON] today");
+  // A label that does not fit is left out whole.
+  expect(sampleText("Ask Mr Son today", ["Son"], [], 10)).toBe("Ask Mr …");
   const long = mine(`${"x".repeat(50)} `.repeat(20), ["x{9}$"]);
   expect(long.endsWith("…")).toBe(true);
   expect(long).not.toMatch(/x{9}…$/);
+  for (const text of ["  a \t\n b\u00a0\u3000c \x1b[31md\x1b[0m \r\n", "", " \n", "한글\n\n👍 e"]) expect(oneLine(text)).toBe(terminalText(text).replace(/\s+/g, " ").trim());
 });
 
 test("SKILL.md parsing, tokens, Jaccard and candidate scoring match the Python analyze.py functions", () => {

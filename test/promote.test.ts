@@ -729,6 +729,7 @@ test("the console leaves out a candidate whose cut title matches, before its lim
   const pattern = ["Harbor P[a-z]+$"];
   expect((await shown(50, pattern)).map(c => c.id)).toEqual(all.map(c => c.id).filter(other => other !== id));
   expect(await shown(1, pattern)).toHaveLength(1);
+  expect((await listPromotionCandidates({ env: f.env, project, piiPatterns: pattern, titleChars: 160 })).projects[0]!.candidates.map(c => c.id)).not.toContain(id);
   // The command line shows the whole title, which does not match.
   expect((await listPromotionCandidates({ env: f.env, project, piiPatterns: pattern })).projects[0]!.candidates.map(c => c.id)).toContain(id);
 });

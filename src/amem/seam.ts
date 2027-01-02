@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, opendirSync, readFileSync, realpathSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, opendirSync, openSync, readSync, realpathSync } from "node:fs";
 import { basename, join, posix } from "node:path";
 import { inMcpSession, runtimeEnv, runtimeCwd, runtimeHome, runtimePath } from "../runtime.ts";
 /**
@@ -25,7 +25,7 @@ export interface AmemSeam {
   recordLink(id: string, path: string): Promise<string>;
   close(): void;
 }
-export interface AmemOptions { env?: NodeJS.ProcessEnv; home?: string; project?: string; cwd?: string; piiPatterns?: string[]; version?: string }
+export interface AmemOptions { env?: NodeJS.ProcessEnv; home?: string; project?: string; cwd?: string; piiPatterns?: string[]; version?: string; /** For a list that cuts its titles to this length. */ titleChars?: number }
 const ID = /^[a-f0-9]{32}$/;
 /** Load the agent-mem root now. `vmem mcp` calls it at start; every other caller keeps the lazy load. */
 async function loadAmem() {
@@ -59,7 +59,12 @@ function sessionProjectKey(amem: Awaited<ReturnType<typeof loadAmem>>, cwd: stri
 type Amem = Awaited<ReturnType<typeof loadAmem>>;
 /** Whether the log of renamed projects exists and cannot be read. agent-mem reads that as "no renames", so a current key would go unchecked. */
 function aliasLogFails(base: string): boolean {
-  try { readFileSync(join(base, "aliases.jsonl")); return false; } catch (error) { return (error as NodeJS.ErrnoException).code !== "ENOENT"; }
+  const file = join(base, "aliases.jsonl");
+  try {
+    if (!lstatSync(file, { throwIfNoEntry: false })) return false;
+    const fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
+    try { if (!fstatSync(fd).isFile()) return true; readSync(fd, Buffer.alloc(1)); return false; } finally { closeSync(fd); }
+  } catch { return true; }
 }
 function requireAliasLog(base: string): void {
   if (aliasLogFails(base)) throw new Error("amem: the log of renamed projects (aliases.jsonl) in this memory home cannot be read; check its permissions, then run the command again");
@@ -176,7 +181,7 @@ export async function openAmem(options: AmemOptions = {}): Promise<AmemSeam> {
   // A checkout or a request can still carry an older key; agent-mem's own commands read it as the current one.
   const project = amem.resolveAlias(base, key);
   amem.assertProjectActive(base, project);
-  const policy = await homePolicy(amem, base, options.piiPatterns);
+  const policy = await homePolicy(amem, base, options.piiPatterns, { titleChars: options.titleChars });
   const store = openProject(amem, base, split, project, options.version ?? amemVersion()), close = () => store?.close();
   if (store && store.profile.kind !== "generation") { close(); throw new Error("amem: promotion requires a generation memory profile; run amem's migration first"); }
   const selection = { project, policy };
@@ -249,7 +254,7 @@ export async function readAmemForMining(options: { env?: NodeJS.ProcessEnv; proj
   if (!existsSync(base)) return out;
   requireAliasLog(base);
   const config = homeConfig(base), policy = await homePolicy(amem, base, options.piiPatterns, { shown: false }), home = await homeDenies(amem, base);
-  const { oneLine } = await import("../entry-text.ts");
+  const { oneLine } = await import("../sample-text.ts");
   // A report shows a record as one line, where a phrase can match that a line break splits in the stored text.
   const denied = (texts: readonly string[]) => home !== undefined && home([...new Set(texts.flatMap(text => [text, oneLine(text)]))]);
   const captures = new Set<string>();

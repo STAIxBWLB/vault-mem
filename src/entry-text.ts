@@ -1,4 +1,5 @@
 import { terminalText } from "@staix/cli-output";
+import { oneLine } from "./sample-text.ts";
 /**
  * What vmem makes out of an agent-mem entry's text. The note draft is built from these parts and the configured PII patterns are
  * matched against the same parts, so nothing is listed or drafted that the patterns did not see.
@@ -54,8 +55,6 @@ export function draftParts(entry: EntryText, chosenTitle?: string) {
     values: [...(sections ?? []).map(([, value]) => value), ...listed],
   };
 }
-/** One line of a text as every output shows it: without terminal sequences, which a terminal drops and JSON would keep. */
-export const oneLine = (text: string) => terminalText(text).replace(/\s+/g, " ").trim();
 /** How much of a title the console's Promote panel and inbox show, in Unicode code points. */
 export const CONSOLE_TITLE_CHARS = 160;
 export const cutTitle = (title: string, chars = CONSOLE_TITLE_CHARS) => Array.from(title).slice(0, chars).join("");

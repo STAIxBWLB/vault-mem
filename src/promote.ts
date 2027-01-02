@@ -214,7 +214,7 @@ export async function listPromotionCandidates(options: { env?: NodeJS.ProcessEnv
     const { projects, skipped } = await allProjectCandidates({ env: options.env, limit, piiPatterns: options.piiPatterns, titleChars: options.titleChars });
     return { projects: projects.map(p => ({ project: p.project, candidates: p.candidates.map(brief) })), ...(skipped.length ? { skipped } : {}) };
   }
-  const seam = await (options.seam ?? defaultSeam)({ env: options.env, ...(options.project ? { project: options.project } : {}), ...(options.cwd ? { cwd: options.cwd } : {}), piiPatterns: options.piiPatterns });
+  const seam = await (options.seam ?? defaultSeam)({ env: options.env, ...(options.project ? { project: options.project } : {}), ...(options.cwd ? { cwd: options.cwd } : {}), piiPatterns: options.piiPatterns, ...(options.titleChars !== undefined ? { titleChars: options.titleChars } : {}) });
   try { return { projects: [{ project: seam.project, candidates: (await seam.candidates(limit)).map(brief) }] }; }
   finally { seam.close(); }
 }
