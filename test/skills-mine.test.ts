@@ -101,6 +101,8 @@ test("where the end of a path is not certain more is hidden, and the rest of the
     ['read "~/> Client Files/Annual Report.md" now', 'read "[PATH]" now'], ['read "/> Client Files/a b.md" now', 'read "[PATH]" now'], ['copy "/opt"/tools to "Backup Folder" now', 'copy "[PATH]"[PATH]"Backup Folder" now'],
     ['read `cat "/etc/hosts"` (`~/My Files/Annual Report.md`) today', 'read `cat "[PATH]"` (`[PATH]`) today'], ['{"cwd":"C:\\\\"}', '{"cwd":"[PATH]"}'], ['{"cwd":"C:\\"}', '{"cwd":"C:\\"}'],
     ['{"cwd":"C:\\/"} x', '{"cwd":"[PATH]"} x'], ['{"cwd":"C:\\\\","out":"D:\\\\Team\\\\file.md"}', '{"cwd":"[PATH]","out":"[PATH]"}'], ['{"cwd":"C:\\","out":"D:\\Team\\file.md"}', '{"cwd":"C:\\","out":"[PATH]"}'],
+    ['Compare ` $HOME `/docs with `~/Client Files/Annual Report.md` today', 'Compare ` $HOME `[PATH] with `[PATH]` today'], ['don`t use `c:/Case Study/a b.md` now', 'don`t use `[PATH]` now'],
+    ['open /\\[draft\\]sales.xlsx now', 'open [PATH] now'], ['ls /\\[Archive\\]/minutes.md', 'ls [PATH]'], ['open ~/:draft.md', 'open [PATH]'], ['cd ~/📂 now', 'cd [PATH] now'], ['in ~/, or ~/: or (~/) or ~/*', 'in ~/, or ~/: or (~/) or ~/*'],
     ['open ~/\\[draft\\]sales.xlsx now', 'open [PATH] now'], ['open ~/\\(draft\\)\\ sales.xlsx now', 'open [PATH] now'],
     // A name of signs, or one that starts with a blank.
     ["open C:\\! Important\\Budget.xlsx now", "open [PATH] now"], ["open C:\\ Important\\Budget.xlsx now", "open [PATH] now"], ["open C:/! Important", "open [PATH] Important"],

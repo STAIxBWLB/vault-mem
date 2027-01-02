@@ -9,8 +9,8 @@ const DRIVE = String.raw`(?:[A-Z](?=:\\)|(?<![A-Za-z0-9_])[A-Za-z]|(?<=(?<![A-Za
 // Where the text does not say where a path ends, more is hidden and not less (#506).
 /** What no name holds: blanks, controls, angle signs, the bar, quotes, and the punctuation and arrows of a sentence in other widths. */
 const ENDING = String.raw`\s\p{Cc}<>|"＂＇\x60“”„‟«»‹›「」『』｢｣《》〈〉【】。、，；！？…←→↔⇐⇒⇔`, ENDS = new RegExp(`[${ENDING}]`, "u");
-// A name that starts with another sign needs a letter, digit or underscore after it.
-const DRIVE_AT = new RegExp(DRIVE, "uy"), POSIX_AT = new RegExp(String.raw`~\/\\[^${ENDING}\\]|~?\/(?:[\p{L}\p{N}\p{M}_.\-/([{@#$+&%]|[^${ENDING}'‘’\\*?:)\]}]{1,8}[\p{L}\p{N}_])`, "uy");
+// A name that starts with another sign needs a letter, digit or underscore after it, but not after `~/`. An escaped sign starts one too.
+const DRIVE_AT = new RegExp(DRIVE, "uy"), POSIX_AT = new RegExp(String.raw`~\/(?=[:,;!=]*[^${ENDING}'‘’\\*?)\]}:,;!=])|~\/\\[^${ENDING}\\]|\/\\[^${ENDING}\\\p{L}\p{N}]|~?\/(?:[\p{L}\p{N}\p{M}_.\-/([{@#$+&%]|[^${ENDING}'‘’\\*?:)\]}]{1,8}[\p{L}\p{N}_])`, "uy");
 const ROOT_AT = /~?\//y;
 const LINE_END = /[\n\r\v\f\x85\u2028\u2029]/g;
 const OPEN = "([{（［｛", CLOSE = ")]}）］｝";
@@ -46,7 +46,7 @@ function nameEnd(text: string, from: number, escapes = false): number {
  * backslash comes before.
  */
 function* paths(text: string): Generator<[start: number, end: number]> {
-  let next = 0, stop = 0, last = -1, lastEnd = -1, nameTo = 0, unclosed = "", code = false;
+  let next = 0, stop = 0, last = -1, lastEnd = -1, nameTo = 0, unclosed = "", code = false, padded = false;
   for (let at = 0; at < text.length; at++) {
     if (at >= next) {
       LINE_END.lastIndex = at; stop = LINE_END.exec(text)?.index ?? text.length; next = stop + 1;
@@ -55,9 +55,9 @@ function* paths(text: string): Generator<[start: number, end: number]> {
       unclosed = ""; code = false;
     }
     const char = text[at]!, close = QUOTES.get(char);
-    // Backticks mark code in pairs, so the second run of them closes.
-    if (char === "`" && text[at - 1] !== "`") code = !code;
-    if (close && !unclosed.includes(char) && (char !== "`" || code || /\s/.test(text[at - 1] ?? " "))) {
+    // Backticks mark code in pairs, so the second run of them closes. After a blank it does so only where a blank follows the first one too.
+    if (char === "`" && text[at - 1] !== "`" && (code = !code)) padded = /\s/.test(text[at + 1] ?? "");
+    if (close && !unclosed.includes(char) && (char !== "`" || code || !padded && /\s/.test(text[at - 1] ?? " "))) {
       DRIVE_AT.lastIndex = ROOT_AT.lastIndex = at + 1;
       const from = DRIVE_AT.test(text) ? DRIVE_AT.lastIndex : ROOT_AT.test(text) ? ROOT_AT.lastIndex : 0;
       // A drive alone ends at its quote too. With one separator, as in `"C:\"`, it is no path, but with two, as in JSON, it is hidden.
