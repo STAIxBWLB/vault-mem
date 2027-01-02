@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.26.7] - 2027-01-02
+
 - `vmem promote-from-amem --all-projects` now refuses a missing memory home and one without a generation profile, as `--project` does; it used to report no candidates, or candidates that no preview accepted (#494). The console still shows an empty list without a memory home.
 - `--all-projects` names the projects it could not read, in `skipped` with `--json` and under "Not read" in the text output, and includes the shared entries of projects without a shard (#494). Both were left out without a word.
 - Entries kept under an aliased older project key are listed, previewed and linked under the current key (#494). `--all-projects` lists them once, under the current key. This needs agent-mem 0.52.0 or later. An older key given with `--project` or by the checkout now means the current one.
