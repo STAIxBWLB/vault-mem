@@ -712,6 +712,11 @@ test("the memory home's own policy also matches what promotion makes out of an e
   expect(await listed()).toEqual(all.filter(other => other !== id));
   const seam = await openAmem(options);
   try { expect(await seam.entry(id)).toBeUndefined(); await expect(seam.checkLink(id, "notes/other.md")).rejects.toThrow(); } finally { seam.close(); }
+  // A deny path applies to the same texts and leaves the others alone.
+  for (const [path, left] of [["harbor plan", all.filter(other => other !== id)], ["Client Files/sealed", all]] as const) {
+    writeFileSync(join(f.memoryDir, "amem.config.json"), JSON.stringify({ denyPaths: [path] }));
+    expect(await listed()).toEqual([...left]);
+  }
 });
 
 test("the console leaves out a candidate whose cut title matches, before its limit (#504 AC3)", async () => {
