@@ -9,13 +9,12 @@ import type { LogReceipt } from "./log-types.ts";
 import type { TidyResult } from "./tidy.ts";
 import type { OrgPromoteResult } from "./org-promote.ts";
 import { STAGED_DESCRIPTION, type SyncResult } from "./sync.ts";
-import type { PromoteResult } from "./promote.ts";
+import type { PromoteResult, PromotionCandidates } from "./promote.ts";
 import { notePath } from "./write-operations.ts";
 import { plural, shellWord, type TextOptions } from "./text-output.ts";
 
 /** The words the command was run with (`[command, ...args]`, no `--color`) and its positional arguments. */
 export interface WriteContext { argv: string[]; positional: string[] }
-type Candidates = { projects: { project: string; candidates: { id: string; project: string; kind: string; title: string | null; at: string }[] }[] };
 
 const short = (sha: string | null) => sha ? sha.slice(0, 12) : "-";
 const action = (c: ChangeReceipt) => c.beforeSha === null ? "create" : c.sha256 === null ? "delete" : "update";
@@ -144,9 +143,10 @@ export function renderSync(r: SyncResult, o: TextOptions, ctx: WriteContext): st
 }
 
 /** `promote-from-amem <vault>`: the candidate table per project. */
-export function renderCandidates(r: Candidates, o: TextOptions, ctx: WriteContext): string {
+export function renderCandidates(r: PromotionCandidates, o: TextOptions, ctx: WriteContext): string {
   const vault = ctx.positional[0] ?? "?", found = r.projects.filter(p => p.candidates.length), out = report("promote-from-amem", o);
   if (!found.length) out.section("Candidates").note("no promotion candidates");
+  if (r.skipped?.length) { out.section("Not read", plural(r.skipped.length, "project")); for (const p of r.skipped) out.bullet("warn", `${p.project}: ${p.cause}. ${p.remedy}`); }
   for (const project of found) { out.section(project.project, plural(project.candidates.length, "candidate")); out.table(["ID", "Kind", "At", "Title"], project.candidates.map(c => [c.id, c.kind, c.at, c.title ?? ""])); }
   if (found.length) { const first = found[0]!.candidates[0]!; out.next(["vmem", "promote-from-amem", vault, first.id, "--project", first.project, ...expectedRootFlags()].map(shellWord).join(" ")); }
   return done(out, o);

@@ -65,6 +65,10 @@ function writes(home: string, env: Record<string, string>): [string, () => Promi
       const preview = await promoteFromAmem(home, { vault: "mine", id: entry.id, ...meta }, { env, project: "p", seam });
       return preview.ok ? promoteFromAmem(home, { vault: "mine", id: entry.id, ...meta, confirm: true, fingerprint: preview.fingerprint }, { env, project: "p", seam }) : preview;
     }],
+    ["promote-from-amem --link-to", async () => {
+      const request = { vault: "mine", id: entry.id, linkTo: "alpha" }, preview = await promoteFromAmem(home, request, { env, project: "p", seam });
+      return preview.ok ? promoteFromAmem(home, { ...request, confirm: true, fingerprint: preview.fingerprint }, { env, project: "p", seam }) : preview;
+    }],
     ["promote", async () => {
       const request = { from: "mine", note: "alpha", to: "team", channel: "cli" as const };
       const preview = promoteToOrg(home, request, { env });
@@ -84,6 +88,19 @@ test("an extended PII policy refuses every write kind with PII_POLICY and leaves
     expect(result.issues.find(i => i.code === "PII_POLICY")!.message, kind).toContain("newer vmem");
   }
   expect(bytes(f.root)).toEqual(before);
+});
+
+test("a link previewed before the vault got an unknown policy is refused at confirm and not recorded (#494 AC6)", async () => {
+  const f = fixture(false), links: string[] = [], request = { vault: "mine", id: entry.id, linkTo: "alpha" };
+  const recording: SeamFactory = async (...args) => ({ ...await seam(...args), recordLink: async (_id, path) => { links.push(path); return path; } });
+  const preview = await promoteFromAmem(f.home, request, { env: f.env, project: "p", seam: recording });
+  expect(preview).toMatchObject({ ok: true, preview: true, action: "link" });
+  const file = join(f.home, CONFIG_FILE), raw = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...raw, version: CONFIG_VERSION + 1, vaults: raw.vaults.map((v: object) => ({ ...v, pii: { email: { notes: "deny", futureSurface: "deny" } } })) }));
+  const confirmed = await promoteFromAmem(f.home, { ...request, confirm: true, fingerprint: preview.fingerprint }, { env: f.env, project: "p", seam: recording });
+  expect(confirmed.ok).toBe(false);
+  expect(confirmed.issues.map(i => i.code)).toContain("PII_POLICY");
+  expect(links).toEqual([]);
 });
 
 test("the same writes succeed on a plain format-1 policy", async () => {

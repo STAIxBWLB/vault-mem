@@ -11,7 +11,7 @@ import { analysisInput } from "../analysis-input.ts";
 import { resolveHome } from "../home.ts";
 import { createVaultMcp } from "../mcp-vault.ts";
 import { validArguments } from "../mcp.ts";
-import { listPromotionCandidates } from "../promote.ts";
+import { consoleCandidates } from "../promote.ts";
 import { changeSettings, settingsSnapshot, loadRegistry } from "../registry.ts";
 import { createSnapshotRevision, createPromoteSnapshot, nextSnapshotCursor } from "./snapshot-cache.ts";
 import { CONSOLE_ACTIONS, loadGraphAssembly, resolveGraphPage, assembleSemanticPages, resolveSemanticPage, resolveLayoutPage } from "./graph-snapshot.ts";
@@ -212,7 +212,7 @@ export const plugin: ConsolePlugin = {
     const projectOf = new Map<string, string>();
     const revision = createSnapshotRevision(home, mcp.vaults);
     const candidates = async () => {
-      const { projects } = await listPromotionCandidates({ allProjects: true, limit: 50, piiPatterns: loadRegistry(home).piiPatterns });
+      const { projects } = await consoleCandidates({ limit: 50, piiPatterns: loadRegistry(home).piiPatterns });
       projectOf.clear();
       for (const p of projects) for (const c of p.candidates) projectOf.set(c.id, c.project);
       return { projects };
