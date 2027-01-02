@@ -12,7 +12,7 @@ import { addVault } from "../src/registry.ts";
 import { runAsync } from "../src/cli.ts";
 import { createVaultMcp, VMEM_TOOL_NAMES } from "../src/mcp-vault.ts";
 import {
-  allPeople, buildSurfaceIndex, isSyntheticPrompt, communityToCandidate, findMatches, jaccard, mineRecords, mineSkills, nodeId, skillFrontmatter, slugify, tokenize,
+  allPeople, buildSurfaceIndex, isSyntheticPrompt, communityToCandidate, findMatches, jaccard, mineRecords, mineSkills, vaultRecords, nodeId, skillFrontmatter, slugify, tokenize,
   type MineRecord, type RegistryProject, type ScoreGraph, type SurfaceKind,
 } from "../src/skills-mine.ts";
 
@@ -88,6 +88,9 @@ test("where the end of a path is not certain more is hidden, and the rest of the
     ["c:\\reports\\budget+plan.xlsx now", "[PATH] now"], ["c:\\test\\folder+info/자료.txt now", "[PATH] now"], ["c:\\work\\C++20-tutorial.pdf now", "[PATH] now"], ["C:/C++Projects/Hello/main.cpp now", "[PATH] now"],
     ["c:\\reports\\[draft]sales.xlsx now", "[PATH] now"], ["/srv/app/(group)/[id]/page.tsx now", "[PATH] now"], ["/data/a&b#1@2=3,4.csv, then", "[PATH], then"], ["see /srv/a+b; or /srv/c! Then", "see [PATH]; or [PATH]! Then"],
     ["(see /srv/a(1).md) and [c:/b[2].md], x", "(see [PATH]) and [[PATH]], x"], ["**/srv/a** |/srv/b| </div>", "**[PATH]** |[PATH]| <[PATH]>"], ["go to /srv/a：다음, /srv/b，然后", "go to [PATH], [PATH]，然后"],
+    // A quote after a flag or a prefix, and names that start with a sign.
+    ["cc -I'c:/My SDK/include' demo.c", "cc -I'[PATH]' demo.c"], ["open(r'C:\\My Files\\a b.md')", "open(r'[PATH]')"], ['read "~/!Archive/Client Report.md" now', 'read "[PATH]" now'], ['read "/,a b/c" now', 'read "[PATH]" now'],
+    ["see ~/!Archive/a.md now", "see [PATH] now"], ["either / or 'a'/'b' and \"/\" stay", "either / or 'a'/'b' and \"/\" stay"], ["请使用-isystemc:\\sdk\\include 选项", "请使用-isystem[PATH] 选项"], ["파일-Ic:/sdk 확인", "파일-I[PATH] 확인"],
     // Lists.
     ["PATH=/usr/bin:/opt/my+bin next", "PATH=[PATH] next"], ["a) /srv/a, /srv/b and /srv/c.", "a) [PATH], [PATH] and [PATH]"], ["Kim's /srv/a and Lee's notes", "Kim's [PATH] and Lee's notes"],
     // No path.
@@ -96,6 +99,7 @@ test("where the end of a path is not certain more is hidden, and the rest of the
   expect(cases.map(([text]) => maskText(text, []))).toEqual(cases.map(([, masked]) => masked));
   // A sample is one line, but a path does not reach over a line break of the record.
   expect(sampleText("open c:\\a b\\c first\nthen .\\d \"e\nf\"", [], [], 160)).toBe('open [PATH] first then .\\d "e f"');
+  for (const end of ["\n", "\r\n"]) expect(sampleText(`Read /docs/brief.md\\${end}Next steps`, [], [], 160)).toBe("Read [PATH] Next steps");
   expect(sampleText("open \x1b[1mc:\\a b\\c\x1b[0m first\r\nthen .\\d", [], [], 160)).toBe("open [PATH] first then .\\d");
 });
 
@@ -136,6 +140,10 @@ test("samples from every source are masked as they are shown: in one line, witho
     expect(last("\r\n summarize the meeting # with Harbor Plan\r\n", source).candidates.flatMap(candidate => candidate.samples.map(sample => sample.text)).sort()).toEqual([0, 1, 2].map(i => `summarize the meeting ${i} with [PII]`));
     expect(last("summarize the meeting # with Harbor Plan", source).candidates[0]!.samples[0]!.text).toContain("with Harbor Plan");
   }
+  // A pattern for the trimmed text still matches, next to one that needs the blanks (#506 AC3).
+  const ends = (text: string, ...piiPatterns: string[]) => mineRecords({ vault: "mine", days: 30, since: "2026-10-01T00:00:00.000Z", projects: [], records: [0, 1, 2].map(i => ({ source: "curated", kind: "decision", at: `2026-10-2${i}T10:00:00.000Z`, text: text.replace("#", String(i)), project })),
+    vocab: { actions, objects }, registry: projects, skills: [], minSize: 3, minNovelty: 0, today: "2026-10-31", piiPatterns }).candidates[0]!.samples[0]!.text;
+  for (const pattern of ["Harbor\\nPlan$", "Harbor\\nPlan\\n$"]) expect(ends("summarize the meeting # with Harbor\nPlan\n", pattern)).toMatch(/^summarize the meeting \d with \[PII\]$/);
   // No replacement hides another match from the search, and a label is never searched.
   expect(mine("The Harbor\nPlan is short", ["Harbor P[a-z]+", "Plan"])).toBe("The [PII] is short");
   expect(mine("Open c:\\Users\\\x1b[1mkim\x1b[0m\\report.md today", [])).toBe("Open [PATH] today");
@@ -276,6 +284,19 @@ test("skills mine reads curated, capture and vault records, masks them and write
   // Exact scores are stable for the same inputs.
   const again = await mineSkills(f.home, { vault: "mine", env: f.env, vocab: join(FIXTURES, "vocab"), skills: [join(FIXTURES, "skills")], now: NOW });
   expect(again).toEqual(result);
+});
+
+test("a blank line after the frontmatter changes neither a match, a duplicate nor the size of a note (#506 AC3)", () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "vmem-mine-"))), home = join(root, "state"), vault = join(root, "vault"); roots.push(root);
+  mkdirSync(join(vault, "notes"), { recursive: true });
+  addVault(home, { id: "mine", path: vault, kind: "personal", write: "mcp" });
+  const bodies = ["Plan to summarize the meeting 0", "\nPlan to summarize the meeting 0\n", "\nPlan to summarize the meeting 1", "\nPlan to summarize the meeting 2"];
+  bodies.forEach((body, i) => writeFileSync(join(vault, "notes", `n${i}.md`), `---\ntitle: Note\ntype: decision\ndescription: Harbor\ncreated: 2026-10-2${i}\n---\n${body}\n`));
+  const { records } = vaultRecords(home, "mine", "2026-10-01T00:00:00.000Z");
+  expect(records.map(record => record.text).sort()).toEqual([0, 0, 1, 2].map(i => `Note\nHarbor\nPlan to summarize the meeting ${i}`));
+  const result = mineRecords({ vault: "mine", days: 30, since: "2026-10-01T00:00:00.000Z", projects: [], records, vocab: { actions, objects }, registry: projects, skills: [], minSize: 3, minNovelty: 0, today: "2026-10-31", piiPatterns: ["Harbor\\nPlan"] });
+  expect(result.dropped.duplicate).toBe(1);
+  expect(result.candidates.flatMap(candidate => candidate.samples.map(sample => sample.text)).sort()).toEqual([0, 1, 2].map(i => `Note [PII] to summarize the meeting ${i}`));
 });
 
 test("project filter, thresholds, secrets and bounds", async () => {

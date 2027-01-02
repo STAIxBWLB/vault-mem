@@ -5,7 +5,7 @@
 - `vmem skills mine` hides whole paths whose names hold spaces or other signs (#506): in quotes up to the closing one, and a drive path without quotes up to the last name on its line that a `\` comes before. Text between such a path and a later `\` on the same line is hidden with it.
 
 - `vmem skills mine` hides a lowercase drive path that follows Korean, Chinese or Japanese text without a space, one that follows a longer compiler flag such as `-isystem` with either separator, and one that a further drive path continues (#507). Parts of them stayed in the samples.
-- `vmem skills mine` looks for configured patterns in a record before its blank ends are dropped, so a pattern that needs the last line break matches (#507).
+- `vmem skills mine` looks for configured patterns in a record with and without the blank ends that it drops, so a pattern that needs the last line break matches too (#507).
 
 ## [0.26.8] - 2027-01-02
 

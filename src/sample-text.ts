@@ -2,13 +2,14 @@
 interface Span { start: number; end: number; label: string }
 const isAscii = (text: string) => /^[\x00-\x7f]*$/.test(text);
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
-const WORD = String.raw`[\p{L}\p{N}_]`;
 // A drive letter: an uppercase one before a backslash also inside a word, any one that follows no ASCII letter, digit or underscore (a script
 // without spaces can stand right before it) or that follows a compiler flag such as -I or -isystem. The schemes of `https:/` and, after a
 // dash, `-https://` are none of these.
-const DRIVE = String.raw`(?:[A-Z](?=:\\)|(?<![A-Za-z0-9_])[A-Za-z]|(?<=(?<!${WORD})[-/][A-Za-z])[A-Za-z]|(?<=(?<!${WORD})[-/][A-Za-z]{2,12})[A-Za-z](?=:(?:\\|\/(?!\/)))):[\\/]+`;
+const DRIVE = String.raw`(?:[A-Z](?=:\\)|(?<![A-Za-z0-9_])[A-Za-z]|(?<=(?<![A-Za-z0-9_])[-/][A-Za-z])[A-Za-z]|(?<=(?<![A-Za-z0-9_])[-/][A-Za-z]{2,12})[A-Za-z](?=:(?:\\|\/(?!\/)))):[\\/]+`;
 // Where the text does not say where a path ends, more is hidden and not less (#506).
-const DRIVE_AT = new RegExp(DRIVE, "uy"), POSIX_AT = /~?\/[\p{L}\p{N}\p{M}_.\-/([{@#$+&%]/uy;
+const DRIVE_AT = new RegExp(DRIVE, "uy"), POSIX_AT = /~?\/(?:[\p{L}\p{N}\p{M}_.\-/([{@#$+&%]|[!,;=^~]+[\p{L}\p{N}_])/uy;
+/** Right after an opening quote, which says where the path ends, any name can start with any sign. */
+const QUOTED_AT = /~?\/[^\s\p{Cc}<>|"'`“”‘’«»「」『』]/uy;
 const LINE_END = /[\n\r\v\f\x85\u2028\u2029]/g;
 /** What no name holds: blanks, controls, angle signs, the bar, quotes, and the punctuation and arrows of a sentence in other widths. */
 const ENDS = /[\s\p{Cc}<>|"`“”„‟«»‹›「」『』《》〈〉【】。、，；！？…←→↔⇐⇒⇔]/u;
@@ -18,11 +19,11 @@ const QUOTES: Record<string, string> = { '"': '"', "'": "'", "`": "`", "“": "�
 /** An apostrophe inside a word, as in `Kim's`, and no quote. */
 const apostrophe = (text: string, at: number) => (text[at] === "'" || text[at] === "’") && /\p{L}$/u.test(text.slice(Math.max(0, at - 2), at)) && /^\p{Script=Latin}/u.test(text.slice(at + 1, at + 3));
 /** The end of the name or names from `from` on: signs belong to them, but not a closing bracket that they did not open, nor the punctuation after them. */
-function nameEnd(text: string, from: number, posix: boolean): number {
+function nameEnd(text: string, from: number, escapes: boolean): number {
   let end = from, depth = 0;
   for (; end < text.length; end++) {
     const char = text[end]!;
-    if (posix && char === "\\" && text[end + 1] === " ") { end++; continue; }
+    if (escapes && char === "\\" && text[end + 1] === " ") { end++; continue; }
     if (ENDS.test(char) || ("'‘’".includes(char) && !apostrophe(text, end))) break;
     if (OPEN.includes(char)) depth++; else if (CLOSE.includes(char) && --depth < 0) break;
   }
@@ -31,24 +32,27 @@ function nameEnd(text: string, from: number, posix: boolean): number {
 }
 /**
  * The absolute paths in a text, overlapping ones included. With `lines`, its line breaks are those that were written. Then a path right after
- * an opening quote reaches to the closing one, and another drive path to the last name on its line that a backslash comes before.
+ * an opening quote reaches to the closing one, another drive path to the last name on its line that a backslash comes before, and a
+ * backslash before a space keeps a name going. In a flattened text that space can stand for a line break.
  */
 function* paths(text: string, lines: boolean): Generator<[start: number, end: number]> {
-  let lineEnd = -1, last = -1, lastEnd = -1, nameTo = 0, quotes: Record<string, number> = {}, unclosed = "";
+  let lineEnd = -1, lastEnd = -1, nameTo = 0, quotes: Record<string, number> = {}, unclosed = "";
   for (let at = 0; at < text.length; at++) {
     if (at > lineEnd) {
       LINE_END.lastIndex = at; lineEnd = LINE_END.exec(text)?.index ?? text.length;
-      last = text.lastIndexOf("\\", lineEnd - 1); lastEnd = last < at ? -1 : Math.max(last + 1, nameEnd(text, last + 1, false));
+      const last = text.slice(at, lineEnd).lastIndexOf("\\");
+      lastEnd = last < 0 ? -1 : Math.max(at + last + 1, nameEnd(text, at + last + 1, false));
       quotes = {}; unclosed = "";
     }
     const char = text[at]!, close = QUOTES[char];
-    if (close && lines && !apostrophe(text, at)) {
+    DRIVE_AT.lastIndex = at + 1;
+    if (close && lines && (!apostrophe(text, at) || DRIVE_AT.test(text))) {
       const before = text[at - 1];
       if (before !== char) quotes[char] = (quotes[char] ?? 0) + 1;
       // The same sign opens and closes: an odd one opens, and so does one after a blank or a bracket.
       const opens = close !== char || quotes[char]! % 2 === 1 || before === undefined || /[\s([{]/.test(before);
-      DRIVE_AT.lastIndex = POSIX_AT.lastIndex = at + 1;
-      if (opens && !unclosed.includes(char) && (DRIVE_AT.test(text) || POSIX_AT.test(text))) {
+      DRIVE_AT.lastIndex = QUOTED_AT.lastIndex = at + 1;
+      if (opens && !unclosed.includes(char) && (DRIVE_AT.test(text) || QUOTED_AT.test(text))) {
         let end = text.indexOf(close, at + 1);
         while (end !== -1 && end < lineEnd && apostrophe(text, end)) end = text.indexOf(close, end + 1);
         if (end !== -1 && end < lineEnd) { yield [at + 1, end]; nameTo = end; at = end - 1; quotes[char] = 1; continue; }
@@ -65,7 +69,7 @@ function* paths(text: string, lines: boolean): Generator<[start: number, end: nu
     }
     if (at >= nameTo && (char === "/" || char === "~")) {
       POSIX_AT.lastIndex = at;
-      if (POSIX_AT.test(text)) yield [at, nameTo = nameEnd(text, at, true)];
+      if (POSIX_AT.test(text)) yield [at, nameTo = nameEnd(text, at, lines)];
     }
   }
 }
@@ -149,12 +153,17 @@ export const oneLine = (text: string) => flat(printed(text).text).text;
 /**
  * The line a report shows of a record, at most `limit` code points and an ellipsis. What matches in the text as written, as a
  * terminal prints it, in that line or in its cut form is hidden, each looked for in text without labels, so that one replacement cannot keep
- * another match from being found.
+ * another match from being found. `raw` is the same text with other blanks; what matches in it is hidden too.
  */
-export function sampleText(text: string, people: readonly string[], piiPatterns: readonly string[], limit: number): string {
-  const clean = printed(text), { text: line, at } = flat(clean.text), search = (form: string, lines = false) => spans(form, people, piiPatterns, lines);
+export function sampleText(text: string, people: readonly string[], piiPatterns: readonly string[], limit: number, raw?: string): string {
+  const line = oneLine(text), search = (form: string, lines = false) => spans(form, people, piiPatterns, lines);
   const place = (found: Span[], to: (position: number) => number) => found.map(span => ({ ...span, start: to(span.start), end: to(span.end) }));
-  const found = [...place(search(text, clean.text === text), position => at[clean.at[position]!]!), ...clean.text === text ? [] : place(search(clean.text, true), position => at[position]!), ...search(line)];
+  const found = search(line);
+  for (const form of raw === undefined ? [text] : [text, raw]) {
+    const clean = printed(form), { at } = flat(clean.text);
+    found.push(...place(search(form, clean.text === form), position => at[clean.at[position]!]!));
+    if (clean.text !== form) found.push(...place(search(clean.text, true), position => at[position]!));
+  }
   // Each round ends the line earlier, so this stops.
   for (let end = line.length; ;) {
     const shown = line.slice(0, end), result = render(shown, end < line.length ? [...found, ...search(shown)] : found, limit);

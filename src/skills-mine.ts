@@ -26,7 +26,8 @@ const EXCLUDED_NOTE_TYPES = new Set(["person", "moc", "reference"]);
 const SAMPLE_CHARS = 160;
 
 export type RecordSource = "curated" | "capture" | "vault";
-export interface MineRecord { source: RecordSource; kind: string; at: string; text: string; project: string }
+/** `raw` is the text with the blanks that mining trims, where there are any: a configured pattern can match with them or without. */
+export interface MineRecord { source: RecordSource; kind: string; at: string; text: string; project: string; raw?: string }
 export interface VocabEntry { canon: string; surface: string[] }
 export interface RegistryProject { id?: unknown; name?: unknown; keywords?: { ko?: unknown; en?: unknown }; acronyms?: unknown; people?: unknown; orgs?: unknown; sub_projects?: unknown }
 export type SurfaceKind = "action" | "object" | "project" | "person" | "org";
@@ -211,7 +212,7 @@ export function communityToCandidate(cid: number, members: readonly string[], gr
   for (const id of records) sources[graph.records.get(id)!.source]++;
   const samples = records.slice(0, 5).map(id => {
     const record = graph.records.get(id)!;
-    return { source: record.source, kind: record.kind, at: record.at, text: sampleText(record.text, people, piiPatterns, SAMPLE_CHARS) };
+    return { source: record.source, kind: record.kind, at: record.at, text: sampleText(record.text, people, piiPatterns, SAMPLE_CHARS, record.raw) };
   });
   return {
     cid, label, gloss, size: records.length, day_span: daySpan, unique_days: uniqueDays, cohesion: round3(cohesion), novelty: round3(novelty), rank: round3(rank),
@@ -299,7 +300,8 @@ export function vaultRecords(home: string, vault: string, since: string, expecte
     if (new Date(timestamp(at)!).toISOString() < since) continue;
     const title = typeof data.title === "string" ? data.title : note.path.replace(/^notes\//, "").replace(/\.md$/, "");
     const description = typeof data.description === "string" ? data.description : "";
-    records.push({ source: "vault", kind: type || "note", at, text: [title, description, body.trim() && body].filter(Boolean).join("\n"), project: `vault:${vault}` });
+    const joined = (content: string) => [title, description, content].filter(Boolean).join("\n"), text = joined(body.trim()), raw = joined(body.trim() && body);
+    records.push({ source: "vault", kind: type || "note", at, text, project: `vault:${vault}`, ...(raw !== text ? { raw } : {}) });
   }
   return { records, config, registry: spec.registry, unreadable };
 }
@@ -327,8 +329,7 @@ export function mineRecords(input: MineInputs): MineResult {
     const bytes = Buffer.byteLength(text);
     if (bytes > MAX_RECORD_BYTES) { dropped.oversized++; continue; }
     if (texts.has(text)) { dropped.duplicate++; continue; }
-    // The record keeps the blank ends: a configured pattern can need them, and a sample shows none.
-    texts.add(text); kept.push(record); sizes.push(bytes);
+    texts.add(text); kept.push(text === record.text ? record : { ...record, text, raw: record.raw ?? record.text }); sizes.push(bytes);
     total += bytes;
   }
   // Over a bound, keep the newest records: `ordered` is oldest first, so leave out from the front.
