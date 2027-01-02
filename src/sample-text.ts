@@ -18,10 +18,14 @@ const OPEN = "([{（［｛", CLOSE = ")]}）］｝";
 const QUOTES = new Map(Object.entries({ '"': '"＂', "＂": '"＂', "'": "'＇", "＇": "'＇", "`": "`", "“": "”", "”": "”", "„": "“”", "‟": "”", "‘": "’", "’": "’", "‚": "‘’", "«": "»", "»": "«", "‹": "›", "›": "‹", "「": "」｣", "｢": "」｣", "『": "』", "《": "》", "〈": "〉", "【": "】" }));
 /** An apostrophe inside a word, as in `Kim's`, and no quote. */
 const apostrophe = (text: string, at: number) => (text[at] === "'" || text[at] === "’") && /\p{L}$/u.test(text.slice(Math.max(0, at - 2), at)) && /^\p{Script=Latin}/u.test(text.slice(at + 1, at + 3));
-/** Where the quote before `from` closes: the next closing one before `stop` that is no apostrophe, or the last one that could be. */
-function closing(text: string, from: number, stop: number, close: string): number {
-  let maybe = -1;
-  for (let at = from; at < stop; at++) if (close.includes(text[at]!)) { if (!apostrophe(text, at)) return at; maybe = at; }
+/** Where the quote at `start`, which a path from `from` follows, closes: the next closing one before `stop` that is no apostrophe and closes no inner pair, or the last one that could be. */
+function closing(text: string, start: number, from: number, stop: number, close: string): number {
+  const open = text[start]!, nests = !close.includes(open);
+  let maybe = -1, inner = 0;
+  for (let at = from; at < stop; at++) {
+    if (nests && text[at] === open) inner++;
+    else if (close.includes(text[at]!)) { if (!apostrophe(text, at) && inner-- === 0) return at; inner = Math.max(inner, 0); maybe = at; }
+  }
   return maybe;
 }
 /** The end of the name or names from `from` on: signs belong to them, but not a closing bracket that they did not open, nor the punctuation after them. */
@@ -61,7 +65,7 @@ function* paths(text: string, breaks?: readonly number[]): Generator<[start: num
       const from = DRIVE_AT.test(text) ? DRIVE_AT.lastIndex : ROOT_AT.test(text) ? ROOT_AT.lastIndex : 0;
       // `"/"` is a sign and `"/>` ends a tag.
       if (from && !close.includes(text[from] ?? "") && !(text[from] === ">" && text[from - 1] === "/")) {
-        const end = closing(text, from, stop, close);
+        const end = closing(text, at, from, stop, close);
         if (end < 0) unclosed += char;
         else if (text.slice(from, end).trim()) { yield [at + 1, end]; nameTo = end; at = end; code = false; continue; }
       }
