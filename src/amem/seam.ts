@@ -60,20 +60,28 @@ function sessionProjectKey(amem: Awaited<ReturnType<typeof loadAmem>>, cwd: stri
  * is asked to open. A project without a shard can only have shared entries, so the shared shard alone answers for it.
  */
 async function openExisting(amem: Awaited<ReturnType<typeof loadAmem>>, base: string, project: string): Promise<MemoryStore | undefined> {
-  const { existsSync } = await import("node:fs");
+  const { existsSync, lstatSync, readdirSync } = await import("node:fs");
   if (!existsSync(base)) throw new Error("amem: this memory home does not exist; check AMEM_HOME, or set up agent-mem first");
   if (!existsSync(join(base, "shards.json"))) {
     if (amem.resolveProfile(base).kind !== "generation") throw new Error("amem: promotion requires a generation memory profile; run amem's migration first");
+    amem.assertProjectActive(base, project);
     return new amem.MemoryStore({ memoryDir: base, deferPromotions: true });
   }
-  const shard = amem.shardDir(base, project);
-  if (existsSync(join(shard, "generation.json"))) return amem.openShardStore({ memoryDir: base, project, deferPromotions: true });
-  // The project open makes this check itself; the shared shard knows nothing about one project's lifecycle.
+  // Every store open validates the split. Ask first, so an unfinished migration is not read as a project without entries.
+  amem.readShardedSelection(base);
   amem.assertProjectActive(base, project);
-  if (["generation-seal.json", "migration-sources.json", "log", "local"].some(name => existsSync(join(shard, name)))) {
-    throw new Error("amem: this project's memory shard has lost its generation.json; run amem doctor before promoting from it");
-  }
-  return existsSync(join(base, "user", "generation.json")) ? amem.openShardStore({ memoryDir: base, user: true, deferPromotions: true }) : undefined;
+  // The authored part of agent-mem's own damaged-shard list (not exported). A shard that only captured has none of these.
+  const authored = ["generation-seal.json", "migration-sources.json", "machine.json", "prune-translations.jsonl", "log", "local", "legacy", "legacy-main"];
+  const usable = (shard: string, label: string): boolean => {
+    if (existsSync(join(shard, "generation.json"))) return true;
+    if (authored.some(name => {
+      const stat = lstatSync(join(shard, name), { throwIfNoEntry: false });
+      return stat !== undefined && (!stat.isDirectory() || readdirSync(join(shard, name)).length > 0);
+    })) throw new Error(`amem: ${label} memory shard has lost its generation.json; run amem doctor before promoting from it`);
+    return false;
+  };
+  if (usable(amem.shardDir(base, project), "this project's")) return amem.openShardStore({ memoryDir: base, project, deferPromotions: true });
+  return usable(join(base, "user"), "the shared") ? amem.openShardStore({ memoryDir: base, user: true, deferPromotions: true }) : undefined;
 }
 /** Open the curated store of one project. Listing and linking both require the generation profile. */
 export async function openAmem(options: AmemOptions = {}): Promise<AmemSeam> {
@@ -83,6 +91,7 @@ export async function openAmem(options: AmemOptions = {}): Promise<AmemSeam> {
   if (!project.trim() || project.length > 400) throw new Error("amem: invalid project key");
   const policy = amem.createStandalonePolicy({ ...(options.piiPatterns?.length ? { piiPatterns: [...options.piiPatterns] } : {}) });
   const store = await openExisting(amem, base, project);
+  if (store && store.profile.kind !== "generation") { store.close(); throw new Error("amem: promotion requires a generation memory profile; run amem's migration first"); }
   const selection = (limit?: number) => ({ project, policy, ...(limit !== undefined ? { limit } : {}) });
   const link = async (target: MemoryStore | undefined, id: string, path: string) => {
     if (!target) throw new Error("amem: this project has no memory shard; list its candidates again before linking");
@@ -102,7 +111,7 @@ export async function openAmem(options: AmemOptions = {}): Promise<AmemSeam> {
     },
     linkedPath(id, path) { return store?.vaultLinks(project).find(row => row.target === id && (path === undefined || row.path === path))?.path; },
     // agent-mem's own link checks with only its final store write replaced, so this answer and recordLink's cannot differ.
-    async checkLink(id, path) { await link(store && Object.create(store, { recordVaultLink: { value: () => "" } }), id, path); },
+    async checkLink(id, path) { await link(store && Object.create(store, { recordVaultLink: { value: () => path } }), id, path); },
     recordLink(id, path) { return link(store, id, path); },
     close() { store?.close(); },
   };

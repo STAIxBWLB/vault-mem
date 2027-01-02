@@ -187,7 +187,8 @@ export async function promoteFromAmem(home: string, request: PromoteRequest, opt
     if (existing) {
       // The fingerprint keeps the entry's first link; whether this note is linked is a question about the exact path.
       const alreadyLinked = seam.linkedPath(request.id, existing) === existing;
-      const refused = alreadyLinked ? undefined : await linkRefusal(existing, "rename the note to another stem or link another note");
+      // Also for a saved link: the policy may have changed since, and agent-mem would refuse to record it again.
+      const refused = await linkRefusal(existing, "rename the note to another stem or link another note");
       if (refused) return { ...base, action: "link", path: existing, linked, issues: [refused] };
       const fingerprint = sha({ action: "link", id: request.id, path: existing, linked, vault: spec.id });
       const result: PromoteResult = { ...base, action: "link", path: existing, fingerprint, linked: alreadyLinked ? existing : linked, alreadyLinked, ok: true,
