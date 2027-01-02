@@ -299,7 +299,7 @@ export function vaultRecords(home: string, vault: string, since: string, expecte
     if (new Date(timestamp(at)!).toISOString() < since) continue;
     const title = typeof data.title === "string" ? data.title : note.path.replace(/^notes\//, "").replace(/\.md$/, "");
     const description = typeof data.description === "string" ? data.description : "";
-    records.push({ source: "vault", kind: type || "note", at, text: [title, description, body.trim()].filter(Boolean).join("\n"), project: `vault:${vault}` });
+    records.push({ source: "vault", kind: type || "note", at, text: [title, description, body.trim() && body].filter(Boolean).join("\n"), project: `vault:${vault}` });
   }
   return { records, config, registry: spec.registry, unreadable };
 }
@@ -327,7 +327,8 @@ export function mineRecords(input: MineInputs): MineResult {
     const bytes = Buffer.byteLength(text);
     if (bytes > MAX_RECORD_BYTES) { dropped.oversized++; continue; }
     if (texts.has(text)) { dropped.duplicate++; continue; }
-    texts.add(text); kept.push({ ...record, text }); sizes.push(bytes);
+    // The record keeps the blank ends: a configured pattern can need them, and a sample shows none.
+    texts.add(text); kept.push(record); sizes.push(bytes);
     total += bytes;
   }
   // Over a bound, keep the newest records: `ordered` is oldest first, so leave out from the front.

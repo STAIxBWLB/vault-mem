@@ -3,13 +3,14 @@ interface Span { start: number; end: number; label: string }
 const isAscii = (text: string) => /^[\x00-\x7f]*$/.test(text);
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 const WORD = String.raw`[\p{L}\p{N}_]`;
-// A drive letter: an uppercase one before a backslash also inside a word, any one at the start of a word or right after a compiler flag such
-// as -I, which before a backslash can be longer. The scheme of `https:/` is none of these.
-const DRIVE = String.raw`(?:[A-Z](?=:\\)|(?<!${WORD})[A-Za-z]|(?<=(?<!${WORD})[-/][A-Za-z])[A-Za-z]|(?<=(?<!${WORD})[-/][A-Za-z]{1,12})[a-z](?=:\\)):[\\/]+`;
+// A drive letter: an uppercase one before a backslash also inside a word, any one that follows no ASCII letter, digit or underscore (a script
+// without spaces can stand right before it) or that follows a compiler flag such as -I or -isystem. The schemes of `https:/` and, after a
+// dash, `-https://` are none of these.
+const DRIVE = String.raw`(?:[A-Z](?=:\\)|(?<![A-Za-z0-9_])[A-Za-z]|(?<=(?<!${WORD})[-/][A-Za-z])[A-Za-z]|(?<=(?<!${WORD})[-/][A-Za-z]{2,12})[A-Za-z](?=:(?:\\|\/(?!\/)))):[\\/]+`;
 // A path ends at the first other character, such as a space, a quote or a plus sign. The two are looked for apart, because a drive path can
-// start inside the other, as in `/Ic:\sdk`.
+// start inside the other, as in `/Ic:\sdk`. A drive path goes on over the next drive letter, as in `c:/a-Ic:\sdk`.
 const NAME = String.raw`\p{L}\p{N}\p{M}_.\-`;
-const PATHS = [String.raw`${DRIVE}[${NAME}\\/]+`, String.raw`~?\/[${NAME}/]+`].map(source => new RegExp(source, "gu"));
+const PATHS = [String.raw`${DRIVE}[${NAME}\\/]+(?:(?<=[A-Za-z]):[\\/]+[${NAME}\\/]*)*`, String.raw`~?\/[${NAME}/]+`].map(source => new RegExp(source, "gu"));
 
 /** NFKC form without invisible characters, as agent-mem's own rules read a text, and the source range of each of its units. */
 function folded(text: string): { text: string; range: (from: number, to: number) => [number, number] } {

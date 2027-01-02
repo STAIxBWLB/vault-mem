@@ -63,6 +63,11 @@ test("emails and drive paths are masked in every width, and other text stays as 
     // A path ends where file names are not plain any more, and what follows stays.
     ["open C:\\work 폴더에서 src\\main.ts", "open [PATH] 폴더에서 src\\main.ts"], ["copy 'C:\\docs\\a.docx' to .\\backup\\a.docx now", "copy '[PATH]' to .\\backup\\a.docx now"], ["open c:\\Case Study\\a.md", "open [PATH] Study\\a.md"],
     ["cc -Ic:\\sdk\\include -IC:\\sdk\\lib now", "cc -I[PATH] -I[PATH] now"], ["cl /Ic:\\sdk\\include now", "cl [PATH] now"],
+    // A lowercase drive letter after a script without spaces, and after a longer flag with either separator (#507 AC1).
+    ["请打开c:\\docs\\report.docx。然后", "请打开[PATH]。然后"], ["파일c:/docs/report.docx, 다음", "파일[PATH], 다음"], ["ファイルｃ：＼docs＼a.md", "ファイル[PATH]"],
+    ["cc -isystemc:/sdk\\include -isystemC:/sdk/lib -isystemc:\\sdk\\x demo.c", "cc -isystem[PATH] -isystem[PATH] -isystem[PATH] demo.c"],
+    ["go 파일c:/a-Ic:\\sdk\\x and c:/a-Ic:\\sdk\\y now", "go 파일[PATH] and [PATH] now"],
+    ["alpha_c:\\n alpha1c:\\n -https://example.org", "alpha_c:\\n alpha1c:\\n -https:[PATH]"],
   ];
   expect(cases.map(([text]) => maskText(text, []))).toEqual(cases.map(([, masked]) => masked));
 });
@@ -98,6 +103,12 @@ test("samples from every source are masked as they are shown: in one line, witho
   expect(mine("Ask Kim\nMinsu today", [])).toBe("Ask [PERSON] today");
   // Windows line breaks as written, and as a terminal prints them.
   for (const pattern of ["Harbor\\r\\nPlan", "Harbor\\nPlan", "Harbor Plan"]) expect(mine("The Harbor\r\nPlan is short", [pattern])).toBe("The [PII] is short");
+  // A pattern that needs the line break at the end of a record, which mining trims (#507 AC2).
+  const last = (text: string, source: MineRecord["source"]) => mineRecords({ vault: "mine", days: 30, since: "2026-10-01T00:00:00.000Z", projects: [], records: [0, 1, 2].map(i => ({ source, kind: "decision", at: `2026-10-2${i}T10:00:00.000Z`, text: text.replace("#", String(i)), project })), vocab: { actions, objects }, registry: projects, skills: [], minSize: 3, minNovelty: 0, today: "2026-10-31", piiPatterns: ["Harbor Plan\\r\\n"] });
+  for (const source of ["curated", "capture", "vault"] as const) {
+    expect(last("\r\n summarize the meeting # with Harbor Plan\r\n", source).candidates.flatMap(candidate => candidate.samples.map(sample => sample.text)).sort()).toEqual([0, 1, 2].map(i => `summarize the meeting ${i} with [PII]`));
+    expect(last("summarize the meeting # with Harbor Plan", source).candidates[0]!.samples[0]!.text).toContain("with Harbor Plan");
+  }
   // No replacement hides another match from the search, and a label is never searched.
   expect(mine("The Harbor\nPlan is short", ["Harbor P[a-z]+", "Plan"])).toBe("The [PII] is short");
   expect(mine("Open c:\\Users\\\x1b[1mkim\x1b[0m\\report.md today", [])).toBe("Open [PATH] today");
