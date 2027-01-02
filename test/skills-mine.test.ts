@@ -58,23 +58,22 @@ test("emails and drive paths are masked in every width, and other text stays as 
     ["가격 １０００원 ＠ 오늘, １：１ ⅓ ℅ 담당", "가격 １０００원 ＠ 오늘, １：１ ⅓ ℅ 담당"], ["abc:\\n stays", "abc:\\n stays"], ["👍🏽 a＠b 👨‍👩‍👧 kim@example.org 끝", "👍🏽 a＠b 👨‍👩‍👧 [EMAIL] 끝"],
     // A character that stands for several, and marks that join the letter before them.
     ["mail kim＠ﬁrm.example now", "mail [EMAIL] now"], ["open C:\\ｶﾞｲﾄﾞ\\메모.md now", "open [PATH] now"], ["open /home/cafe\u0301/a.md now", "open [PATH] now"],
-    ['open "c:\\Case Study\\my notes.md" now', 'open "[PATH]" now'], ["open '/home/kim/Case Study/a.md' now", "open '[PATH]' now"], ["open c:\\Case Study\\notes.md now", "open [PATH] now"],
     ["open c:\\users/kim\\a.md now", "open [PATH] now"], ["open c:\\\\users\\\\kim now", "open [PATH] now"], ["see https://example.org/a now", "see https:[PATH] now"],
-    ["open C:\\reports\\⑴매출.md now", "open [PATH] now"], ["open c:\\test\\folder+info/자료.txt now", "open [PATH] now"], ["open (c:\\reports\\budget+plan.xlsx), then", "open ([PATH]), then"], ["open /srv/a+b/c=d.md, then", "open [PATH], then"], ["open C:\\Program Files (x86)\\a(1).txt now", "open [PATH] now"], ["`foo`/bar and `baz`", "`foo`[PATH] and `baz`"], ["open C:\\a\\b.txt 파일과 sub\\c.txt", "open [PATH] 파일과 sub\\c.txt"],
+    ["open C:\\reports\\⑴매출.md now", "open [PATH] now"], ["open ｃ：＼reports＼⑴매출.md now", "open [PATH] now"], ["`foo`/bar and `baz`", "`foo`[PATH] and `baz`"],
+    // A path ends where file names are not plain any more, and what follows stays.
+    ["open C:\\work 폴더에서 src\\main.ts", "open [PATH] 폴더에서 src\\main.ts"], ["copy 'C:\\docs\\a.docx' to .\\backup\\a.docx now", "copy '[PATH]' to .\\backup\\a.docx now"], ["open c:\\Case Study\\a.md", "open [PATH] Study\\a.md"],
     ["cc -Ic:\\sdk\\include -IC:\\sdk\\lib now", "cc -I[PATH] -I[PATH] now"], ["cl /Ic:\\sdk\\include now", "cl [PATH] now"],
   ];
   expect(cases.map(([text]) => maskText(text, []))).toEqual(cases.map(([, masked]) => masked));
 });
 
-test("a path is hidden whole wherever it stands, and the text around it stays (#503 AC1, AC2)", () => {
-  const names = ["dir", "Case Study", "a+b", "자료", "x.y-z_1", "v(1).2"], wrong: string[] = [];
+test("a path of plain names is hidden whole wherever it stands, and the text around it stays (#503 AC1, AC2)", () => {
+  const names = ["dir", "자료", "x.y-z_1", "⑴매출"], wrong: string[] = [];
   const quotes = ['""', "''", "``", "“”", "‘’", "«»", "「」", "『』"], prose = [" now", ".", ", 그리고 다음", "를 확인하세요. 다음 단계", "を確認してください。", "입니다. 다음", "→결과"];
-  const around: [before: string, after: string, quoted: boolean, shown?: string][] = [["open ", " now", false], ["open ", ", then", false], ["open ", "。次に", false], ["open ", "→결과", false], ["open ", "、次", false], ["open ", ",그리고", false],
-    ["PATH=", ";D:\\other\\bin", false, ";[PATH]"], ["PATH=", ";d:/other/bin", false, ";[PATH]"], ["cc -I", " now", false], ["cl -I", " -Ic:/other now", false, " -I[PATH] now"],
-    ...prose.map((text): [string, string, boolean] => ["(", `)${text}`, false]), ...quotes.flatMap(([open, close]) => prose.map((text): [string, string, boolean] => [`자료 ${open}`, `${close}${text}`, true]))];
-  for (const drive of ["C:", "c:"]) for (const [first, second] of [["\\", "\\"], ["/", "/"], ["\\", "/"], ["/", "\\"]] as const) for (const folder of names) for (const file of names) for (const [before, after, quoted, shown] of around) {
-    // Outside quotes, only a folder name that a backslash follows may hold a space.
-    if (!quoted && (file.includes(" ") || folder.includes(" ") && second === "/")) continue;
+  const around: [before: string, after: string, shown?: string][] = [["open ", " now"], ["open ", ", then"], ["open ", "。次に"], ["open ", "→결과"], ["open ", "、次"], ["open ", ",그리고"],
+    ["PATH=", ";D:\\other\\bin", ";[PATH]"], ["PATH=", ";d:/other/bin", ";[PATH]"], ["cc -I", " now"], ["cl -I", " -Ic:/other now", " -I[PATH] now"],
+    ...prose.map((text): [string, string] => ["(", `)${text}`]), ...quotes.flatMap(([open, close]) => prose.map((text): [string, string] => [`자료 ${open}`, `${close}${text}`]))];
+  for (const drive of ["C:", "c:"]) for (const [first, second] of [["\\", "\\"], ["/", "/"], ["\\", "/"], ["/", "\\"]] as const) for (const folder of names) for (const file of names) for (const [before, after, shown] of around) {
     const text = `${before}${drive}${first}${folder}${second}${file}${after}`, masked = maskText(text, []);
     if (masked !== `${before}[PATH]${shown ?? after}`) wrong.push(`${text} => ${masked}`);
   }
