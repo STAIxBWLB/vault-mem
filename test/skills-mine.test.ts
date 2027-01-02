@@ -12,7 +12,7 @@ import { addVault } from "../src/registry.ts";
 import { runAsync } from "../src/cli.ts";
 import { createVaultMcp, VMEM_TOOL_NAMES } from "../src/mcp-vault.ts";
 import {
-  allPeople, buildSurfaceIndex, isSyntheticPrompt, communityToCandidate, findMatches, jaccard, mineRecords, mineSkills, nodeId, skillFrontmatter, slugify, tokenize,
+  allPeople, buildSurfaceIndex, isSyntheticPrompt, communityToCandidate, findMatches, jaccard, mineRecords, mineSkills, vaultRecords, nodeId, skillFrontmatter, slugify, tokenize,
   type MineRecord, type RegistryProject, type ScoreGraph, type SurfaceKind,
 } from "../src/skills-mine.ts";
 
@@ -54,24 +54,84 @@ test("dictionary matching, slugs and masking match the Python materialize.py fun
 test("emails and drive paths are masked in every width, and other text stays as written (#503 AC1, AC2)", () => {
   const cases: [string, string][] = [
     ["mail kim＠example.org now", "mail [EMAIL] now"], ["mail ｋｉｍ＠ｅｘａｍｐｌｅ．ｏｒｇ now", "mail [EMAIL] now"], ["mail kim\u200b@exam\u00adple.org now", "mail [EMAIL] now"],
-    ["open c:\\users\\kim\\a.md now", "open [PATH] now"], ["open Ｃ：＼users＼kim now", "open [PATH] now"], ["c:\\a and ABC:\\b", "[PATH] and AB[PATH]"],
+    ["open c:\\users\\kim\\a.md now", "open [PATH] now"], ["open Ｃ：＼users＼kim now", "open [PATH] now"], ["c:/a and ABC:\\b", "[PATH]"], ["see ABC:\\b now", "see AB[PATH] now"],
     ["가격 １０００원 ＠ 오늘, １：１ ⅓ ℅ 담당", "가격 １０００원 ＠ 오늘, １：１ ⅓ ℅ 담당"], ["abc:\\n stays", "abc:\\n stays"], ["👍🏽 a＠b 👨‍👩‍👧 kim@example.org 끝", "👍🏽 a＠b 👨‍👩‍👧 [EMAIL] 끝"],
     // A character that stands for several, and marks that join the letter before them.
     ["mail kim＠ﬁrm.example now", "mail [EMAIL] now"], ["open C:\\ｶﾞｲﾄﾞ\\메모.md now", "open [PATH] now"], ["open /home/cafe\u0301/a.md now", "open [PATH] now"],
     ["open c:\\users/kim\\a.md now", "open [PATH] now"], ["open c:\\\\users\\\\kim now", "open [PATH] now"], ["see https://example.org/a now", "see https:[PATH] now"],
     ["open C:\\reports\\⑴매출.md now", "open [PATH] now"], ["open ｃ：＼reports＼⑴매출.md now", "open [PATH] now"], ["`foo`/bar and `baz`", "`foo`[PATH] and `baz`"],
-    // A path ends where file names are not plain any more, and what follows stays.
-    ["open C:\\work 폴더에서 src\\main.ts", "open [PATH] 폴더에서 src\\main.ts"], ["copy 'C:\\docs\\a.docx' to .\\backup\\a.docx now", "copy '[PATH]' to .\\backup\\a.docx now"], ["open c:\\Case Study\\a.md", "open [PATH] Study\\a.md"],
-    ["cc -Ic:\\sdk\\include -IC:\\sdk\\lib now", "cc -I[PATH] -I[PATH] now"], ["cl /Ic:\\sdk\\include now", "cl [PATH] now"],
+    ["copy 'C:\\docs\\a.docx' to .\\backup\\a.docx now", "copy '[PATH]' to .\\backup\\a.docx now"],
+    ["cc -Ic:\\sdk\\include now", "cc -I[PATH] now"], ["cc -IC:\\sdk\\lib now", "cc -I[PATH] now"], ["cl /Ic:\\sdk\\include now", "cl [PATH] now"],
+    // A lowercase drive letter after a script without spaces, and after a longer flag with either separator (#507 AC1).
+    ["请打开c:\\docs\\report.docx。然后", "请打开[PATH]。然后"], ["파일c:/docs/report.docx, 다음", "파일[PATH], 다음"], ["ファイルｃ：＼docs＼a.md", "ファイル[PATH]"],
+    ["cc -isystemc:/sdk\\include demo.c", "cc -isystem[PATH] demo.c"], ["cc -isystemC:/sdk/lib demo.c", "cc -isystem[PATH] demo.c"], ["cc -isystemc:\\sdk\\x demo.c", "cc -isystem[PATH] demo.c"],
+    ["go 파일c:/a-Ic:\\sdk\\x now", "go 파일[PATH] now"], ["go c:/a-Ic:\\sdk\\y now", "go [PATH] now"],
+    ["alpha_c:\\n alpha1c:\\n -https://example.org", "alpha_c:\\n alpha1c:\\n -https:[PATH]"],
   ];
   expect(cases.map(([text]) => maskText(text, []))).toEqual(cases.map(([, masked]) => masked));
+});
+
+test("where the end of a path is not certain more is hidden, and the rest of the text stays (#506 AC2)", () => {
+  const cases: [string, string][] = [
+    // In quotes: to the closing one on the same line.
+    ['see "c:/Case Study/my notes.md" now', 'see "[PATH]" now'], ["see “c:/Case Study/my notes.md” now", "see “[PATH]” now"], ["see 「c:/Case Study/my notes.md」を確認", "see 「[PATH]」を確認"],
+    ['cc -I"c:/Case Study/Project Name/include" -c main.c', 'cc -I"[PATH]" -c main.c'], ['open(r"C:\\reports\\my notes.md") and \\d', 'open(r"[PATH]") and \\d'],
+    ["run `/opt/My Tools/run me` now", "run `[PATH]` now"], ["run ``/opt/My Tools/run me`` now", "run ``[PATH]`` now"], ["`foo`/bar and `baz qux`", "`foo`[PATH] and `baz qux`"],
+    ["don't open 'c:\\Kim's Files\\a b.md' now", "don't open '[PATH]' now"], ["'C:\\docs\\a.md'를 확인하고 'b c'", "'[PATH]'를 확인하고 'b c'"],
+    ['"c:/Case Study/a b.md', '"[PATH] Study[PATH] b.md'], ['"/home/a\nsays "hello there" again', '"[PATH]\nsays "hello there" again'],
+    // A drive path without quotes: to the last name on the line that a backslash comes before.
+    ["open c:\\Case Study\\notes.md now", "open [PATH] now"], ["C:\\My Files\\plan.md 를 열고", "[PATH] 를 열고"], ["c:\\Node.js Projects\\demo\\main.js", "[PATH]"], ["c:\\docs\\Plan.v2 Drafts\\minutes.md", "[PATH]"],
+    ["open C:\\work 폴더에서 src\\main.ts 확인", "open [PATH] 확인"], ["c:\\a b\\c and d:\\e f\\g then", "[PATH] then"], ["c:\\a b\\ then", "[PATH] then"], ["cl /Ic:\\My Sdk\\include now", "cl [PATH] now"],
+    ["c:\\reports\\my plan.md stays", "[PATH] plan.md stays"], ["open c:\\a\nsee .\\b c", "open [PATH]\nsee .\\b c"], ["open c:\\a\r\nsee .\\b c", "open [PATH]\r\nsee .\\b c"],
+    ["see c:/Case Study/notes.md", "see [PATH] Study[PATH]"], ["see /home/Case Study/notes.md", "see [PATH] Study[PATH]"], ["ls /home/Case\\ Study/a.md now", "ls [PATH] now"],
+    // Signs belong to a name, and the punctuation after it does not.
+    ["c:\\reports\\budget+plan.xlsx now", "[PATH] now"], ["c:\\test\\folder+info/자료.txt now", "[PATH] now"], ["c:\\work\\C++20-tutorial.pdf now", "[PATH] now"], ["C:/C++Projects/Hello/main.cpp now", "[PATH] now"],
+    ["c:\\reports\\[draft]sales.xlsx now", "[PATH] now"], ["/srv/app/(group)/[id]/page.tsx now", "[PATH] now"], ["/data/a&b#1@2=3,4.csv, then", "[PATH], then"], ["see /srv/a+b; or /srv/c! Then", "see [PATH]; or [PATH]! Then"],
+    ["(see /srv/a(1).md) and [c:/b[2].md], x", "(see [PATH]) and [[PATH]], x"], ["**/srv/a** |/srv/b| </div>", "**[PATH]** |[PATH]| <[PATH]>"], ["go to /srv/a：다음, /srv/b，然后", "go to [PATH], [PATH]，然后"],
+    // A quote after a flag or a prefix, and names that start with a sign.
+    ["cc -I'c:/My SDK/include' demo.c", "cc -I'[PATH]' demo.c"], ["open(r'C:\\My Files\\a b.md')", "open(r'[PATH]')"], ['read "~/!Archive/Client Report.md" now', 'read "[PATH]" now'], ['read "/,a b/c" now', 'read "[PATH]" now'],
+    ["see ~/!Archive/a.md now", "see [PATH] now"], ["either / or 'a'/'b' and \"/\" stay", "either / or 'a'/'b' and \"/\" stay"], ["请使用-isystemc:\\sdk\\include 选项", "请使用-isystem[PATH] 选项"], ["파일-Ic:/sdk 확인", "파일-I[PATH] 확인"],
+    [`cc -DNAME="" -I"c:/My SDK/include" demo.c`, `cc -DNAME="" -I"[PATH]" demo.c`], [`cc -DNAME='' -I'c:/My SDK/include' demo.c`, `cc -DNAME='' -I'[PATH]' demo.c`], [`cc -DNAME="" -I"/My SDK/include" demo.c`, `cc -DNAME="" -I"[PATH]" demo.c`],
+    ['read "~/「자료」/Client Report.md" now', 'read "[PATH]" now'], ["read ~/★자료/notes.md now", "read [PATH] now"], ['split("/", "a b") and \'/\' stay', 'split("/", "a b") and \'/\' stay'],
+    // A quote right before a path opens, whatever stands before it, in every pair of quotes.
+    ["cc -I'Headers' -I'c:/My SDK/include' main.c", "cc -I'Headers' -I'[PATH]' main.c"], ["cc -I'Headers' -I'/My SDK/include' main.c", "cc -I'Headers' -I'[PATH]' main.c"], ['say "foo"/bar and "baz"', 'say "foo"[PATH]"baz"'],
+    ['read "~/ Client Files/Annual Report.md" now', 'read "[PATH]" now'], ['read "~/|자료/Client Report.md" now', 'read "[PATH]" now'], ['<a href="x"/> <b c="y z"> "/ " stay', '<a href="x"/> <b c="y z"> "/ " stay'],
+    ["see ‹c:/Case Study/Client Report.md› now", "see ‹[PATH]› now"], ["see „c:/Case Study/Client Report.md“ now", "see „[PATH]“ now"], ["see »/Case Study/a b.md« now", "see »[PATH]« now"], ["r'c:/My Docs/x'if y", "r'[PATH]'if y"],
+    ["copy ＂C:\\My Docs\\Budget.xlsx＂ to .\\backup\\a.xlsx now", "copy ＂[PATH]＂ to .\\backup\\a.xlsx now"], ["copy ＇C:\\My Docs\\a.md＇ to .\\b now", "copy ＇[PATH]＇ to .\\b now"],
+    ['read "~/> Client Files/Annual Report.md" now', 'read "[PATH]" now'], ['read "/> Client Files/a b.md" now', 'read "[PATH]" now'], ['copy "/opt"/tools to "Backup Folder" now', 'copy "[PATH]"[PATH]"Backup Folder" now'],
+    ['read `cat "/etc/hosts"` (`~/My Files/Annual Report.md`) today', 'read `cat "[PATH]"` (`[PATH]`) today'], ['{"cwd":"C:\\\\"}', '{"cwd":"[PATH]"}'], ['{"cwd":"C:\\"}', '{"cwd":"C:\\"}'],
+    ['{"cwd":"C:\\/"} x', '{"cwd":"[PATH]"} x'], ['{"cwd":"C:\\\\","out":"D:\\\\Team\\\\file.md"}', '{"cwd":"[PATH]","out":"[PATH]"}'], ['{"cwd":"C:\\","out":"D:\\Team\\file.md"}', '{"cwd":"C:\\","out":"[PATH]"}'],
+    ['Compare ` $HOME `/docs with `~/Client Files/Annual Report.md` today', 'Compare ` $HOME `[PATH] with `[PATH]` today'], ['don`t use `c:/Case Study/a b.md` now', 'don`t use `[PATH]` now'],
+    ['open /\\[draft\\]sales.xlsx now', 'open [PATH] now'], ['ls /\\[Archive\\]/minutes.md', 'ls [PATH]'], ['open ~/:draft.md', 'open [PATH]'], ['cd ~/📂 now', 'cd [PATH] now'], ['in ~/, or ~/: or (~/) or ~/*', 'in ~/, or ~/: or (~/) or ~/*'],
+    ['open ~/\\[draft\\]sales.xlsx now', 'open [PATH] now'], ['open ~/\\(draft\\)\\ sales.xlsx now', 'open [PATH] now'],
+    // A name of signs, or one that starts with a blank.
+    ["open C:\\! Important\\Budget.xlsx now", "open [PATH] now"], ["open C:\\ Important\\Budget.xlsx now", "open [PATH] now"], ["open C:/! Important", "open [PATH] Important"],
+    // Lists.
+    ["PATH=/usr/bin:/opt/my+bin next", "PATH=[PATH] next"], ["a) /srv/a, /srv/b and /srv/c.", "a) [PATH], [PATH] and [PATH]"], ["Kim's /srv/a and Lee's notes", "Kim's [PATH] and Lee's notes"],
+    // No path.
+    ["say \"hi there\" and 'a b' or 5 / 2 = 2.5", "say \"hi there\" and 'a b' or 5 / 2 = 2.5"], ["match \\d+ or abc:\\n here, https: and a: b", "match \\d+ or abc:\\n here, https: and a: b"], ["c:\\ and d: \\ stay", "c:\\ and d: \\ stay"],
+  ];
+  expect(cases.map(([text]) => maskText(text, []))).toEqual(cases.map(([, masked]) => masked));
+  // A sample hides exactly the same, also where the text has a terminal sequence.
+  for (const start of ["", "\x1b[1m\x1b[0m"]) expect(cases.map(([text]) => sampleText(`${start}${text}`, [], [], 1000))).toEqual(cases.map(([, masked]) => oneLine(masked)));
+  // A sample is one line, but a path does not reach over a line break of the record.
+  expect(sampleText("open c:\\a b\\c first\nthen .\\d \"e\nf\"", [], [], 160)).toBe('open [PATH] first then .\\d "e f"');
+  for (const end of ["\n", "\r\n"]) expect(sampleText(`Read /docs/brief.md\\${end}Next steps`, [], [], 160)).toBe("Read [PATH] Next steps");
+  // A page break ends a path too. It is not shown, as a terminal drops it.
+  for (const page of ["\f", "\v", "\x85", "\f가 "]) expect(sampleText(`open C:\\docs\\report.txt first ${page}then copy .\\notes.md now`, [], [], 160)).toBe(`open [PATH] first ${page.slice(1)}then copy .\\notes.md now`);
+  for (const page of ["\f", "\v", "\x85"]) expect(sampleText(`open C:\\Case Study\\notes.md${page}Next steps Page1${page}c:\\Case Study\\report.docx now`, [], [], 160)).toBe("open [PATH]Next steps Page1[PATH] now");
+  // So a name, an address or a pattern can match across it, also with a line break next to it. A path does not.
+  for (const page of ["\f", "\v", "\x85"]) expect(sampleText(`Harbor${page}Plan by Mr${page}Son, kim@exam${page}ple.org, c:\\a${page}b`, ["MrSon"], ["HarborPlan"], 160)).toBe("[PII] by [PERSON], [EMAIL], [PATH]b");
+  for (const page of ["\f", "\v", "\x85"]) for (const end of ["\n", "\r\n", "\x1b[0m\n"]) expect(sampleText(`Harbor${page}Plan${end}Review by Mr${page}Kim${end}Son.`, ["MrKim Son"], ["HarborPlan Review"], 160)).toBe("[PII] by [PERSON].");
+  for (const blanks of [" ", "  ", " \t", " \x1b[0m\r", " \x85", " \f"]) expect(sampleText(`Read /docs/brief.md\\${blanks}\nNext steps`, [], [], 160)).toBe("Read [PATH] Next steps");
+  expect(sampleText("open \x1b[1mc:\\a b\\c\x1b[0m first\r\nthen .\\d", [], [], 160)).toBe("open [PATH] first then .\\d");
 });
 
 test("a path of plain names is hidden whole wherever it stands, and the text around it stays (#503 AC1, AC2)", () => {
   const names = ["dir", "자료", "x.y-z_1", "⑴매출"], wrong: string[] = [];
   const quotes = ['""', "''", "``", "“”", "‘’", "«»", "「」", "『』"], prose = [" now", ".", ", 그리고 다음", "를 확인하세요. 다음 단계", "を確認してください。", "입니다. 다음", "→결과"];
-  const around: [before: string, after: string, shown?: string][] = [["open ", " now"], ["open ", ", then"], ["open ", "。次に"], ["open ", "→결과"], ["open ", "、次"], ["open ", ",그리고"],
-    ["PATH=", ";D:\\other\\bin", ";[PATH]"], ["PATH=", ";d:/other/bin", ";[PATH]"], ["cc -I", " now"], ["cl -I", " -Ic:/other now", " -I[PATH] now"],
+  const around: [before: string, after: string, shown?: string][] = [["open ", " now"], ["open ", ", then"], ["open ", "。次に"], ["open ", "→결과"], ["open ", "、次"], ["open ", ",그리고", ""],
+    ["PATH=", ";D:\\other\\bin", ""], ["PATH=", ";d:/other/bin", ""], ["cc -I", " now"], ["cl -I", " -Ic:/other now", " -I[PATH] now"],
     ...prose.map((text): [string, string] => ["(", `)${text}`]), ...quotes.flatMap(([open, close]) => prose.map((text): [string, string] => [`자료 ${open}`, `${close}${text}`]))];
   for (const drive of ["C:", "c:"]) for (const [first, second] of [["\\", "\\"], ["/", "/"], ["\\", "/"], ["/", "\\"]] as const) for (const folder of names) for (const file of names) for (const [before, after, shown] of around) {
     const text = `${before}${drive}${first}${folder}${second}${file}${after}`, masked = maskText(text, []);
@@ -98,6 +158,16 @@ test("samples from every source are masked as they are shown: in one line, witho
   expect(mine("Ask Kim\nMinsu today", [])).toBe("Ask [PERSON] today");
   // Windows line breaks as written, and as a terminal prints them.
   for (const pattern of ["Harbor\\r\\nPlan", "Harbor\\nPlan", "Harbor Plan"]) expect(mine("The Harbor\r\nPlan is short", [pattern])).toBe("The [PII] is short");
+  // A pattern that needs the line break at the end of a record, which mining trims (#507 AC2).
+  const last = (text: string, source: MineRecord["source"]) => mineRecords({ vault: "mine", days: 30, since: "2026-10-01T00:00:00.000Z", projects: [], records: [0, 1, 2].map(i => ({ source, kind: "decision", at: `2026-10-2${i}T10:00:00.000Z`, text: text.replace("#", String(i)), project })), vocab: { actions, objects }, registry: projects, skills: [], minSize: 3, minNovelty: 0, today: "2026-10-31", piiPatterns: ["Harbor Plan\\r\\n"] });
+  for (const source of ["curated", "capture", "vault"] as const) {
+    expect(last("\r\n summarize the meeting # with Harbor Plan\r\n", source).candidates.flatMap(candidate => candidate.samples.map(sample => sample.text)).sort()).toEqual([0, 1, 2].map(i => `summarize the meeting ${i} with [PII]`));
+    expect(last("summarize the meeting # with Harbor Plan", source).candidates[0]!.samples[0]!.text).toContain("with Harbor Plan");
+  }
+  // A pattern for the trimmed text still matches, next to one that needs the blanks (#506 AC3).
+  const ends = (text: string, ...piiPatterns: string[]) => mineRecords({ vault: "mine", days: 30, since: "2026-10-01T00:00:00.000Z", projects: [], records: [0, 1, 2].map(i => ({ source: "curated", kind: "decision", at: `2026-10-2${i}T10:00:00.000Z`, text: text.replace("#", String(i)), project })),
+    vocab: { actions, objects }, registry: projects, skills: [], minSize: 3, minNovelty: 0, today: "2026-10-31", piiPatterns }).candidates[0]!.samples[0]!.text;
+  for (const pattern of ["Harbor\\nPlan$", "Harbor\\nPlan\\n$"]) expect(ends("summarize the meeting # with Harbor\nPlan\n", pattern)).toMatch(/^summarize the meeting \d with \[PII\]$/);
   // No replacement hides another match from the search, and a label is never searched.
   expect(mine("The Harbor\nPlan is short", ["Harbor P[a-z]+", "Plan"])).toBe("The [PII] is short");
   expect(mine("Open c:\\Users\\\x1b[1mkim\x1b[0m\\report.md today", [])).toBe("Open [PATH] today");
@@ -238,6 +308,22 @@ test("skills mine reads curated, capture and vault records, masks them and write
   // Exact scores are stable for the same inputs.
   const again = await mineSkills(f.home, { vault: "mine", env: f.env, vocab: join(FIXTURES, "vocab"), skills: [join(FIXTURES, "skills")], now: NOW });
   expect(again).toEqual(result);
+});
+
+test("a blank line after the frontmatter changes neither a match, a duplicate nor the size of a note (#506 AC3)", () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "vmem-mine-"))), home = join(root, "state"), vault = join(root, "vault"); roots.push(root);
+  mkdirSync(join(vault, "notes"), { recursive: true });
+  addVault(home, { id: "mine", path: vault, kind: "personal", write: "mcp" });
+  const blank = join(vault, "notes", "blank.md"); writeFileSync(blank, "---\ntitle: Note\ntype: decision\ndescription: Harbor Plan\ncreated: 2026-10-20\n---\n\n\n");
+  const [only] = vaultRecords(home, "mine", "2026-10-01T00:00:00.000Z").records; rmSync(blank);
+  expect([only!.text, /Harbor Plan\n+$/.test(only!.raw!), sampleText(only!.text, [], ["Harbor Plan\\n+$"], 160, only!.raw)]).toEqual(["Note\nHarbor Plan", true, "Note [PII]"]);
+  const bodies = ["Plan to summarize the meeting 0", "\nPlan to summarize the meeting 0\n", "\nPlan to summarize the meeting 1", "\nPlan to summarize the meeting 2"];
+  bodies.forEach((body, i) => writeFileSync(join(vault, "notes", `n${i}.md`), `---\ntitle: Note\ntype: decision\ndescription: Harbor\ncreated: 2026-10-2${i}\n---\n${body}\n`));
+  const { records } = vaultRecords(home, "mine", "2026-10-01T00:00:00.000Z");
+  expect(records.map(record => record.text).sort()).toEqual([0, 0, 1, 2].map(i => `Note\nHarbor\nPlan to summarize the meeting ${i}`));
+  const result = mineRecords({ vault: "mine", days: 30, since: "2026-10-01T00:00:00.000Z", projects: [], records, vocab: { actions, objects }, registry: projects, skills: [], minSize: 3, minNovelty: 0, today: "2026-10-31", piiPatterns: ["Harbor\\nPlan"] });
+  expect(result.dropped.duplicate).toBe(1);
+  expect(result.candidates.flatMap(candidate => candidate.samples.map(sample => sample.text)).sort()).toEqual([0, 1, 2].map(i => `Note [PII] to summarize the meeting ${i}`));
 });
 
 test("project filter, thresholds, secrets and bounds", async () => {
@@ -524,10 +610,11 @@ test("the memory home's own patterns and deny paths withhold curated entries and
 test("a home phrase that only the one-line form holds is withheld and counted once (#504 AC1)", async () => {
   const f = await fixture(), file = join(f.memoryDir, "amem.config.json"), read = () => readAmemForMining({ env: f.env, since: "2026-10-01T00:00:00.000Z" });
   const capture = new CaptureStore({ memoryDir: f.memoryDir, project, now: () => NOW.getTime() });
-  capture.append({ project, agent: "claude", event: "Recap", excerpt: "Summarize the synthetic Harbor\n  Plan", at: "2026-10-30T10:00:00.000Z" } as never); capture.close();
+  capture.append({ project, agent: "claude", event: "Recap", excerpt: "Summarize the synthetic Harbor\n  Plan", at: "2026-10-30T10:00:00.000Z" } as never);
+  capture.append({ project, agent: "claude", event: "Recap", excerpt: "Summarize the synthetic Lantern\fRoute", at: "2026-10-30T11:00:00.000Z" } as never); capture.close();
   const all = await read();
   // The second phrase spans the curated title "Summarize meeting notes" and its text.
-  for (const [phrase, gone, source] of [["harbor plan", /Harbor/, "capture"], ["notes summarize the meeting", /email digest/, "curated"]] as const) {
+  for (const [phrase, gone, source] of [["harbor plan", /Harbor/, "capture"], ["lanternroute", /Lantern/, "capture"], ["notes summarize the meeting", /email digest/, "curated"]] as const) {
     writeFileSync(file, JSON.stringify({ piiPatterns: [phrase] }));
     const left = await read(), dropped = all.records.filter(row => gone.test(row.text));
     expect(dropped.map(row => row.source)).toEqual([source]);
@@ -570,4 +657,15 @@ test("a memory home configuration that cannot be read ends mining (#498 AC2)", a
     writeFileSync(file, text);
     await expect(mineSkills(f.home, { vault: "mine", env: f.env, vocab: join(FIXTURES, "vocab"), now: NOW })).rejects.toThrow();
   }
+});
+
+test("in every pair of quotes a whole path is hidden and the text around it stays (#506)", () => {
+  const pairs = ['""', "''", "``", "“”", "„“", "‘’", "«»", "»«", "‹›", "「」", "『』", "＂＂", "＇＇", "《》"];
+  const before = ["", "KEEPA 가", "cc -I<KEEPA> -I", "say <KEEPA> ", "KEEPA's ", "KEEPA\f"], names = ["zq zq/zq.md", " zq zq", "! zq\\zq.md", "|zq, zq", "「zq」 zq", "Kim's zq zq"];
+  const failed: string[] = [];
+  for (const pair of pairs) for (const lead of before) for (const root of ["c:/", "C:\\", "Ｃ：＼", "/", "~/"]) for (const name of names) for (const rest of ["", ", KEEPB", " KEEPB .\\KEEPC now"]) {
+    const text = `${lead}<${root}${name}>${rest}`.replaceAll("<", pair[0]!).replaceAll(">", pair[1]!), shown = sampleText(text, [], [], 1000);
+    if (shown.includes("zq") || ["KEEPA", "KEEPB", "KEEPC"].some(word => text.includes(word) && !shown.includes(word))) failed.push(`${text} => ${shown}`);
+  }
+  expect(failed).toEqual([]);
 });

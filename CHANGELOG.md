@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- `vmem skills mine` hides whole paths whose names hold spaces or other signs (#506): in quotes up to the closing one, and a drive path without quotes up to the last name on its line that a `\` comes before. Text between such a path and a later `\` on the same line is hidden with it. A quote right before a path counts as an opening one even where it closed an earlier text, so what follows up to the next quote is hidden too. A page break ends a path.
+- `vmem skills mine` hides a lowercase drive path that follows Korean, Chinese or Japanese text without a space, one that follows a longer compiler flag such as `-isystem` with either separator, and one that a further drive path continues (#507). Parts of them stayed in the samples.
+- `vmem skills mine` looks for configured patterns in a record with and without the blank ends that it drops, so a pattern that needs the last line break matches too (#507).
 - `vmem promote-from-amem --all-projects` reports under `skipped` a renamed project that has only an unreadable shard of its older key, and a shard whose `project.json` is missing, by its directory (#502). Both were left out without a word. Where the policy withholds a project's key, the directory of a shard with damaged descriptor files is named instead of `(withheld)`, and the next step is shown.
 - Promotion reports a symbolic link in place of a project shard and refuses a memory home split into shards whose `projects` directory is one (#502).
 
