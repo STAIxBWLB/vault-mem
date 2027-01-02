@@ -644,3 +644,14 @@ test("a memory home configuration that cannot be read ends mining (#498 AC2)", a
     await expect(mineSkills(f.home, { vault: "mine", env: f.env, vocab: join(FIXTURES, "vocab"), now: NOW })).rejects.toThrow();
   }
 });
+
+test("in every pair of quotes a whole path is hidden and the text around it stays (#506)", () => {
+  const pairs = ['""', "''", "``", "“”", "„“", "‘’", "«»", "»«", "‹›", "「」", "『』", "＂＂", "＇＇", "《》"];
+  const before = ["", "KEEPA 가", "cc -I<KEEPA> -I", "say <KEEPA> ", "KEEPA's ", "KEEPA\f"], names = ["zq zq/zq.md", " zq zq", "! zq\\zq.md", "|zq, zq", "「zq」 zq", "Kim's zq zq"];
+  const failed: string[] = [];
+  for (const pair of pairs) for (const lead of before) for (const root of ["c:/", "C:\\", "Ｃ：＼", "/", "~/"]) for (const name of names) for (const rest of ["", ", KEEPB", " KEEPB .\\KEEPC now"]) {
+    const text = `${lead}<${root}${name}>${rest}`.replaceAll("<", pair[0]!).replaceAll(">", pair[1]!), shown = sampleText(text, [], [], 1000);
+    if (shown.includes("zq") || ["KEEPA", "KEEPB", "KEEPC"].some(word => text.includes(word) && !shown.includes(word))) failed.push(`${text} => ${shown}`);
+  }
+  expect(failed).toEqual([]);
+});
