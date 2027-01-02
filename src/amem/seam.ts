@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, opendirSync, readdirSync, realpathSync } from "node:fs";
-import { basename, dirname, join, posix, relative } from "node:path";
+import { basename, join, posix, relative } from "node:path";
 import { inMcpSession, runtimeEnv, runtimeCwd, runtimeHome, runtimePath } from "../runtime.ts";
 /**
  * The only module that imports the `@staix/agent-mem` root. Promotion and mining load it lazily, so reads,
@@ -8,7 +8,6 @@ import { inMcpSession, runtimeEnv, runtimeCwd, runtimeHome, runtimePath } from "
  * is indexed or copied here: the seam lists candidates from amem's own selection and records amem's own vault link.
  */
 import type { MemoryStore, View } from "@staix/agent-mem";
-import { analysisRead } from "../analysis-input.ts";
 import { amemVersion, checkHostApi } from "./host-api.ts";
 
 export interface AmemCandidate { id: string; project: string; kind: string; title: string | null; text: string; about: string[]; at: string }
@@ -65,6 +64,7 @@ function checkHome(amem: Amem, base: string): boolean {
     if (amem.resolveProfile(base).kind !== "generation") throw new Error("amem: promotion requires a generation memory profile; run amem's migration first");
     return false;
   }
+  if (linked(join(base, "projects"))) throw new Error("amem: the projects directory of this memory home is a symbolic link, which agent-mem does not follow; run amem doctor");
   // Every store open validates the split. Ask first, so an unfinished migration is not read as a project without entries.
   try { amem.readShardedSelection(base); }
   catch (error) {
@@ -82,20 +82,18 @@ function holds(path: string): boolean {
   try { return dir.readSync() !== null; } finally { dir.closeSync(); }
 }
 /** Whether a shard has a curated store to open; a shard that lost its descriptor is refused instead of being read as absent. */
+/** agent-mem follows no link inside its home, so nothing is asked through one. The home itself may be a link. */
+const linked = (path: string) => lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() === true;
 function usable(shard: string, label: string): boolean {
-  // agent-mem follows no link to a shard; ask nothing through one. The home itself may be a link.
-  const parent = dirname(shard), linked = (path: string) => lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink();
-  if (linked(shard) || basename(parent) === "projects" && linked(parent)) throw new Error(`amem: ${label} memory shard is a symbolic link, which agent-mem does not follow; run amem doctor before promoting from it`);
+  if (linked(shard)) throw new Error(`amem: ${label} memory shard is a symbolic link, which agent-mem does not follow; run amem doctor before promoting from it`);
   if (existsSync(join(shard, "generation.json"))) return true;
   if (AUTHORED.some(name => holds(join(shard, name)))) throw new Error(`amem: ${label} memory shard has lost its generation.json; run amem doctor before promoting from it`);
   return false;
 }
-/** The directories that agent-mem keeps project shards in, by their hashed names. Like agent-mem, this follows no symbolic link. */
-function shardDirs(base: string): { dir: string; linked: boolean }[] {
-  const root = join(base, "projects"), stat = lstatSync(root, { throwIfNoEntry: false });
-  if (stat?.isSymbolicLink()) return [{ dir: root, linked: true }];
-  return (stat?.isDirectory() ? readdirSync(root, { withFileTypes: true }) : []).filter(entry => (entry.isDirectory() || entry.isSymbolicLink()) && /^[0-9a-f]{16}$/.test(entry.name))
-    .map(entry => ({ dir: join(root, entry.name), linked: entry.isSymbolicLink() })).sort((a, b) => a.dir < b.dir ? -1 : 1);
+/** The directories that agent-mem keeps project shards in, by their hashed names, and links in place of one. */
+function shardDirs(base: string): string[] {
+  const root = join(base, "projects");
+  return (existsSync(root) ? readdirSync(root, { withFileTypes: true }) : []).filter(entry => (entry.isDirectory() || entry.isSymbolicLink()) && /^[0-9a-f]{16}$/.test(entry.name)).map(entry => join(root, entry.name)).sort();
 }
 const sharedUsable = (base: string) => usable(join(base, "user"), "the shared");
 /** Older keys that now mean `project`, without those the person archived or forgot. */
@@ -155,7 +153,8 @@ function homePolicy(amem: Amem, base: string, piiPatterns: readonly string[] = [
  * Whether a text matches the memory home's own `piiPatterns` or `denyPaths`, compared as agent-mem's policy does but without its built-in
  * rules: mining masks an email or a path in a captured row and keeps the row. Throws when agent-mem cannot use the configuration.
  */
-function homeDenies(amem: Amem, base: string): (texts: readonly string[]) => boolean {
+async function homeDenies(amem: Amem, base: string): Promise<(texts: readonly string[]) => boolean> {
+  const { analysisRead } = await import("../analysis-input.ts");
   amem.configuredPolicy(base);
   const config = JSON.parse(analysisRead(join(realpathSync(base), "amem.config.json"), 64 * 1024) ?? "{}") as { piiPatterns?: string[]; denyPaths?: string[] };
   const patterns = (config.piiPatterns ?? []).map(amem.fold), denied = (config.denyPaths ?? []).map(path => posix.normalize(amem.fold(path)));
@@ -245,7 +244,7 @@ export async function readAmemForMining(options: { env?: NodeJS.ProcessEnv; proj
   const base = sessionMemoryHome(amem, options.env ?? runtimeEnv()), maxRows = options.maxCaptureRows ?? 20000;
   const out: MineAmemRead = { records: [], projects: [], screened: 0, truncatedCapture: 0, unreadable: 0, malformedRecord: 0, recordOutsideWindow: 0, recordOutsideCapped: 0, recordOutsideUnavailable: 0 };
   if (!existsSync(base)) return out;
-  const config = homeConfig(base), policy = homePolicy(amem, base, options.piiPatterns, false), denied = homeDenies(amem, base), captures = new Set<string>();
+  const config = homeConfig(base), policy = homePolicy(amem, base, options.piiPatterns, false), denied = await homeDenies(amem, base), captures = new Set<string>();
   const state = amem.lifecycleResolver(base);
   const sharded = existsSync(join(base, "shards.json"));
   const unsplitCurated = !sharded && ["log", "local", "generations"].some(name => existsSync(join(base, name)));
@@ -302,7 +301,7 @@ export async function readAmemForMining(options: { env?: NodeJS.ProcessEnv; proj
               }
             } else if (row.excerpt.trim()) records.push({ source: "capture", kind: row.event, at: row.at, text: row.excerpt, project });
             // The row was screened when it was saved; the home's configuration can have changed since. It is asked about as stored and as mined.
-            if (records.length && denied([row.project, project, row.tool ?? "", ...row.paths, row.excerpt, ...records.map(record => record.text)])) out.screened++;
+            if (records.length && denied([project, ...Object.values(row).flat().filter(value => typeof value === "string"), ...records.map(record => record.text)])) out.screened++;
             else out.records.push(...records);
           }
         } catch { out.unreadable++; }
@@ -328,24 +327,25 @@ export async function allProjectCandidates(options: { env?: NodeJS.ProcessEnv; l
   try {
     // ponytail: this loads every shared long-tier entry to learn the project keys; agent-mem exports no key-only listing. Switch when it does.
     const sharedKeys = new Set((shared?.list({ tier: "long", limit: Number.MAX_SAFE_INTEGER }) ?? []).map(row => row.project));
-    const shards = amem.walkShards(base), aliased = amem.effectiveAliases(base);
-    const keys = new Set([...shards.map(shard => shard.key), ...sharedKeys, ...aliased.keys()].map(key => amem.resolveAlias(base, key)));
-    // agent-mem leaves out a shard whose project.json it cannot read. Name its directory when no key leads to it.
-    const known = new Set([...shards.map(shard => shard.key), ...keys, ...aliased.keys()].map(key => amem.shardDir(base, key)));
-    if (split) for (const { dir, linked } of shardDirs(base)) if (!known.has(dir)) {
+    // The alias and lifecycle logs know keys whose shard agent-mem leaves out because it cannot read the project.json.
+    const shards = amem.walkShards(base), aliases = amem.effectiveAliases(base), logged = [...aliases.keys(), ...amem.lifecycleStates(base).keys()];
+    const keys = new Set([...shards.map(shard => shard.key), ...sharedKeys, ...logged].map(key => amem.resolveAlias(base, key)));
+    // Name the directory of such a shard when no key leads to it.
+    const known = new Set([...shards.map(shard => shard.key), ...keys, ...logged].map(key => amem.shardDir(base, key)));
+    if (split) for (const dir of shardDirs(base)) if (!known.has(dir)) {
       let curated = true;
-      try { curated = linked || usable(dir, "this project's"); } catch { /* damaged or unreadable: report it */ }
-      if (curated) skipped.push({ project: relative(base, dir), cause: "curated-unavailable", remedy: `Run amem doctor: ${linked ? "this is a symbolic link, which agent-mem does not follow" : "the project.json of this shard is missing or cannot be read"}.` });
+      try { curated = usable(dir, "this project's"); } catch { /* damaged or unreadable: report it */ }
+      if (curated) skipped.push({ project: relative(base, dir), cause: "curated-unavailable", remedy: `Run amem doctor: ${linked(dir) ? "this is a symbolic link, which agent-mem does not follow" : "the project.json of this shard is missing or cannot be read"}.` });
     }
     for (const project of [...keys].sort((a, b) => a.localeCompare(b))) {
       if (amem.projectState(base, project) !== "active") continue;
       let opened: MemoryStore | undefined;
       try {
-        const aliases = activeAliases(amem, base, project), names = [project, ...aliases];
+        const older = activeAliases(amem, base, project), names = [project, ...older];
         const sharded = split && names.filter(key => usable(amem.shardDir(base, key), "this project's")).length > 0;
         // A project that only captured has nothing to read.
         if (!sharded && !names.some(key => sharedKeys.has(key))) continue;
-        if (sharded || aliases.length) opened = openProject(amem, base, split, project, options.version ?? amemVersion());
+        if (sharded || older.length) opened = openProject(amem, base, split, project, options.version ?? amemVersion());
         const store = opened ?? shared;
         const rows = store ? await amem.vaultCandidates(store, { project, policy, ...(options.limit !== undefined ? { limit: options.limit } : {}) }) : [];
         if (rows.length) projects.push({ project, candidates: rows.map(view) });
@@ -353,7 +353,9 @@ export async function allProjectCandidates(options: { env?: NodeJS.ProcessEnv; l
         // The home's own PII policy is no matter of one project. agent-mem's root does not export this class.
         if (error instanceof Error && error.constructor.name === "HostPolicyFloorError") throw error;
         const next = error instanceof Error ? /^amem: .*; (.+)$/.exec(error.message)?.[1] : undefined;
-        skipped.push({ project, cause: "curated-unavailable", remedy: next ? `${next[0]!.toUpperCase()}${next.slice(1)}.` : "Run amem doctor, or list it alone with --project to see the reason." });
+        // A key that the policy withholds from the listing is not shown here either.
+        const dir = [project, ...[...aliases].filter(([, key]) => key === project).map(([alias]) => alias)].map(key => amem.shardDir(base, key)).find(path => existsSync(path)) ?? amem.shardDir(base, project);
+        skipped.push({ project: await policy.screen({ project }) ? project : relative(base, dir), cause: "curated-unavailable", remedy: next ? `${next[0]!.toUpperCase()}${next.slice(1)}.` : "Run amem doctor, or list it alone with --project to see the reason." });
       } finally { opened?.close(); }
     }
   } finally { shared?.close(); }

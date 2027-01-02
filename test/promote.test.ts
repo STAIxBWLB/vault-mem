@@ -698,18 +698,40 @@ test("a shard that lost its project.json is skipped by its directory when nothin
   expect(list).toEqual({ projects: [], skipped: [{ project: `projects/${basename(dir)}`, cause: "curated-unavailable", remedy: expect.stringContaining("amem doctor") }] });
 });
 
-test("a linked shard or projects directory is reported without following it (#499 AC2)", async () => {
-  for (const name of ["projects", undefined]) {
-    const f = await fixture({ sharded: true }), dir = name ? join(f.memoryDir, name) : shardDir(f.memoryDir, project), outside = join(f.root, "outside");
-    renameSync(dir, outside); symlinkSync(outside, dir);
-    const list = await listPromotionCandidates({ env: f.env, allProjects: true });
-    expect(list).toEqual({ projects: [], skipped: [{ project: relative(f.memoryDir, dir), cause: "curated-unavailable", remedy: expect.stringContaining("symbolic link") }] });
-    // With a key from the alias log the project is named, and the empty target is not taken for a project without entries.
-    appendAlias(f.memoryDir, { alias: project, key: renamed, actor: "person", machine: "synthetic" });
-    rmSync(outside, { recursive: true }); mkdirSync(outside);
-    expect((await listPromotionCandidates({ env: f.env, allProjects: true })).skipped!.map(entry => entry.project)).toContain(renamed);
-    await expect(openAmem({ env: f.env, project: renamed })).rejects.toThrow("symbolic link");
+test("an archived or forgotten project stays out when its shard lost its project.json (#499 AC2)", async () => {
+  for (const op of ["archive", "forget"] as const) {
+    const f = await fixture({ sharded: true });
+    appendLifecycle(f.memoryDir, { op, key: project, actor: "person", machine: "synthetic" });
+    rmSync(join(shardDir(f.memoryDir, project), "project.json"));
+    expect(await listPromotionCandidates({ env: f.env, allProjects: true })).toEqual({ projects: [] });
   }
+});
+
+test("a skipped project whose key the patterns withhold is named by its directory (#499)", async () => {
+  const f = await fixture({ sharded: true }), old = shardDir(f.memoryDir, project);
+  appendAlias(f.memoryDir, { alias: project, key: renamed, actor: "person", machine: "synthetic" });
+  rmSync(join(old, "generation.json"));
+  const skipped = async (piiPatterns: string[]) => (await allProjectCandidates({ env: f.env, piiPatterns })).skipped.map(entry => entry.project);
+  expect(await skipped([])).toEqual([renamed]);
+  expect(await skipped(["renamed-l[a-z]b"])).toEqual([`projects/${basename(old)}`]);
+});
+
+test("a home whose projects directory is a link is refused before anything is read through it (#499 AC2)", async () => {
+  const f = await fixture({ sharded: true }), outside = join(f.root, "outside"), dir = join(f.memoryDir, "projects");
+  renameSync(dir, outside); symlinkSync(outside, dir);
+  for (const listing of [{ env: f.env, project }, { env: f.env, allProjects: true }]) await expect(listPromotionCandidates(listing)).rejects.toThrow("projects directory of this memory home is a symbolic link");
+});
+
+test("a linked shard is reported without following it (#499 AC2)", async () => {
+  const f = await fixture({ sharded: true }), dir = shardDir(f.memoryDir, project), outside = join(f.root, "outside");
+  renameSync(dir, outside); symlinkSync(outside, dir);
+  const list = await listPromotionCandidates({ env: f.env, allProjects: true });
+  expect(list).toEqual({ projects: [], skipped: [{ project: relative(f.memoryDir, dir), cause: "curated-unavailable", remedy: expect.stringContaining("symbolic link") }] });
+  // With a key from the alias log the project is named, and the empty target is not taken for a project without entries.
+  appendAlias(f.memoryDir, { alias: project, key: renamed, actor: "person", machine: "synthetic" });
+  rmSync(outside, { recursive: true }); mkdirSync(outside);
+  expect((await listPromotionCandidates({ env: f.env, allProjects: true })).skipped!.map(entry => entry.project)).toContain(renamed);
+  await expect(openAmem({ env: f.env, project: renamed })).rejects.toThrow("symbolic link");
 });
 
 test("--link-to accepts a note that starts with Korean text or a BOM (#489 AC2)", async () => {

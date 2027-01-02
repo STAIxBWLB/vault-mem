@@ -433,6 +433,14 @@ test("the memory home's own patterns and deny paths withhold curated entries and
   expect(await count({ piiPatterns: ["harbor plan"] }, /harbor plan/i)).toEqual(new Set(["capture"]));
   // agent-mem normalizes paths with spaces too, whether or not its built-in rules know something else in the row.
   expect(await count({ denyPaths: ["Client Files/sealed"] }, /sealed\/[ab]/)).toEqual(new Set(["capture"]));
+  // Every stored value counts, also those that are not mined as text.
+  const recaps = all.records.filter(row => row.kind === "Recap").length;
+  writeFileSync(file, JSON.stringify({ piiPatterns: ["recap"] }));
+  const without = await read();
+  expect(without.records.filter(row => row.kind === "Recap")).toEqual([]);
+  expect(without.screened).toBeGreaterThanOrEqual(all.screened + recaps);
+  writeFileSync(file, JSON.stringify({ piiPatterns: ["claude"] }));
+  expect((await read()).records.filter(row => row.source === "capture")).toEqual([]);
   // Only stored and mined text counts, not the names vmem gives the fields.
   for (const name of ["mined", "excerpt", "tool:"]) expect(await count({ piiPatterns: [name] }, /$^/)).toEqual(new Set());
   // A Record row is asked about as it is stored, with its prefix and its paths.
