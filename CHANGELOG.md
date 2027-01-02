@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.26.8] - 2027-01-02
+
 - `vmem skills mine` applies the memory home's own `piiPatterns` and `denyPaths` to curated entries and captured rows, and stops when that configuration cannot be read (#498). `vmem evidence --cross-store` applies them with every supported agent-mem version.
 - Promotion and cross-store evidence match vmem's `piiPatterns` as regular expressions too (#499). They were only compared as literal text, so an entry that a pattern refuses in a note could still be listed. A project that `--all-projects` skips and whose key they withhold is reported as `(withheld)`.
 - `vmem skills mine` masks emails and Windows paths in every character width, with a lowercase drive letter and with invisible characters in them (#503). A path still ends at a space or another sign in a name (#506). Samples are masked again as the one line that is shown, which has no terminal sequences, and after the cut, and the memory home's own policy is compared with that line too (#504).
