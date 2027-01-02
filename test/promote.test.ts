@@ -685,6 +685,22 @@ test("the title that an untitled entry gets from its text is matched too (#499 A
   }
 });
 
+test("patterns also match what a draft makes out of an entry (#499 AC1)", async () => {
+  const f = await fixture({ sharded: true }), store = openShardStore({ memoryDir: f.memoryDir, project, deferPromotions: true }), options = { env: f.env, project };
+  const note = (value: object) => store.note({ ...lesson, ...value } as Parameters<typeof store.note>[0]);
+  const fix = note({ kind: "finding", title: "fix: synthetic stale lock", text: "the synthetic lock outlives its owner -> compare the owner first", about: ["path:src/lock.ts", "symbol:open@src/lock.ts"] });
+  const fail = note({ kind: "fail", title: "Synthetic failed approach", text: "Approach: Harbor Plan\nSymptom: nothing moves\nCause: an old list\nEvidence: src/harbor.ts\nRetry when: the list is new" });
+  const tab = note({ title: "Short Lantern\tList", text: "An unrelated synthetic body for the title with a tab." });
+  store.close();
+  const cases: [string, string][] = [["lock[.]ts#op[a-z]+", fix], ["^compare the owner [a-z]+$", fix], ["^Harbor P[a-z]+$", fail], ["Lantern L[a-z]+", tab]];
+  const all = (await listPromotionCandidates(options)).projects[0]!.candidates.map(c => c.id).sort();
+  for (const [pattern, id] of cases) {
+    expect((await listPromotionCandidates({ ...options, piiPatterns: [pattern] })).projects[0]!.candidates.map(c => c.id).sort()).toEqual(all.filter(other => other !== id));
+    const seam = await openAmem({ ...options, piiPatterns: [pattern] });
+    try { expect(await seam.entry(id)).toBeUndefined(); await expect(seam.checkLink(id, "notes/other.md")).rejects.toThrow(); } finally { seam.close(); }
+  }
+});
+
 test("--project names the project it read by its current key, also when the patterns withhold every entry (#499)", async () => {
   const f = await fixture({ sharded: true });
   appendAlias(f.memoryDir, { alias: project, key: renamed, actor: "person", machine: "synthetic" });
