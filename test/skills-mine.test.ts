@@ -413,3 +413,32 @@ test("Record capture is parsed into kinds and anchor context, with malformed row
     expect(content(after[i]!)).toEqual(content(before[i]!));
   }
 });
+
+test("the memory home's own patterns and deny paths withhold curated entries and captured rows (#498 AC1, AC3)", async () => {
+  const f = await fixture(), file = join(f.memoryDir, "amem.config.json"), read = () => readAmemForMining({ env: f.env, since: "2026-10-01T00:00:00.000Z" });
+  const capture = new CaptureStore({ memoryDir: f.memoryDir, project, now: () => NOW.getTime() });
+  for (const [event, excerpt] of [["Recap", "Summarize the synthetic Harbor Plan for kim@example.org"], ["Record", "AMEM:\n- decision | src/a.ts | Keep the harbor plan short"], ["Recap", "Read /srv/sealed/./plans/a.md first"]])
+    capture.append({ project, agent: "claude", event: event!, excerpt: excerpt!, at: "2026-10-30T10:00:00.000Z" } as never);
+  capture.close();
+  const all = await read();
+  const count = async (config: object, gone: RegExp) => {
+    writeFileSync(file, JSON.stringify(config));
+    const left = await read(), dropped = all.records.filter(row => gone.test(row.text));
+    expect(left.records).toEqual(all.records.filter(row => !gone.test(row.text)));
+    expect(left.screened).toBe(all.screened + dropped.length);
+    return new Set(dropped.map(row => row.source));
+  };
+  expect(await count({ piiPatterns: ["EMAIL DIGEST"] }, /email digest/i)).toEqual(new Set(["curated"]));
+  expect(await count({ piiPatterns: ["harbor plan"] }, /harbor plan/i)).toEqual(new Set(["capture"]));
+  expect(await count({ denyPaths: ["/srv/sealed/plans"] }, /sealed/)).toEqual(new Set(["capture"]));
+  // agent-mem's built-in rules stay with the documented masking: the rows with an email or a path are kept.
+  expect(await count({ piiPatterns: ["no such literal"] }, /$^/)).toEqual(new Set());
+});
+
+test("a memory home configuration that cannot be read ends mining (#498 AC2)", async () => {
+  const f = await fixture(), file = join(f.memoryDir, "amem.config.json");
+  for (const text of ["{", JSON.stringify({ piiPatterns: "x" })]) {
+    writeFileSync(file, text);
+    await expect(mineSkills(f.home, { vault: "mine", env: f.env, vocab: join(FIXTURES, "vocab"), now: NOW })).rejects.toThrow();
+  }
+});

@@ -1,7 +1,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { PassThrough } from "node:stream";
 // Test-only: the fixture authors entries through agent-mem's own store; src/ reaches the root only via the seam.
 import { appendAlias, appendLifecycle, CaptureStore, createStandalonePolicy, MemoryStore, migrate, migrateShards, openShardStore, recordVaultLink, shardDir } from "@staix/agent-mem";
@@ -613,6 +613,39 @@ test("the home's policy and a full list of vault patterns apply side by side (#4
   expect(await ids([...filler, "unused-literal-63"])).toEqual([f.id]);
 });
 
+test("patterns also apply as regular expressions to what is listed, previewed and linked (#499 AC1)", async () => {
+  const f = await fixture({ sharded: true }), config = join(f.home, CONFIG_FILE), parsed = JSON.parse(readFileSync(config, "utf8"));
+  const note = { vault: "mine", id: f.id, ...f.meta }, options = { env: f.env, project };
+  // The last pattern matches only ids, which are agent-mem's own.
+  for (const [pattern, left] of [["^Prefer explicit \\w+ witnesses$", [f.other]], ["promo-l[a-z]b$", []], ["no such [0-9]+ text", [f.id, f.other]], ["^[0-9a-f]{32}$", [f.id, f.other]]] as [string, string[]][]) {
+    writeFileSync(config, JSON.stringify({ ...parsed, piiPatterns: [pattern] }));
+    for (const args of [["--project", project], ["--all-projects"]]) {
+      const list = JSON.parse((await f.run(["promote-from-amem", "mine", ...args, "--json"])).text);
+      expect(list.projects.flatMap((group: { candidates: { id: string }[] }) => group.candidates.map(c => c.id)).sort()).toEqual([...left].sort());
+    }
+    const ok = left.includes(f.id);
+    expect((await promoteFromAmem(f.home, note, options)).ok).toBe(ok);
+    expect((await promoteFromAmem(f.home, { vault: "mine", id: f.id, linkTo: "storage" }, options)).ok).toBe(ok);
+    const seam = await openAmem({ ...options, piiPatterns: [pattern] });
+    try { if (!ok) await expect(seam.recordLink(f.id, "notes/storage.md")).rejects.toThrow(); } finally { seam.close(); }
+  }
+  const seam = await openAmem({ ...options, piiPatterns: ["stor[a-z]+\\.md$"] });
+  try {
+    expect(await seam.candidates(50)).toHaveLength(2);
+    await expect(seam.checkLink(f.id, "notes/storage.md")).rejects.toThrow();
+    await expect(seam.recordLink(f.id, "notes/storage.md")).rejects.toThrow();
+    await seam.checkLink(f.id, "notes/other.md");
+  } finally { seam.close(); }
+}, 30_000);
+
+test("patterns match compatibility forms of an entry's text too (#499 AC1)", async () => {
+  const f = await fixture({ sharded: true }), store = openShardStore({ memoryDir: f.memoryDir, project, deferPromotions: true });
+  const wide = store.note({ ...lesson, title: "Compatibility lesson", text: "The synthetic code ＡＢ-12 is written in fullwidth letters." }); store.close();
+  const ids = async (pattern: string) => (await allProjectCandidates({ env: f.env, piiPatterns: [pattern] })).projects.flatMap(group => group.candidates.map(c => c.id));
+  expect(await ids("XY-[0-9]{2}")).toContain(wide);
+  expect(await ids("AB-[0-9]{2}")).not.toContain(wide);
+});
+
 test("a change of the home's policy between two projects ends the listing (#494)", async () => {
   const f = await fixture({ sharded: true }), file = join(f.memoryDir, "amem.config.json");
   const store = openShardStore({ memoryDir: f.memoryDir, project: absent, deferPromotions: true });
@@ -638,6 +671,31 @@ test("a listing over all projects names a project it could not read and keeps th
   expect(JSON.parse((await f.run(["promote-from-amem", "mine", "--all-projects", "--json"])).text)).toEqual(list);
   expect(renderCandidates({ projects: [], skipped: list.skipped! }, PLAIN, { argv: [], positional: ["mine"] })).toContain(broken);
   expect(tree(f.memoryDir)).toEqual(before);
+});
+
+test("a renamed project with only an unreadable older shard is skipped under its current key (#499 AC2)", async () => {
+  const f = await fixture({ sharded: true }), old = shardDir(f.memoryDir, project);
+  appendAlias(f.memoryDir, { alias: project, key: renamed, actor: "person", machine: "synthetic" });
+  const list = () => listPromotionCandidates({ env: f.env, allProjects: true });
+  const named = { projects: [], skipped: [{ project: renamed, cause: "curated-unavailable", remedy: expect.any(String) }] };
+  if (process.getuid?.() !== 0) {
+    chmodSync(old, 0o000);
+    try { expect(await list()).toEqual(named); } finally { chmodSync(old, 0o700); }
+  }
+  rmSync(join(old, "generation.json"));
+  expect(await list()).toEqual(named);
+  rmSync(join(old, "project.json"));
+  expect(await list()).toEqual(named);
+});
+
+test("a shard that lost its project.json is skipped by its directory when nothing supplies its key (#499 AC2)", async () => {
+  const f = await fixture({ sharded: true }), dir = shardDir(f.memoryDir, project), captured = shardDir(f.memoryDir, absent);
+  new CaptureStore({ memoryDir: f.memoryDir, project: absent }).close();
+  rmSync(join(captured, "project.json"), { force: true });
+  rmSync(join(dir, "project.json"));
+  const list = await listPromotionCandidates({ env: f.env, allProjects: true });
+  expect(existsSync(captured)).toBe(true);
+  expect(list).toEqual({ projects: [], skipped: [{ project: `projects/${basename(dir)}`, cause: "curated-unavailable", remedy: expect.stringContaining("amem doctor") }] });
 });
 
 test("--link-to accepts a note that starts with Korean text or a BOM (#489 AC2)", async () => {
