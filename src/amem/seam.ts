@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, opendirSync, realpathSync } from "node:fs";
 import { basename, join, posix } from "node:path";
+import { firstSentence } from "../entry-title.ts";
 import { inMcpSession, runtimeEnv, runtimeCwd, runtimeHome, runtimePath } from "../runtime.ts";
 /**
  * The only module that imports the `@staix/agent-mem` root. Promotion and mining load it lazily, so reads,
@@ -123,12 +124,13 @@ function openProject(amem: Amem, base: string, split: boolean, project: string, 
     close: { value: () => { try { store.close(); } finally { user?.close(); } } },
   });
 }
-/** What a listing, a note or a link shows of an entry. Ids, times and machine names are agent-mem's own and would match number patterns by chance. */
+/** What a listing, a note or a link shows of an entry, also as the one line that serves as a missing title or a description. Ids, times and machine names are agent-mem's own and would match number patterns by chance. */
 const SHOWN = ["title", "text", "project", "about", "path"];
 function shownTexts(value: unknown): string[] {
   if (!value || typeof value !== "object") return [];
   const row = value as Record<string, unknown>;
-  return [...SHOWN.flatMap(key => row[key]).filter((item): item is string => typeof item === "string"), ...shownTexts(row.entry)];
+  const line = typeof row.text === "string" ? [row.text.replace(/\s+/g, " ").trim(), firstSentence(row.text)] : [];
+  return [...SHOWN.flatMap(key => row[key]).filter((item): item is string => typeof item === "string"), ...line, ...shownTexts(row.entry)];
 }
 /**
  * The memory home's own policy, then the configured patterns. Newer agent-mem versions add the former to every read by themselves, older ones

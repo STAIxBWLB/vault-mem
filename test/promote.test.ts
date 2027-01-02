@@ -673,6 +673,24 @@ test("a listing over all projects names a project it could not read and keeps th
   expect(tree(f.memoryDir)).toEqual(before);
 });
 
+test("the title that an untitled entry gets from its text is matched too (#499 AC1)", async () => {
+  const f = await fixture({ sharded: true }), store = openShardStore({ memoryDir: f.memoryDir, project, deferPromotions: true }), options = { env: f.env, project };
+  const { title: _, ...untitled } = lesson, id = store.note({ ...untitled, text: "Keep the synthetic Harbor\nPlan short. Later sentences stay out of the title." }); store.close();
+  const listed = async (pattern: string) => (await listPromotionCandidates({ ...options, piiPatterns: [pattern] })).projects[0]!.candidates.find(c => c.id === id)?.title;
+  expect(await listed("no such [0-9]+ text")).toBe("Keep the synthetic Harbor Plan short.");
+  for (const pattern of ["Harbor P[a-z]+", "Plan short\\.$"]) {
+    expect(await listed(pattern)).toBeUndefined();
+    const seam = await openAmem({ ...options, piiPatterns: [pattern] });
+    try { expect(await seam.entry(id)).toBeUndefined(); await expect(seam.checkLink(id, "notes/other.md")).rejects.toThrow(); } finally { seam.close(); }
+  }
+});
+
+test("--project names the project it read by its current key, also when the patterns withhold every entry (#499)", async () => {
+  const f = await fixture({ sharded: true });
+  appendAlias(f.memoryDir, { alias: project, key: renamed, actor: "person", machine: "synthetic" });
+  expect(await listPromotionCandidates({ env: f.env, project, piiPatterns: ["renamed-l[a-z]b"] })).toEqual({ projects: [{ project: renamed, candidates: [] }] });
+});
+
 test("a skipped project whose key the patterns withhold is reported without its key or a directory (#499 AC1)", async () => {
   const f = await fixture({ sharded: true }), dir = shardDir(f.memoryDir, project);
   const skipped = async (piiPatterns: string[]) => (await allProjectCandidates({ env: f.env, piiPatterns })).skipped;

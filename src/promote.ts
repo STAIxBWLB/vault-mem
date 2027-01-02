@@ -2,6 +2,7 @@ import { canonRowsForVault, matchCanonRows, type CanonRowIndex, type CanonRowMat
 import { localDate } from "./local-date.ts";
 import { createHash } from "node:crypto";
 import { unenforceablePii, type VaultSpec } from "./config.ts";
+import { firstSentence } from "./entry-title.ts";
 import { emitFrontmatter, parseFrontmatter } from "./frontmatter.ts";
 import { loadRegistry } from "./registry.ts";
 import { VaultIndex } from "./vault-index.ts";
@@ -57,10 +58,6 @@ export function logProjectFor(project: string, explicit?: string): string {
   if (explicit !== undefined) return explicit;
   const slug = (project.split(/[/:]/).filter(Boolean).at(-1) ?? "").toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
   return /^[a-z0-9][a-z0-9-]*$/.test(slug) ? slug : "-";
-}
-function firstSentence(text: string): string {
-  const line = text.replace(/\s+/g, " ").trim(), cut = /^(.{20,200}?[.!?])(?:\s|$)/.exec(line)?.[1] ?? line.slice(0, 200);
-  return cut.trim();
 }
 const FAIL_LABELS = ["Approach", "Symptom", "Cause", "Evidence", "Retry when"] as const;
 /**

@@ -271,6 +271,9 @@ test("an entry that matches the home's policy or a configured regular expression
   expect(await found([])).toBe(1);
   writeFileSync(config, JSON.stringify({ piiPatterns: [word.toUpperCase()] }));
   expect(await found([])).toBe(0);
+  // agent-mem asks its own check about the stored key only, so this answer comes from the policy that vmem passes on.
+  writeFileSync(config, JSON.stringify({ piiPatterns: ["renamed-evidence"] }));
+  expect(await found([])).toBe(0);
   writeFileSync(config, "{");
   await expect(found([])).rejects.toThrow();
 });
