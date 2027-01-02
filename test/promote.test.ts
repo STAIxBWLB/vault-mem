@@ -414,12 +414,18 @@ test("a lost shared shard descriptor and an unfinished split are refused, not li
     expect(tree(f.memoryDir)).toEqual(before);
   };
   rmSync(join(f.memoryDir, "user", "generation.json"));
-  await refused(/shared memory shard has lost its generation\.json; run amem doctor/);
+  const lost = /shared memory shard has lost its generation\.json; run amem doctor/;
+  await refused(lost);
+  // A project with its own shard opens the shared one too, and must not start it afresh.
+  const before = tree(f.memoryDir);
+  await expect(listPromotionCandidates({ env: f.env, project })).rejects.toThrow(lost);
+  await expect(promoteFromAmem(f.home, request, { env: f.env, project })).rejects.toThrow(lost);
+  expect(tree(f.memoryDir)).toEqual(before);
   // The state agent-mem leaves when its first split stops before any shard is prepared.
   for (const name of ["user", "projects"]) rmSync(join(f.memoryDir, name), { recursive: true });
   const journal = join(f.memoryDir, "shards.json");
   writeFileSync(journal, JSON.stringify({ ...JSON.parse(readFileSync(journal, "utf8")), phase: "captured" }));
-  await refused(/shard/);
+  await refused(/has not finished.*amem migrate --shards --resume/);
 });
 
 test("an archived project is refused in an unsplit home and in a split one (#489)", async () => {
@@ -496,6 +502,12 @@ test("a saved link is refused too once the policy rejects its path (#489 AC4)", 
   expect(await promoteFromAmem(f.home, request, options)).toMatchObject({ ok: true, alreadyLinked: true });
   writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), piiPatterns: ["later-hidden"] }));
   for (const attempt of [request, confirm]) expect(await promoteFromAmem(f.home, attempt, options)).toMatchObject({ ok: false, applied: false, issues: [{ code: "AMEM", message: expect.stringContaining("another stem") }] });
+});
+
+test("a seam without checkLink asks for an adapter update, not for another note name (#489)", async () => {
+  const f = await fixture();
+  const seam: SeamFactory = async options => Object.assign(await openAmem(options), { checkLink: undefined as never });
+  await expect(promoteFromAmem(f.home, { vault: "mine", id: f.id, ...f.meta }, { env: f.env, project, seam })).rejects.toThrow(/update the adapter/);
 });
 
 test("shared-v1 (non-generation) memory refuses promotion and listing", async () => {

@@ -60,7 +60,7 @@ function sessionProjectKey(amem: Awaited<ReturnType<typeof loadAmem>>, cwd: stri
  * is asked to open. A project without a shard can only have shared entries, so the shared shard alone answers for it.
  */
 async function openExisting(amem: Awaited<ReturnType<typeof loadAmem>>, base: string, project: string): Promise<MemoryStore | undefined> {
-  const { existsSync, lstatSync, readdirSync } = await import("node:fs");
+  const { existsSync, lstatSync, opendirSync } = await import("node:fs");
   if (!existsSync(base)) throw new Error("amem: this memory home does not exist; check AMEM_HOME, or set up agent-mem first");
   if (!existsSync(join(base, "shards.json"))) {
     if (amem.resolveProfile(base).kind !== "generation") throw new Error("amem: promotion requires a generation memory profile; run amem's migration first");
@@ -68,20 +68,29 @@ async function openExisting(amem: Awaited<ReturnType<typeof loadAmem>>, base: st
     return new amem.MemoryStore({ memoryDir: base, deferPromotions: true });
   }
   // Every store open validates the split. Ask first, so an unfinished migration is not read as a project without entries.
-  amem.readShardedSelection(base);
+  try { amem.readShardedSelection(base); }
+  catch (error) {
+    if (!(error instanceof Error && error.message === "no active curated shard migration")) throw error;
+    throw new Error("amem: the split of this memory home has not finished; check amem status, then resume it with amem migrate --shards --resume", { cause: error });
+  }
   amem.assertProjectActive(base, project);
   // The authored part of agent-mem's own damaged-shard list (not exported). A shard that only captured has none of these.
   const authored = ["generation-seal.json", "migration-sources.json", "machine.json", "prune-translations.jsonl", "log", "local", "legacy", "legacy-main"];
+  const holds = (path: string): boolean => {
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (!stat?.isDirectory()) return stat !== undefined;
+    const dir = opendirSync(path);
+    try { return dir.readSync() !== null; } finally { dir.closeSync(); }
+  };
   const usable = (shard: string, label: string): boolean => {
     if (existsSync(join(shard, "generation.json"))) return true;
-    if (authored.some(name => {
-      const stat = lstatSync(join(shard, name), { throwIfNoEntry: false });
-      return stat !== undefined && (!stat.isDirectory() || readdirSync(join(shard, name)).length > 0);
-    })) throw new Error(`amem: ${label} memory shard has lost its generation.json; run amem doctor before promoting from it`);
+    if (authored.some(name => holds(join(shard, name)))) throw new Error(`amem: ${label} memory shard has lost its generation.json; run amem doctor before promoting from it`);
     return false;
   };
-  if (usable(amem.shardDir(base, project), "this project's")) return amem.openShardStore({ memoryDir: base, project, deferPromotions: true });
-  return usable(join(base, "user"), "the shared") ? amem.openShardStore({ memoryDir: base, user: true, deferPromotions: true }) : undefined;
+  // Ask about both first: opening a project's shard also opens the shared one, and in a v1 split agent-mem would start a damaged one afresh.
+  const own = usable(amem.shardDir(base, project), "this project's"), shared = usable(join(base, "user"), "the shared");
+  if (own) return amem.openShardStore({ memoryDir: base, project, deferPromotions: true });
+  return shared ? amem.openShardStore({ memoryDir: base, user: true, deferPromotions: true }) : undefined;
 }
 /** Open the curated store of one project. Listing and linking both require the generation profile. */
 export async function openAmem(options: AmemOptions = {}): Promise<AmemSeam> {

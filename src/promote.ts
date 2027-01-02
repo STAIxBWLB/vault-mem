@@ -173,6 +173,8 @@ export async function promoteFromAmem(home: string, request: PromoteRequest, opt
   };
   /** agent-mem screens the note path as well as the entry, so a path it refuses could never be linked. */
   const linkRefusal = async (path: string, advice: string): Promise<WriteIssue | undefined> => {
+    // A caller's own seam may predate checkLink; that is not a refused path.
+    if (typeof seam.checkLink !== "function") throw new Error("promote: this AmemSeam has no checkLink; update the adapter to implement checkLink(id, path)");
     try { await seam.checkLink(request.id, path); return undefined; }
     catch (error) { return issue("AMEM", `agent-mem refuses to link this note path (${reason(error)}); nothing was written; ${advice}`, path); }
   };
