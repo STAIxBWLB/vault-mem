@@ -60,21 +60,23 @@ test("emails and drive paths are masked in every width, and other text stays as 
     ["mail kim＠ﬁrm.example now", "mail [EMAIL] now"], ["open C:\\ｶﾞｲﾄﾞ\\메모.md now", "open [PATH] now"], ["open /home/cafe\u0301/a.md now", "open [PATH] now"],
     ['open "c:\\Case Study\\my notes.md" now', 'open "[PATH]" now'], ["open '/home/kim/Case Study/a.md' now", "open '[PATH]' now"], ["open c:\\Case Study\\notes.md now", "open [PATH] now"],
     ["open c:\\users/kim\\a.md now", "open [PATH] now"], ["open c:\\\\users\\\\kim now", "open [PATH] now"], ["see https://example.org/a now", "see https:[PATH] now"],
-    ["open C:\\reports\\⑴매출.md now", "open [PATH] now"], ["open c:\\test\\folder+info/자료.txt now", "open [PATH] now"], ["open (c:\\reports\\budget+plan.xlsx), then", "open ([PATH]), then"], ["open /srv/a+b/c=d.md, then", "open [PATH], then"], ["open c:\\notes\\📁 now", "open [PATH] now"],
+    ["open C:\\reports\\⑴매출.md now", "open [PATH] now"], ["open c:\\test\\folder+info/자료.txt now", "open [PATH] now"], ["open (c:\\reports\\budget+plan.xlsx), then", "open ([PATH]), then"], ["open /srv/a+b/c=d.md, then", "open [PATH], then"], ["open C:\\Program Files (x86)\\a(1).txt now", "open [PATH] now"], ["`foo`/bar and `baz`", "`foo`[PATH] and `baz`"], ["open C:\\a\\b.txt 파일과 sub\\c.txt", "open [PATH] 파일과 sub\\c.txt"],
     ["cc -Ic:\\sdk\\include -IC:\\sdk\\lib now", "cc -I[PATH] -I[PATH] now"], ["cl /Ic:\\sdk\\include now", "cl [PATH] now"],
   ];
   expect(cases.map(([text]) => maskText(text, []))).toEqual(cases.map(([, masked]) => masked));
 });
 
-test("a path is hidden whole wherever it stands (#503 AC1)", () => {
-  const names = ["dir", "Case Study", "a+b", "자료", "x.y-z_1"], wrong: string[] = [];
-  const around: [string, string, boolean][] = [["open ", " now", false], ["(", "), then", false], ["PATH=", ";D:\\other\\bin", false], ["PATH=", ";d:/other/bin", false], ["cc -I", " now", false], ["cl /I", " now", false],
-    ...["\"\"", "''", "``", "“”", "‘’", "«»", "「」", "『』"].map(([open, close]): [string, string, boolean] => [`open ${open}`, `${close} now`, true])];
-  for (const drive of ["C:", "c:"]) for (const [first, second] of ["\\\\", "//", "\\/", "/\\"].map(pair => [pair[0]!, pair[1]!] as const)) for (const folder of names) for (const file of names) for (const [before, after, quoted] of around) {
+test("a path is hidden whole wherever it stands, and the text around it stays (#503 AC1, AC2)", () => {
+  const names = ["dir", "Case Study", "a+b", "자료", "x.y-z_1", "v(1).2"], wrong: string[] = [];
+  const quotes = ['""', "''", "``", "“”", "‘’", "«»", "「」", "『』"], prose = [" now", ".", ", 그리고 다음", "를 확인하세요. 다음 단계", "を確認してください。", "입니다. 다음", "→결과"];
+  const around: [before: string, after: string, quoted: boolean, shown?: string][] = [["open ", " now", false], ["open ", ", then", false], ["open ", "。次に", false], ["open ", "→결과", false], ["open ", "、次", false], ["open ", ",그리고", false],
+    ["PATH=", ";D:\\other\\bin", false, ";[PATH]"], ["PATH=", ";d:/other/bin", false, ";[PATH]"], ["cc -I", " now", false], ["cl -I", " -Ic:/other now", false, " -I[PATH] now"],
+    ...prose.map((text): [string, string, boolean] => ["(", `)${text}`, false]), ...quotes.flatMap(([open, close]) => prose.map((text): [string, string, boolean] => [`자료 ${open}`, `${close}${text}`, true]))];
+  for (const drive of ["C:", "c:"]) for (const [first, second] of [["\\", "\\"], ["/", "/"], ["\\", "/"], ["/", "\\"]] as const) for (const folder of names) for (const file of names) for (const [before, after, quoted, shown] of around) {
     // Outside quotes, only a folder name that a backslash follows may hold a space.
     if (!quoted && (file.includes(" ") || folder.includes(" ") && second === "/")) continue;
-    const path = `${drive}${first}${folder}${second}${file}`, masked = maskText(before + path + after, []);
-    if (/dir|Case|Study|a\+b|자료|x\.y|other|bin|[CcDd]:/.test(masked)) wrong.push(`${before}${path}${after} => ${masked}`);
+    const text = `${before}${drive}${first}${folder}${second}${file}${after}`, masked = maskText(text, []);
+    if (masked !== `${before}[PATH]${shown ?? after}`) wrong.push(`${text} => ${masked}`);
   }
   expect(wrong).toEqual([]);
 });
@@ -103,9 +105,8 @@ test("samples from every source are masked as they are shown: in one line, witho
   expect(sampleText("Ask Mr Son today", ["Son"], ["PERSON", "PII"], 160)).toBe("Ask Mr [PERSON] today");
   // A label that does not fit is left out whole.
   expect(sampleText("Ask Mr Son today", ["Son"], [], 10)).toBe("Ask Mr …");
-  const long = mine(`${"x".repeat(50)} `.repeat(20), ["x{9}$"]);
-  expect(long.endsWith("…")).toBe(true);
-  expect(long).not.toMatch(/x{9}…$/);
+  const long = mine(`${"x".repeat(50)} `.repeat(20), ["x{7}$"]);
+  expect(long.endsWith("x [PII]…")).toBe(true);
   for (const text of ["  a \t\n b\u00a0\u3000c \x1b[31md\x1b[0m \r\n", "", " \n", "한글\n\n👍 e"]) expect(oneLine(text)).toBe(terminalText(text).replace(/\s+/g, " ").trim());
 });
 
