@@ -18,7 +18,7 @@ mock.module("../../src/writer.ts", () => ({ ...writer, applyWrite: (...args: Par
 // Keep real promotion planning, preview fingerprints, publication and adapters. Only the external memory source is synthetic.
 mock.module("../../src/amem/seam.ts", () => ({ preloadAmem: async () => {}, openAmem: async () => ({
   project: "synthetic", entry: async () => ({ id: "a".repeat(32), project: "synthetic", kind: "decision", title: "Synthetic Amem Promotion", text: "Synthetic durable method with stable identity.", about: [], at: "2026-11-11T00:00:00Z" }),
-  linkedPath: () => undefined, recordLink: async (_id: string, path: string) => path, close() {},
+  linkedPath: () => undefined, checkLink: async () => {}, recordLink: async (_id: string, path: string) => path, close() {},
 }) }));
 const { createVaultMcp } = await import("../../src/mcp-vault.ts");
 const mcp = createVaultMcp(home, process.env);

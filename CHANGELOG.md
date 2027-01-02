@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+- Previewing a promotion and listing the candidates of one project no longer create a memory home or a project shard (#489). A project without a shard is read from the shared shard, so its shared entries are still listed and can be promoted. A missing memory home, an unfinished split migration, and a project or shared shard that lost its `generation.json` are refused with a message that names the problem.
+- `vmem promote-from-amem --link-to` accepts a note that starts with Korean text or a byte order mark; it failed with `max-bytes: cannot fit the next UTF-8 character` (#489).
+- For an entry linked to several notes, `alreadyLinked` is now correct for each of them, and confirming an existing link again reports `applied: false` (#489).
+- A note path that agent-mem would refuse to link, for example one that matches `piiPatterns`, is refused with `AMEM` at preview and before the note is written. Before, the confirm wrote the note and then failed to link it (#489).
+- An archived or forgotten project is refused for promotion in an unsplit memory home too, as it already was in a split one (#489).
+- Package consumers: an `AmemSeam` passed to `promoteFromAmem` must now implement `checkLink(id, path)`, which throws when `recordLink` would refuse the path and writes nothing (#489).
+
 ## [0.26.5] - 2027-01-02
 
 - Promotion from agent-mem accepts only entries that agent-mem's own durable selection accepts (#487). Before, an entry that `vmem promote-from-amem <vault>` does not list, such as a task-status note, could be previewed by id; confirming created a note whose link could never be recorded, or with `--link-to` ended in an uncaught error. Preview and confirm now refuse it with `AMEM`. Confirm also reads the entry again, from a newly opened store, just before the note is written, and refuses with `AMEM` when it cannot be read. When recording the link fails, confirm checks whether the link was saved after all: a saved link counts as success, and otherwise a link-only confirm returns a `LINK` issue instead of an uncaught error, with `applied: false` when the link is absent and `applied: null` when that could not be checked. Fingerprints and arguments are unchanged.

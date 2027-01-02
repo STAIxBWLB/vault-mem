@@ -124,7 +124,7 @@ test("personal-to-org promotion refuses personal-only domain by name, and accept
 
 test("promote-from-amem uses target domains for preview and confirm, never links refused entries", async () => {
   const f = fixture(), id = "a".repeat(32), links: string[] = [];
-  const seam: SeamFactory = async () => ({ project: "synthetic", async candidates() { return []; }, async entry() { return { id, project: "synthetic", kind: "decision", title: "Domain Evidence", text: "Synthetic domain evidence is checked against the selected target vault.", about: [], at: "2026-11-04" }; }, linkedPath() { return undefined; }, async recordLink(_id, path) { links.push(path); return path; }, close() {} });
+  const seam: SeamFactory = async () => ({ project: "synthetic", async candidates() { return []; }, async entry() { return { id, project: "synthetic", kind: "decision", title: "Domain Evidence", text: "Synthetic domain evidence is checked against the selected target vault.", about: [], at: "2026-11-04" }; }, linkedPath() { return undefined; }, async checkLink() {}, async recordLink(_id, path) { links.push(path); return path; }, close() {} });
   const request = { vault: "team", id, domain: "finance", topics: ["research"], stem: "domain-evidence" }, options = { env: f.env, seam };
   for (const confirm of [false, true]) {
     const refused = await promoteFromAmem(f.home, { ...request, confirm }, options);

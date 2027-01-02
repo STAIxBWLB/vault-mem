@@ -1,10 +1,10 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 // Test-only: the fixture authors entries through agent-mem's own store; src/ reaches the root only via the seam.
-import { MemoryStore, migrate, migrateShards } from "@staix/agent-mem";
+import { appendLifecycle, CaptureStore, createStandalonePolicy, MemoryStore, migrate, migrateShards, openShardStore, recordVaultLink, shardDir } from "@staix/agent-mem";
 import { addVault } from "../src/registry.ts";
 import { draftNote, promoteFromAmem, listPromotionCandidates, type SeamFactory } from "../src/promote.ts";
 import { openAmem } from "../src/amem/seam.ts";
@@ -347,6 +347,167 @@ test("a failed link-only confirm returns a structured refusal, and a linked entr
   expect(again).toMatchObject({ ok: true, preview: true, action: "link", alreadyLinked: true, linked: path });
   expect(await promoteFromAmem(f.home, { ...request, confirm: true, fingerprint: again.fingerprint }, { env: f.env, project, seam })).toMatchObject({ ok: true, applied: false, linked: path });
   expect(readFileSync(join(f.vault, path), "utf8")).toBe(EXISTING);
+});
+
+const tree = (dir: string) => existsSync(dir) ? (readdirSync(dir, { recursive: true }) as string[]).sort() : null;
+const absent = "github.com/synthetic/no-shard";
+
+test("a project without a shard is read from the shared shard and nothing is created (#489 AC1)", async () => {
+  const f = await fixture({ sharded: true }), shard = shardDir(f.memoryDir, absent), options = { env: f.env, project: absent };
+  const shared = openShardStore({ memoryDir: f.memoryDir, user: true, deferPromotions: true });
+  const id = shared.note({ ...lesson, project: absent, scope: "shared", title: "Shared lesson", text: "A shared synthetic lesson of a project that never had its own shard." }); shared.close();
+  for (const captureOnly of [false, true]) {
+    if (captureOnly) new CaptureStore({ memoryDir: f.memoryDir, project: absent }).close();
+    const before = tree(f.memoryDir);
+    expect(before!.some(path => path.startsWith(shard.slice(f.memoryDir.length + 1)))).toBe(captureOnly);
+    expect((await listPromotionCandidates(options)).projects).toMatchObject([{ project: absent, candidates: [{ id, title: "Shared lesson" }] }]);
+    expect(await promoteFromAmem(f.home, { vault: "mine", id, ...f.meta }, options)).toMatchObject({ ok: true, preview: true, action: "create" });
+    // Another project's entry stays out of reach.
+    expect(await promoteFromAmem(f.home, { vault: "mine", id: f.id, ...f.meta }, options)).toMatchObject({ ok: false, issues: [{ code: "AMEM" }] });
+    await listPromotionCandidates({ env: f.env, allProjects: true });
+    expect(tree(f.memoryDir)).toEqual(before);
+  }
+  const request = { vault: "mine", id, ...f.meta }, preview = await promoteFromAmem(f.home, request, options);
+  expect(await promoteFromAmem(f.home, { ...request, confirm: true, fingerprint: preview.fingerprint }, options)).toMatchObject({ ok: true, applied: true, linked: preview.path });
+  expect(existsSync(join(shard, "generation.json"))).toBe(false);
+  // The link lives where the project's own shard will read it once that exists.
+  const own = openShardStore({ memoryDir: f.memoryDir, project: absent, deferPromotions: true });
+  try { expect(own.vaultLinks(absent).map(link => link.path)).toEqual([preview.path!]); } finally { own.close(); }
+}, 30_000);
+
+test("a memory home without a generation profile is refused before a store opens (#489 AC1)", async () => {
+  const f = await fixture(), request = { vault: "mine", id: f.id, ...f.meta };
+  for (const [name, message] of [["missing", /does not exist/], ["empty", /generation memory profile/]] as const) {
+    const memoryDir = join(f.root, name), env = { ...f.env, AMEM_HOME: memoryDir };
+    if (name === "empty") mkdirSync(memoryDir);
+    const before = tree(memoryDir);
+    await expect(listPromotionCandidates({ env, project })).rejects.toThrow(message);
+    await expect(promoteFromAmem(f.home, request, { env, project })).rejects.toThrow(message);
+    // What this listing answers here is #494; it must not create files either.
+    await listPromotionCandidates({ env, allProjects: true }).catch(() => {});
+    expect(tree(memoryDir)).toEqual(before);
+  }
+});
+
+test("a split home with a lost shard descriptor is refused, and one without a shared shard has no candidates (#489 AC1)", async () => {
+  const f = await fixture({ sharded: true }), shard = shardDir(f.memoryDir, project);
+  // An empty directory holds nothing that could be lost.
+  mkdirSync(join(shardDir(f.memoryDir, absent), "log"), { recursive: true });
+  expect((await listPromotionCandidates({ env: f.env, project: absent })).projects).toEqual([{ project: absent, candidates: [] }]);
+  rmSync(join(shard, "generation.json"));
+  const before = tree(f.memoryDir);
+  await expect(listPromotionCandidates({ env: f.env, project })).rejects.toThrow(/amem doctor/);
+  expect(tree(f.memoryDir)).toEqual(before);
+  rmSync(join(f.memoryDir, "user"), { recursive: true });
+  const without = tree(f.memoryDir);
+  expect((await listPromotionCandidates({ env: f.env, project: absent })).projects).toEqual([{ project: absent, candidates: [] }]);
+  expect(await promoteFromAmem(f.home, { vault: "mine", id: f.id, ...f.meta }, { env: f.env, project: absent })).toMatchObject({ ok: false, issues: [{ code: "AMEM" }] });
+  expect(tree(f.memoryDir)).toEqual(without);
+});
+
+test("a lost shared shard descriptor and an unfinished split are refused, not listed as empty (#489 AC1)", async () => {
+  const f = await fixture({ sharded: true }), options = { env: f.env, project: absent }, request = { vault: "mine", id: f.id, ...f.meta };
+  const refused = async (message: RegExp) => {
+    const before = tree(f.memoryDir);
+    await expect(listPromotionCandidates(options)).rejects.toThrow(message);
+    await expect(promoteFromAmem(f.home, request, options)).rejects.toThrow(message);
+    expect(tree(f.memoryDir)).toEqual(before);
+  };
+  rmSync(join(f.memoryDir, "user", "generation.json"));
+  const lost = /shared memory shard has lost its generation\.json; run amem doctor/;
+  await refused(lost);
+  // A project with its own shard opens the shared one too, and must not start it afresh.
+  const before = tree(f.memoryDir);
+  await expect(listPromotionCandidates({ env: f.env, project })).rejects.toThrow(lost);
+  await expect(promoteFromAmem(f.home, request, { env: f.env, project })).rejects.toThrow(lost);
+  expect(tree(f.memoryDir)).toEqual(before);
+  // The state agent-mem leaves when its first split stops before any shard is prepared.
+  for (const name of ["user", "projects"]) rmSync(join(f.memoryDir, name), { recursive: true });
+  const journal = join(f.memoryDir, "shards.json");
+  writeFileSync(journal, JSON.stringify({ ...JSON.parse(readFileSync(journal, "utf8")), phase: "captured" }));
+  await refused(/has not finished.*amem migrate --shards --resume/);
+});
+
+test("an archived project is refused in an unsplit home and in a split one (#489)", async () => {
+  for (const sharded of [false, true]) {
+    const f = await fixture({ sharded }), options = { env: f.env, project };
+    new CaptureStore({ memoryDir: f.memoryDir, project }).close();
+    expect((await listPromotionCandidates(options)).projects[0]!.candidates).toHaveLength(2);
+    appendLifecycle(f.memoryDir, { op: "archive", key: project, actor: "person", machine: "synthetic" });
+    await expect(listPromotionCandidates(options)).rejects.toThrow(/is archived/);
+    await expect(promoteFromAmem(f.home, { vault: "mine", id: f.id, ...f.meta }, options)).rejects.toThrow(/is archived/);
+  }
+}, 30_000);
+
+test("--link-to accepts a note that starts with Korean text or a BOM (#489 AC2)", async () => {
+  const f = await fixture(), options = { env: f.env, project };
+  writeFileSync(join(f.vault, "notes", "korean.md"), "한국어로 시작하는 합성 노트.\n");
+  writeFileSync(join(f.vault, "notes", "marked.md"), "\uFEFF---\ntype: insight\ndescription: Synthetic note with a byte order mark.\n---\n# Marked\n");
+  for (const [linkTo, id] of [["korean", f.id], ["notes/marked.md", f.other]] as const) {
+    const request = { vault: "mine", id, linkTo }, path = `notes/${linkTo.replace(/^notes\/|\.md$/g, "")}.md`;
+    const preview = await promoteFromAmem(f.home, request, options);
+    expect(preview).toMatchObject({ ok: true, preview: true, action: "link", path, alreadyLinked: false });
+    expect(await promoteFromAmem(f.home, { ...request, confirm: true, fingerprint: preview.fingerprint }, options)).toMatchObject({ ok: true, applied: true, linked: path });
+  }
+});
+
+test("an entry linked to several notes reports each link, and a repeated confirm changes nothing (#489 AC3)", async () => {
+  const f = await fixture(), options = { env: f.env, project }, links = () => {
+    const store = new MemoryStore({ memoryDir: f.memoryDir, deferPromotions: true });
+    try { return store.vaultLinks(project).length; } finally { store.close(); }
+  };
+  for (const name of ["first", "second", "third"]) writeFileSync(join(f.vault, "notes", `${name}.md`), `---\ntype: insight\ndescription: Synthetic ${name} note.\n---\n# ${name}\n`);
+  for (const linkTo of ["first", "second", "third"]) {
+    const request = { vault: "mine", id: f.id, linkTo }, preview = await promoteFromAmem(f.home, request, options);
+    expect(preview).toMatchObject({ ok: true, alreadyLinked: false });
+    expect(await promoteFromAmem(f.home, { ...request, confirm: true, fingerprint: preview.fingerprint }, options)).toMatchObject({ ok: true, applied: true });
+    // The first link stays first, so from the second note on the same confirm can be repeated as it is.
+    if (linkTo !== "first") expect(await promoteFromAmem(f.home, { ...request, confirm: true, fingerprint: preview.fingerprint }, options)).toMatchObject({ ok: true, applied: false, alreadyLinked: true });
+  }
+  expect(links()).toBe(3);
+  for (const linkTo of ["first", "second", "third"]) {
+    const request = { vault: "mine", id: f.id, linkTo }, path = `notes/${linkTo}.md`, preview = await promoteFromAmem(f.home, request, options);
+    expect(preview).toMatchObject({ ok: true, preview: true, alreadyLinked: true, linked: path });
+    expect(await promoteFromAmem(f.home, { ...request, confirm: true, fingerprint: preview.fingerprint }, options)).toMatchObject({ ok: true, applied: false, alreadyLinked: true, linked: path });
+  }
+  expect(links()).toBe(3);
+});
+
+test("a note path agent-mem refuses to link is refused before anything is written (#489 AC4)", async () => {
+  const f = await fixture(), options = { env: f.env, project }, file = join(f.home, CONFIG_FILE), config = JSON.parse(readFileSync(file, "utf8"));
+  config.piiPatterns = ["hidden-name"]; writeFileSync(file, JSON.stringify(config));
+  writeFileSync(join(f.vault, "notes", "hidden-name.md"), "---\ntype: insight\ndescription: Synthetic existing note.\n---\n# Existing\n");
+  const notes = tree(f.vault);
+  for (const extra of [{ stem: "about-hidden-name" }, { linkTo: "hidden-name" }]) for (const confirm of [false, true]) {
+    const result = await promoteFromAmem(f.home, { vault: "mine", id: f.id, ...f.meta, ...extra, confirm }, options);
+    expect(result).toMatchObject({ ok: false, applied: false, issues: [{ code: "AMEM", message: expect.stringContaining("another stem") }] });
+    expect(result.fingerprint).toBeUndefined();
+  }
+  expect(tree(f.vault)).toEqual(notes);
+  expect(await promoteFromAmem(f.home, { vault: "mine", id: f.id, ...f.meta }, options)).toMatchObject({ ok: true, preview: true });
+  // The check is agent-mem's own: what it refuses here it refuses when the link is recorded.
+  const store = new MemoryStore({ memoryDir: f.memoryDir, deferPromotions: true });
+  try {
+    expect(store.vaultLinks(project)).toEqual([]);
+    await expect(recordVaultLink(store, f.id, "notes/about-hidden-name.md", { project, policy: createStandalonePolicy({ piiPatterns: ["hidden-name"] }) })).rejects.toThrow();
+  } finally { store.close(); }
+});
+
+test("a saved link is refused too once the policy rejects its path (#489 AC4)", async () => {
+  const f = await fixture(), options = { env: f.env, project }, file = join(f.home, CONFIG_FILE);
+  writeFileSync(join(f.vault, "notes", "later-hidden.md"), "---\ntype: insight\ndescription: Synthetic existing note.\n---\n# Existing\n");
+  const request = { vault: "mine", id: f.id, linkTo: "later-hidden" }, preview = await promoteFromAmem(f.home, request, options);
+  const confirm = { ...request, confirm: true, fingerprint: preview.fingerprint };
+  expect(await promoteFromAmem(f.home, confirm, options)).toMatchObject({ ok: true, applied: true });
+  expect(await promoteFromAmem(f.home, request, options)).toMatchObject({ ok: true, alreadyLinked: true });
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), piiPatterns: ["later-hidden"] }));
+  for (const attempt of [request, confirm]) expect(await promoteFromAmem(f.home, attempt, options)).toMatchObject({ ok: false, applied: false, issues: [{ code: "AMEM", message: expect.stringContaining("another stem") }] });
+});
+
+test("a seam without checkLink asks for an adapter update, not for another note name (#489)", async () => {
+  const f = await fixture();
+  const seam: SeamFactory = async options => Object.assign(await openAmem(options), { checkLink: undefined as never });
+  await expect(promoteFromAmem(f.home, { vault: "mine", id: f.id, ...f.meta }, { env: f.env, project, seam })).rejects.toThrow(/update the adapter/);
 });
 
 test("shared-v1 (non-generation) memory refuses promotion and listing", async () => {

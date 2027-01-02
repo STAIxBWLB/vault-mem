@@ -137,7 +137,7 @@ function lookup(home: string, spec: VaultSpec, all: VaultSpec[], id: string, lin
     index.scan();
     const promoted = index.promotedFrom(`mem:${id}`).map(path => `notes/${path}`);
     let target: string | undefined;
-    if (linkTo !== undefined) target = `notes/${index.show(linkTo, 1).path}`;
+    if (linkTo !== undefined) target = `notes/${index.resolve(linkTo)}`;
     return { promoted, ...(target ? { target } : {}), ...(spec.canonTables !== undefined ? { canon: canonRowsForVault(index, spec, denyPaths) } : {}) };
   } finally { index.close(); }
 }
@@ -171,6 +171,13 @@ export async function promoteFromAmem(home: string, request: PromoteRequest, opt
       catch { return { unknown: true, text: `could not be confirmed and may have been recorded (${reason(error)})` }; }
     }
   };
+  /** agent-mem screens the note path as well as the entry, so a path it refuses could never be linked. */
+  const linkRefusal = async (path: string, advice: string): Promise<WriteIssue | undefined> => {
+    // A caller's own seam may predate checkLink; that is not a refused path.
+    if (typeof seam.checkLink !== "function") throw new Error("promote: this AmemSeam has no checkLink; update the adapter to implement checkLink(id, path)");
+    try { await seam.checkLink(request.id, path); return undefined; }
+    catch (error) { return issue("AMEM", `agent-mem refuses to link this note path (${reason(error)}); nothing was written; ${advice}`, path); }
+  };
   try {
     const entry = await seam.entry(request.id);
     if (!entry) return { ...base, issues: [unavailable()] };
@@ -180,12 +187,17 @@ export async function promoteFromAmem(home: string, request: PromoteRequest, opt
     // Link-only: an earlier promotion already created the note, or the caller chose an existing note.
     const existing = target ?? promoted[0];
     if (existing) {
+      // The fingerprint keeps the entry's first link; whether this note is linked is a question about the exact path.
+      const alreadyLinked = seam.linkedPath(request.id, existing) === existing;
+      // Also for a saved link: the policy may have changed since, and agent-mem would refuse to record it again.
+      const refused = await linkRefusal(existing, "rename the note to another stem or link another note");
+      if (refused) return { ...base, action: "link", path: existing, linked, issues: [refused] };
       const fingerprint = sha({ action: "link", id: request.id, path: existing, linked, vault: spec.id });
-      const result: PromoteResult = { ...base, action: "link", path: existing, fingerprint, linked, alreadyLinked: linked === existing, ok: true,
+      const result: PromoteResult = { ...base, action: "link", path: existing, fingerprint, linked: alreadyLinked ? existing : linked, alreadyLinked, ok: true,
         ...(promoted.length && !target ? { choices: [`link-only ${existing}`] } : {}) };
       if (request.confirm !== true) return { ...result, preview: true };
       if (request.fingerprint !== fingerprint) return { ...result, ok: false, issues: [issue("V09", "stale or missing preview fingerprint")] };
-      if (linked === existing) return { ...result, applied: false };
+      if (alreadyLinked) return { ...result, applied: false };
       const failed = await recordLink(existing);
       if (failed) return { ...result, ok: false, applied: failed.unknown ? null : false, issues: [issue("LINK", `the agent-mem link ${failed.text}; no note was changed; preview again to see whether the link exists`)] };
       return { ...result, applied: true, linked: existing };
@@ -194,6 +206,8 @@ export async function promoteFromAmem(home: string, request: PromoteRequest, opt
     if (!draft.stem) return { ...base, issues: [issue("V04", "cannot derive an ASCII stem from the title; pass --stem")] };
     let path: string;
     try { path = notePath(draft.stem); } catch { return { ...base, issues: [issue("V04", "expected a flat lowercase ASCII stem")] }; }
+    const refused = await linkRefusal(path, "choose another stem");
+    if (refused) return { ...base, path, issues: [refused] };
     const operation = { op: "create" as const, path: draft.stem, frontmatter: {}, body: draft.text };
     const planned = applyWrite(home, { vault: spec.id, operation, channel: request.channel ?? "cli", dryRun: true }, { env: options.env, now });
     const v08 = planned.issues.some(i => i.code === "V08") || (planned.possibleDuplicates?.length ?? 0) > 0;
