@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import type { VaultSpec } from "../config.ts";
 import { CONFIG_FILE } from "../config.ts";
+import { cutTitle } from "../entry-text.ts";
 import type { listPromotionCandidates } from "../promote.ts";
 
 type Candidates = Awaited<ReturnType<typeof listPromotionCandidates>>;
@@ -80,7 +81,7 @@ export function createPromoteSnapshot(revision: () => number, load: () => Promis
             const result = await load();
             const pages: Candidate[][] = [[]];
             for (const project of result.projects) for (const item of project.candidates) {
-              const candidate = { ...item, title: item.title === null ? null : [...item.title].slice(0, 160).join("") };
+              const candidate = { ...item, title: item.title === null ? null : cutTitle(item.title) };
               const rows = pages.at(-1)!;
               // Reserve enough envelope space for cursors, page tokens, and selection/reset metadata.
               if (Buffer.byteLength(JSON.stringify(response([...rows, candidate], null, Number.MAX_SAFE_INTEGER, "x".repeat(80), "x".repeat(80)))) + SELECTED_BYTES > PAGE_BYTES - 256) {

@@ -3,6 +3,7 @@ import { nextSnapshotCursor } from "./snapshot-cache.ts";
 import { Worker } from "node:worker_threads";
 import type { InboxItem } from "@staix/agent-console/contract";
 import type { VaultSpec } from "../config.ts";
+import { CONSOLE_TITLE_CHARS } from "../entry-text.ts";
 import type { InboxSource } from "./inbox-source.ts";
 
 const CACHE_MS = 60_000;
@@ -44,7 +45,7 @@ export function boundInbox(items: InboxItem[], more = 0, moreIsLowerBound = fals
     return out;
   };
   const sorted = [...items].sort((a, b) => rank(a) - rank(b) || b.at.localeCompare(a.at) || a.id.localeCompare(b.id));
-  return { items: sorted.slice(0, 50).map(i => ({ ...i, title: clip(i.title, 160), ...(i.detail ? { detail: clip(i.detail, 240) } : {}) })),
+  return { items: sorted.slice(0, 50).map(i => ({ ...i, title: clip(i.title, CONSOLE_TITLE_CHARS), ...(i.detail ? { detail: clip(i.detail, 240) } : {}) })),
     more: more + Math.max(0, items.length - 50), ...(moreIsLowerBound ? { moreIsLowerBound: true } : {}) };
 }
 

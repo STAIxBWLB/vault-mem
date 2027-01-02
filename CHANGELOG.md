@@ -4,6 +4,9 @@
 
 - `vmem skills mine` applies the memory home's own `piiPatterns` and `denyPaths` to curated entries and captured rows, and stops when that configuration cannot be read (#498). `vmem evidence --cross-store` applies them with every supported agent-mem version.
 - Promotion and cross-store evidence match vmem's `piiPatterns` as regular expressions too (#499). They were only compared as literal text, so an entry that a pattern refuses in a note could still be listed. A project that `--all-projects` skips and whose key they withhold is reported as `(withheld)`.
+- `vmem skills mine` masks emails and Windows paths in every character width, with a lowercase drive letter and with invisible characters in them (#503). Samples are masked again as the one line that is shown, which has no terminal sequences, and after the cut, and the memory home's own policy is compared with that line too (#504).
+- Promotion compares the memory home's own policy with the title and draft it makes out of an entry, as it does vmem's `piiPatterns`, and the console leaves out a candidate whose title matches once it is cut to 160 characters (#504).
+- A log of renamed projects (`aliases.jsonl`) that exists and cannot be read ends promotion and mining, and makes `vmem evidence --cross-store` report its agent-mem entries as unverified (#504). It was read as if no project had been renamed.
 
 ## [0.26.7] - 2027-01-02
 

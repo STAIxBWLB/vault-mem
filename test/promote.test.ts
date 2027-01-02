@@ -16,6 +16,7 @@ import { createVaultMcp } from "../src/mcp-vault.ts";
 import { parseFrontmatter } from "../src/frontmatter.ts";
 import { CONFIG_FILE, type CanonTableSpec } from "../src/config.ts";
 import { renderCandidates, renderPromote } from "../src/write-output.ts";
+import { createPromoteSnapshot } from "../src/ui/snapshot-cache.ts";
 import { PLAIN } from "../src/text-output.ts";
 
 const roots: string[] = [];
@@ -699,6 +700,38 @@ test("patterns also match what a draft makes out of an entry (#499 AC1)", async 
     const seam = await openAmem({ ...options, piiPatterns: [pattern] });
     try { expect(await seam.entry(id)).toBeUndefined(); await expect(seam.checkLink(id, "notes/other.md")).rejects.toThrow(); } finally { seam.close(); }
   }
+});
+
+test("the memory home's own policy also matches what promotion makes out of an entry (#504 AC5)", async () => {
+  const f = await fixture({ sharded: true }), store = openShardStore({ memoryDir: f.memoryDir, project, deferPromotions: true }), options = { env: f.env, project };
+  const { title: _, ...untitled } = lesson, id = store.note({ ...untitled, text: "Keep the synthetic Harbor\nPlan short. Later sentences stay out of the title." });
+  const listed = async () => (await listPromotionCandidates(options)).projects[0]!.candidates.map(c => c.id).sort(), all = await listed();
+  store.close();
+  expect(all).toContain(id);
+  writeFileSync(join(f.memoryDir, "amem.config.json"), JSON.stringify({ piiPatterns: ["harbor plan"] }));
+  expect(await listed()).toEqual(all.filter(other => other !== id));
+  const seam = await openAmem(options);
+  try { expect(await seam.entry(id)).toBeUndefined(); await expect(seam.checkLink(id, "notes/other.md")).rejects.toThrow(); } finally { seam.close(); }
+});
+
+test("the console leaves out a candidate whose cut title matches, before its limit (#504 AC3)", async () => {
+  const f = await fixture({ sharded: true }), store = openShardStore({ memoryDir: f.memoryDir, project, deferPromotions: true });
+  const head = `${"Synthetic words ".repeat(12)}`.slice(0, 149), title = `${head}Harbor Plan stays longer`;
+  const id = store.note({ ...lesson, title, text: "An unrelated synthetic body for the long title." }); store.close();
+  const shown = async (limit: number, piiPatterns?: string[]) => (await consoleCandidates({ env: f.env, limit, piiPatterns })).projects.flatMap(p => p.candidates);
+  const all = await shown(50), cut = createPromoteSnapshot(() => 1, async () => ({ projects: [{ project, candidates: all }] }));
+  expect(JSON.stringify(await cut.snapshot({}))).toContain(`${head}Harbor Plan"`);
+  const pattern = ["Harbor P[a-z]+$"];
+  expect((await shown(50, pattern)).map(c => c.id)).toEqual(all.map(c => c.id).filter(other => other !== id));
+  expect(await shown(1, pattern)).toHaveLength(1);
+  // The command line shows the whole title, which does not match.
+  expect((await listPromotionCandidates({ env: f.env, project, piiPatterns: pattern })).projects[0]!.candidates.map(c => c.id)).toContain(id);
+});
+
+test("a log of renamed projects that cannot be read ends promotion (#504 AC4)", async () => {
+  const f = await fixture({ sharded: true });
+  mkdirSync(join(f.memoryDir, "aliases.jsonl"));
+  for (const which of [{ project }, { allProjects: true }]) await expect(listPromotionCandidates({ env: f.env, ...which })).rejects.toThrow("cannot be read; check its permissions");
 });
 
 test("--project names the project it read by its current key, also when the patterns withhold every entry (#499)", async () => {

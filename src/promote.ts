@@ -2,7 +2,7 @@ import { canonRowsForVault, matchCanonRows, type CanonRowIndex, type CanonRowMat
 import { localDate } from "./local-date.ts";
 import { createHash } from "node:crypto";
 import { unenforceablePii, type VaultSpec } from "./config.ts";
-import { draftParts, firstSentence } from "./entry-text.ts";
+import { CONSOLE_TITLE_CHARS, draftParts, firstSentence } from "./entry-text.ts";
 import { emitFrontmatter, parseFrontmatter } from "./frontmatter.ts";
 import { loadRegistry } from "./registry.ts";
 import { VaultIndex } from "./vault-index.ts";
@@ -205,13 +205,13 @@ export interface PromotionCandidates {
   skipped?: SkippedProject[];
 }
 /** Candidate table: one project (default: the current one) or every readable project. */
-export async function listPromotionCandidates(options: { env?: NodeJS.ProcessEnv; project?: string; cwd?: string; allProjects?: boolean; limit?: number; piiPatterns?: string[]; seam?: SeamFactory }): Promise<PromotionCandidates> {
+export async function listPromotionCandidates(options: { env?: NodeJS.ProcessEnv; project?: string; cwd?: string; allProjects?: boolean; limit?: number; piiPatterns?: string[]; seam?: SeamFactory; titleChars?: number }): Promise<PromotionCandidates> {
   const limit = options.limit ?? 50;
   if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new Error("limit: expected integer 1..200");
   const brief = (c: AmemCandidate) => ({ id: c.id, project: c.project, kind: c.kind, title: c.title ?? firstSentence(c.text), at: c.at });
   if (options.allProjects) {
     const { allProjectCandidates } = await import("./amem/seam.ts");
-    const { projects, skipped } = await allProjectCandidates({ env: options.env, limit, piiPatterns: options.piiPatterns });
+    const { projects, skipped } = await allProjectCandidates({ env: options.env, limit, piiPatterns: options.piiPatterns, titleChars: options.titleChars });
     return { projects: projects.map(p => ({ project: p.project, candidates: p.candidates.map(brief) })), ...(skipped.length ? { skipped } : {}) };
   }
   const seam = await (options.seam ?? defaultSeam)({ env: options.env, ...(options.project ? { project: options.project } : {}), ...(options.cwd ? { cwd: options.cwd } : {}), piiPatterns: options.piiPatterns });
@@ -220,6 +220,6 @@ export async function listPromotionCandidates(options: { env?: NodeJS.ProcessEnv
 }
 /** The console's list over all projects. It also serves people who do not use agent-mem, so without a memory home it is empty. */
 export async function consoleCandidates(options: { limit: number; piiPatterns?: string[]; env?: NodeJS.ProcessEnv }): Promise<PromotionCandidates> {
-  try { return await listPromotionCandidates({ ...options, allProjects: true }); }
+  try { return await listPromotionCandidates({ ...options, allProjects: true, titleChars: CONSOLE_TITLE_CHARS }); }
   catch (error) { if ((error as { code?: unknown } | null)?.code === "AMEM_HOME_MISSING") return { projects: [] }; throw error; }
 }

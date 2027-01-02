@@ -54,18 +54,24 @@ export function draftParts(entry: EntryText, chosenTitle?: string) {
     values: [...(sections ?? []).map(([, value]) => value), ...listed],
   };
 }
+/** One line of a text as every output shows it: without terminal sequences, which a terminal drops and JSON would keep. */
+export const oneLine = (text: string) => terminalText(text).replace(/\s+/g, " ").trim();
+/** How much of a title the console's Promote panel and inbox show, in Unicode code points. */
+export const CONSOLE_TITLE_CHARS = 160;
+export const cutTitle = (title: string, chars = CONSOLE_TITLE_CHARS) => Array.from(title).slice(0, chars).join("");
 const strings = (value: unknown) => (Array.isArray(value) ? value : [value]).filter((item): item is string => typeof item === "string");
 /**
  * Every text that a listing, a note or a link shows of what agent-mem asks its policy about: the stored title, text, project key, topics and
  * note path, and the draft made from them, each as written, as a terminal prints it and as one line. Ids, times and machine names are
- * agent-mem's own and would match number patterns by chance.
+ * agent-mem's own and would match number patterns by chance. `titleChars` is for a list that cuts its titles.
  */
-export function shownTexts(value: unknown): string[] {
+export function shownTexts(value: unknown, titleChars?: number): string[] {
   if (!value || typeof value !== "object") return [];
   const row = value as Record<string, unknown>, about = strings(row.about), out = [row.title, row.text, row.project, row.path].flatMap(strings).concat(about);
   if (typeof row.text === "string") {
     const { title, description, content, hints, values } = draftParts({ kind: String(row.kind), title: typeof row.title === "string" ? row.title : null, text: row.text, about });
+    if (titleChars !== undefined) out.push(cutTitle(title, titleChars));
     out.push(title, description, `# ${title}\n\n${content}`, hints, ...values);
   }
-  return [...new Set(out.flatMap(text => { const printed = terminalText(text); return [text, printed, printed.replace(/\s/g, " "), printed.replace(/\s+/g, " ").trim()]; })), ...shownTexts(row.entry)];
+  return [...new Set(out.flatMap(text => { const printed = terminalText(text); return [text, printed, printed.replace(/\s/g, " "), oneLine(text)]; })), ...shownTexts(row.entry, titleChars)];
 }

@@ -49,6 +49,36 @@ test("dictionary matching, slugs and masking match the Python materialize.py fun
   expect(maskText("axb c", ["a.b"])).toBe("axb c");
 });
 
+test("emails and drive paths are masked in every width, and other text stays as written (#503 AC1, AC2)", () => {
+  const cases: [string, string][] = [
+    ["mail kim＠example.org now", "mail [EMAIL] now"], ["mail ｋｉｍ＠ｅｘａｍｐｌｅ．ｏｒｇ now", "mail [EMAIL] now"], ["mail kim\u200b@exam\u00adple.org now", "mail [EMAIL] now"],
+    ["open c:\\users\\kim\\a.md now", "open [PATH] now"], ["open Ｃ：＼users＼kim now", "open [PATH] now"], ["c:\\a and ABC:\\b", "[PATH] and AB[PATH]"],
+    ["가격 １０００원 ＠ 오늘, １：１ ⅓ ℅ 담당", "가격 １０００원 ＠ 오늘, １：１ ⅓ ℅ 담당"], ["abc:\\n stays", "abc:\\n stays"], ["👍🏽 a＠b 👨‍👩‍👧 kim@example.org 끝", "👍🏽 a＠b 👨‍👩‍👧 [EMAIL] 끝"],
+  ];
+  expect(cases.map(([text]) => maskText(text, []))).toEqual(cases.map(([, masked]) => masked));
+});
+
+test("samples from every source are masked as they are shown: in one line, without terminal sequences and after the cut (#503 AC1, #504 AC2)", () => {
+  const mine = (text: string, piiPatterns: string[]) => {
+    const records: MineRecord[] = (["curated", "capture", "vault"] as const).map((source, i) => ({ source, kind: "decision", at: `2026-10-2${i}T10:00:00.000Z`, text: `${text}\nsummarize the meeting ${i}`, project }));
+    const result = mineRecords({ vault: "mine", days: 30, since: "2026-10-01T00:00:00.000Z", projects: [], records, vocab: { actions, objects }, registry: projects, skills: [], minSize: 3, minNovelty: 0, today: "2026-10-31", piiPatterns });
+    expect(result.records).toEqual({ curated: 1, capture: 1, vault: 1 });
+    const samples = result.candidates.flatMap(candidate => candidate.samples.map(sample => sample.text));
+    expect(samples).toHaveLength(3);
+    for (const sample of samples) expect(result.report).toContain(sample);
+    return samples[0]!;
+  };
+  expect(mine("Mail kim＠example.org from c:\\users\\kim", [])).toBe("Mail [EMAIL] from [PATH] summarize the meeting 0");
+  expect(mine("The Harbor\nPlan is short", ["Harbor P[a-z]+"])).toBe("The [PII] is short summarize the meeting 0");
+  expect(mine("The Harbor \x1b[1mPlan\x1b[0m is short", ["Harbor P[a-z]+"])).toBe("The [PII] is short summarize the meeting 0");
+  expect(mine("Ask Kim\nMinsu today", [])).toBe("Ask [PERSON] today summarize the meeting 0");
+  // A pattern that stops at a line break hides that line only, and one that matches a label leaves one label.
+  expect(mine("Owner: someone\nKeep this", ["Owner: .*", "PII"])).toBe("[PII] Keep this summarize the meeting 0");
+  const long = mine(`${"x".repeat(50)} `.repeat(20), ["x{9}$"]);
+  expect(long.endsWith("…")).toBe(true);
+  expect(long).not.toMatch(/x{9}…$/);
+});
+
 test("SKILL.md parsing, tokens, Jaccard and candidate scoring match the Python analyze.py functions", () => {
   expect(skillFrontmatter("---\nname: vault-sync\ndescription: Scan work for changes\n  and propose extractions\nx: 1\n---\nbody\n")).toEqual(oracle.fm);
   expect([...tokenize("Vault-sync: scan 회의록 a b_c ZZ")].sort()).toEqual(oracle.tok);
@@ -459,6 +489,27 @@ test("the memory home's own patterns and deny paths withhold curated entries and
   for (const literal of ["amem: decision", "lantern-index"]) expect(await count({ piiPatterns: [literal] }, /lantern list/)).toEqual(new Set(["capture"]));
   // agent-mem's built-in rules stay with the documented masking: the rows with an email or a path are kept.
   expect(await count({ piiPatterns: ["no such literal"] }, /$^/)).toEqual(new Set());
+});
+
+test("a home phrase that only the one-line form holds is withheld and counted once (#504 AC1)", async () => {
+  const f = await fixture(), file = join(f.memoryDir, "amem.config.json"), read = () => readAmemForMining({ env: f.env, since: "2026-10-01T00:00:00.000Z" });
+  const capture = new CaptureStore({ memoryDir: f.memoryDir, project, now: () => NOW.getTime() });
+  capture.append({ project, agent: "claude", event: "Recap", excerpt: "Summarize the synthetic Harbor\n  Plan", at: "2026-10-30T10:00:00.000Z" } as never); capture.close();
+  const all = await read();
+  // The second phrase spans the curated title "Summarize meeting notes" and its text.
+  for (const [phrase, gone, source] of [["harbor plan", /Harbor/, "capture"], ["notes summarize the meeting", /email digest/, "curated"]] as const) {
+    writeFileSync(file, JSON.stringify({ piiPatterns: [phrase] }));
+    const left = await read(), dropped = all.records.filter(row => gone.test(row.text));
+    expect(dropped.map(row => row.source)).toEqual([source]);
+    expect(left.records).toEqual(all.records.filter(row => !gone.test(row.text)));
+    expect(left.screened).toBe(all.screened + 1);
+  }
+});
+
+test("a log of renamed projects that cannot be read ends mining (#504 AC4)", async () => {
+  const f = await fixture();
+  mkdirSync(join(f.memoryDir, "aliases.jsonl"));
+  await expect(readAmemForMining({ env: f.env, since: "2026-10-01T00:00:00.000Z" })).rejects.toThrow("cannot be read; check its permissions");
 });
 
 test("captures of a renamed project are read once and screened under both keys (#498 AC1)", async () => {
