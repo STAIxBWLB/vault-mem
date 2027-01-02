@@ -1,6 +1,6 @@
 {
   "name": "@staix/vault-mem",
-  "version": "0.26.5",
+  "version": "0.26.6",
   "description": "Validated Obsidian-compatible knowledge vaults for agents and people",
   "license": "MIT",
   "type": "module",

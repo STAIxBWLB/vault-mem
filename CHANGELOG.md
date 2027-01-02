@@ -2,12 +2,15 @@
 
 ## [Unreleased]
 
+## [0.26.6] - 2027-01-02
+
 - Previewing a promotion and listing the candidates of one project no longer create a memory home or a project shard (#489). A project without a shard is read from the shared shard, so its shared entries are still listed and can be promoted. A missing memory home, an unfinished split migration, and a project or shared shard that lost its `generation.json` are refused with a message that names the problem.
 - `vmem promote-from-amem --link-to` accepts a note that starts with Korean text or a byte order mark; it failed with `max-bytes: cannot fit the next UTF-8 character` (#489).
 - For an entry linked to several notes, `alreadyLinked` is now correct for each of them, and confirming an existing link again reports `applied: false` (#489).
 - A note path that agent-mem would refuse to link, for example one that matches `piiPatterns`, is refused with `AMEM` at preview and before the note is written. Before, the confirm wrote the note and then failed to link it (#489).
 - An archived or forgotten project is refused for promotion in an unsplit memory home too, as it already was in a split one (#489).
 - Package consumers: an `AmemSeam` passed to `promoteFromAmem` must now implement `checkLink(id, path)`, which throws when `recordLink` would refuse the path and writes nothing (#489).
+- The compiled executable bundles agent-mem 0.73.0; 0.26.5 bundled 0.72.0 (#495). The parts vmem uses are the same in both: shard opening, candidate selection, vault links, capture reading, host API 1 and the curated index format.
 
 ## [0.26.5] - 2027-01-02
 
