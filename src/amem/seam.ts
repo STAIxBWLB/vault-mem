@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { closeSync, constants, existsSync, fstatSync, lstatSync, opendirSync, openSync, readdirSync, readSync, realpathSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, opendirSync, openSync, readdirSync, readFileSync, readSync, realpathSync } from "node:fs";
 import { basename, join, posix, relative } from "node:path";
 import { inMcpSession, runtimeEnv, runtimeCwd, runtimeHome, runtimePath } from "../runtime.ts";
 /**
@@ -101,13 +101,21 @@ function holds(path: string): boolean {
   const dir = opendirSync(path);
   try { return dir.readSync() !== null; } finally { dir.closeSync(); }
 }
+/** First agent-mem release whose merged read of a project's older keys covers shared entries too; earlier ones fail on them. */
+export const AMEM_ALIAS_MIN_VERSION = "0.52.0";
+/** The next step that a listing shows for a refusal with this code: fixed texts without a key. */
+const NEXT: Record<string, string> = {
+  AMEM_SHARD_LINK: "Run amem doctor: a memory shard that it needs is a symbolic link, which agent-mem does not follow.",
+  AMEM_SHARD_LOST: "Run amem doctor: a memory shard that it needs has lost its generation.json.",
+  AMEM_ALIAS_VERSION: `Update agent-mem to ${AMEM_ALIAS_MIN_VERSION} or later.`,
+};
 /** agent-mem follows no link inside its home, so nothing is asked through one. The home itself may be a link. */
 const linked = (path: string) => lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() === true;
 /** Whether a shard has a curated store to open; a shard that lost its descriptor is refused instead of being read as absent. */
 function usable(shard: string, label: string): boolean {
-  if (linked(shard)) throw new Error(`amem: ${label} memory shard is a symbolic link, which agent-mem does not follow; run amem doctor before promoting from it`);
+  if (linked(shard)) throw Object.assign(new Error(`amem: ${label} memory shard is a symbolic link, which agent-mem does not follow; run amem doctor before promoting from it`), { code: "AMEM_SHARD_LINK" });
   if (existsSync(join(shard, "generation.json"))) return true;
-  if (AUTHORED.some(name => holds(join(shard, name)))) throw new Error(`amem: ${label} memory shard has lost its generation.json; run amem doctor before promoting from it`);
+  if (AUTHORED.some(name => holds(join(shard, name)))) throw Object.assign(new Error(`amem: ${label} memory shard has lost its generation.json; run amem doctor before promoting from it`), { code: "AMEM_SHARD_LOST" });
   return false;
 }
 /** The directories that agent-mem keeps project shards in, by their hashed names, and links in place of one. */
@@ -115,25 +123,29 @@ function shardDirs(base: string): string[] {
   const root = join(base, "projects");
   return (existsSync(root) ? readdirSync(root, { withFileTypes: true }) : []).filter(entry => (entry.isDirectory() || entry.isSymbolicLink()) && /^[0-9a-f]{16}$/.test(entry.name)).map(entry => join(root, entry.name)).sort();
 }
-/** The first shard of these keys that cannot be read on its own. Undefined when each can, so the failure was that of no single one. */
-function failedShard(amem: Amem, base: string, keys: readonly string[]): string | undefined {
-  // Every project store opens the shared shard too, and a failure there is no project's.
-  try { if (sharedUsable(base)) amem.openShardStore({ memoryDir: base, deferPromotions: true, user: true }).close(); } catch { return undefined; }
-  return keys.map(key => ({ key, dir: amem.shardDir(base, key) })).find(({ key, dir }) => {
-    let store: MemoryStore | undefined;
-    try {
-      if (!usable(dir, "this project's")) return false;
-      store = amem.openShardStore({ memoryDir: base, deferPromotions: true, project: key });
-      store.vaultEntries(key);
-      return false;
-    } catch { return true; } finally { store?.close(); }
-  })?.dir;
+/**
+ * Whether the shard's own files show that it cannot be read. Opening its store proves nothing about it, because agent-mem reads the shared
+ * shard with every project and can refuse the two together.
+ */
+function damaged(shard: string, key: string): boolean {
+  try {
+    if (!usable(shard, "this project's")) return false;
+    for (const name of ["generation.json", "generation-seal.json", "migration-sources.json", "machine.json", "project.json"]) {
+      const data = JSON.parse(readFileSync(join(shard, name), "utf8"));
+      if (name === "project.json" && data?.key !== key) return true;
+    }
+    for (const name of ["log", "local", "legacy", "legacy-main"]) if (existsSync(join(shard, name))) {
+      for (const entry of readdirSync(join(shard, name), { withFileTypes: true, recursive: true })) {
+        if (entry.isSymbolicLink()) return true;
+        if (entry.isFile()) closeSync(openSync(join(entry.parentPath, entry.name), "r"));
+      }
+    }
+    return false;
+  } catch { return true; }
 }
 const sharedUsable = (base: string) => usable(join(base, "user"), "the shared");
 /** Older keys that now mean `project`, without those the person archived or forgot. */
 const activeAliases = (amem: Amem, base: string, project: string) => amem.aliasedKeys(base, project).filter(key => amem.projectState(base, key) === "active");
-/** First agent-mem release whose merged read of a project's older keys covers shared entries too; earlier ones fail on them. */
-export const AMEM_ALIAS_MIN_VERSION = "0.52.0";
 /**
  * The store that holds one project's entries, or undefined when it has none yet; nothing is created. agent-mem decides in one merged
  * read what is current across the project's shard, the shards of its older keys and the shared one. Without a shard of its own, the first
@@ -141,7 +153,7 @@ export const AMEM_ALIAS_MIN_VERSION = "0.52.0";
  */
 function openProject(amem: Amem, base: string, split: boolean, project: string, version: string): MemoryStore | undefined {
   const aliases = activeAliases(amem, base, project), plain = { memoryDir: base, deferPromotions: true };
-  if (aliases.length && !Bun.semver.satisfies(version, `>=${AMEM_ALIAS_MIN_VERSION}`)) throw new Error(`amem: this agent-mem cannot read the older keys of this project; update agent-mem to ${AMEM_ALIAS_MIN_VERSION} or later`);
+  if (aliases.length && !Bun.semver.satisfies(version, `>=${AMEM_ALIAS_MIN_VERSION}`)) throw Object.assign(new Error(`amem: this agent-mem cannot read the older keys of this project; update agent-mem to ${AMEM_ALIAS_MIN_VERSION} or later`), { code: "AMEM_ALIAS_VERSION" });
   const merged = (canonical: string) => aliases.length ? { ...plain, reconcile: { canonical, aliases: [project, ...aliases].filter(key => key !== canonical) } } : plain;
   if (!split) return new amem.MemoryStore(merged(project));
   // Ask about all of them first: opening a project's shard also opens the shared one, and in a v1 split agent-mem would start a damaged one afresh.
@@ -397,14 +409,11 @@ export async function allProjectCandidates(options: { env?: NodeJS.ProcessEnv; l
       } catch (error) {
         // The home's own PII policy is no matter of one project. agent-mem's root does not export this class.
         if (error instanceof Error && error.constructor.name === "HostPolicyFloorError") throw error;
-        const next = error instanceof Error ? /^amem: .*; (.+)$/.exec(error.message)?.[1] : undefined;
-        const remedy = next && `${next[0]!.toUpperCase()}${next.slice(1)}.`;
-        // A key that the policy withholds from the listing is not shown here either, also not in a remedy. The shard that failed stands for it.
-        if (await policy.screen({ project })) skipped.push({ project, cause: "curated-unavailable", remedy: remedy ?? "Run amem doctor, or list it alone with --project to see the reason." });
-        else {
-          const dir = split ? failedShard(amem, base, names) : undefined;
-          skipped.push({ project: dir ? relative(base, dir) : "(withheld)", cause: "curated-unavailable", remedy: remedy && !names.some(key => remedy.includes(key)) && await policy.screen({ title: remedy }) ? remedy : "Run amem doctor." });
-        }
+        const code = String((error as { code?: unknown } | null)?.code), shown = await policy.screen({ project });
+        // A key that the policy withholds from the listing is not shown here either. A shard that is known to be damaged stands for it.
+        const broken = shown || !split || code === "AMEM_ALIAS_VERSION" ? undefined : names.find(key => damaged(amem.shardDir(base, key), key));
+        skipped.push({ project: shown ? project : broken !== undefined ? relative(base, amem.shardDir(base, broken)) : "(withheld)", cause: "curated-unavailable",
+          remedy: NEXT[code] ?? (shown ? "Run amem doctor, or list it alone with --project to see the reason." : "Run amem doctor.") });
       } finally { opened?.close(); }
     }
   } finally { shared?.close(); }
