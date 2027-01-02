@@ -801,10 +801,20 @@ test("with a withheld key the shard that failed is named, and none when the fail
     expect(await skippedOf(f)).toEqual([named(renamed)]);
   }
   // Damage that only the shard's own content shows.
-  for (const file of ["generation-seal.json", "machine.json", "project.json"]) {
-    const f = await fixture({ sharded: true }), dir = shardDir(f.memoryDir, project);
-    writeFileSync(join(dir, file), "{broken");
+  for (const [file, content] of [["generation-seal.json", "{broken"], ["machine.json", "{}"], ["project.json", JSON.stringify({ key: project })], ["machine.json", undefined], ["log", undefined]] as const) {
+    const f = await fixture({ sharded: true }), dir = shardDir(f.memoryDir, project), path = join(dir, file);
+    if (content !== undefined) writeFileSync(path, content);
+    else { const moved = join(f.root, "moved"); if (existsSync(path)) renameSync(path, moved); else mkdirSync(moved); symlinkSync(moved, path); }
     expect((await allProjectCandidates({ env: f.env, piiPatterns: ["promo-l[a-z]b"] })).skipped).toEqual([named(relative(f.memoryDir, dir))]);
+  }
+  // A file that agent-mem does not read says nothing about the current shard.
+  if (process.getuid?.() !== 0) {
+    const f = await fixture({ sharded: true }), old = shardDir(f.memoryDir, project);
+    openShardStore({ memoryDir: f.memoryDir, project: renamed, deferPromotions: true }).close();
+    rename(f.memoryDir, project);
+    const log = join(shardDir(f.memoryDir, renamed), "log"); mkdirSync(log, { recursive: true });
+    writeFileSync(join(log, "ignored.bak"), "x", { mode: 0o000 }); rmSync(join(old, "project.json"));
+    expect(await skippedOf(f, true)).toEqual([named(relative(f.memoryDir, old))]);
   }
   // Both shards are healthy, but this agent-mem cannot merge them.
   const f = await fixture({ sharded: true });
@@ -819,6 +829,14 @@ test("with a withheld key the shard that failed is named, and none when the fail
   const g = await fixture({ sharded: true }), read = MemoryStore.prototype.vaultEntries;
   const spy = spyOn(MemoryStore.prototype, "vaultEntries").mockImplementation(function (this: MemoryStore, key: string) { if (this.profile.shardKey === project) throw new Error("too many entries together"); return read.call(this, key); });
   try { expect((await allProjectCandidates({ env: g.env, piiPatterns: ["promo-l[a-z]b"] })).skipped).toEqual([{ project: "(withheld)", cause: "curated-unavailable", remedy: "Run amem doctor." }]); } finally { spy.mockRestore(); }
+});
+
+test("the listing does not read the alias log again for every older key (#502)", async () => {
+  const f = await fixture({ sharded: true }), log = join(f.memoryDir, "aliases.jsonl");
+  const reads = async () => { const spy = spyOn(fs, "readFileSync"); try { await allProjectCandidates({ env: f.env }); return spy.mock.calls.filter(([path]) => String(path) === log).length; } finally { spy.mockRestore(); } };
+  const add = (from: number, to: number) => { for (let i = from; i < to; i++) appendAlias(f.memoryDir, { alias: `${absent}-old-${i}`, key: `${absent}-${i}`, actor: "person", machine: "synthetic" }); };
+  add(0, 1); const one = await reads(); add(1, 12);
+  expect([one > 0, await reads()]).toEqual([true, one]);
 });
 
 test("an archived older key is never the reported directory (#502 AC5)", async () => {
