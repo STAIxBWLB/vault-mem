@@ -57,13 +57,20 @@ function sessionProjectKey(amem: Awaited<ReturnType<typeof loadAmem>>, cwd: stri
   });
 }
 type Amem = Awaited<ReturnType<typeof loadAmem>>;
+const MAX_ALIAS_LOG_BYTES = 64 * 1024 * 1024;
 /** Whether the log of renamed projects exists and cannot be read. agent-mem reads that as "no renames", so a current key would go unchecked. */
 function aliasLogFails(base: string): boolean {
   const file = join(base, "aliases.jsonl");
   try {
     if (!lstatSync(file, { throwIfNoEntry: false })) return false;
     const fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
-    try { if (!fstatSync(fd).isFile()) return true; readSync(fd, Buffer.alloc(1)); return false; } finally { closeSync(fd); }
+    try {
+      if (!fstatSync(fd).isFile()) return true;
+      // To the end, because agent-mem reads a log that fails halfway as an empty one too.
+      const chunk = Buffer.alloc(64 * 1024);
+      for (let total = 0; total <= MAX_ALIAS_LOG_BYTES;) { const read = readSync(fd, chunk); if (!read) return false; total += read; }
+      return true;
+    } finally { closeSync(fd); }
   } catch { return true; }
 }
 function requireAliasLog(base: string): void {

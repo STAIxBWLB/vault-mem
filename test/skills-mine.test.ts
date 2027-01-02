@@ -60,6 +60,8 @@ test("emails and drive paths are masked in every width, and other text stays as 
     ["mail kim＠ﬁrm.example now", "mail [EMAIL] now"], ["open C:\\ｶﾞｲﾄﾞ\\메모.md now", "open [PATH] now"], ["open /home/cafe\u0301/a.md now", "open [PATH] now"],
     ['open "c:\\Case Study\\my notes.md" now', 'open "[PATH]" now'], ["open '/home/kim/Case Study/a.md' now", "open '[PATH]' now"], ["open c:\\Case Study\\notes.md now", "open [PATH] now"],
     ["open c:\\users/kim\\a.md now", "open [PATH] now"], ["open c:\\\\users\\\\kim now", "open [PATH] now"], ["see https://example.org/a now", "see https:[PATH] now"],
+    ["open C:\\reports\\⑴매출.md now", "open [PATH] now"], ["open c:\\test\\folder+info/자료.txt now", "open [PATH] now"], ["open (c:\\reports\\budget+plan.xlsx), then", "open ([PATH]), then"], ["open /srv/a+b/c=d.md, then", "open [PATH], then"], ["open c:\\notes\\📁 now", "open [PATH] now"],
+    ["cc -Ic:\\sdk\\include -IC:\\sdk\\lib now", "cc -I[PATH] -I[PATH] now"], ["cl /Ic:\\sdk\\include now", "cl [PATH] now"],
   ];
   expect(cases.map(([text]) => maskText(text, []))).toEqual(cases.map(([, masked]) => masked));
 });
@@ -80,6 +82,8 @@ test("samples from every source are masked as they are shown: in one line, witho
   expect(mine("The Harbor\nPlan is short", ["Harbor P[a-z]+"])).toBe("The [PII] is short");
   expect(mine("The Harbor \x1b[1mPlan\x1b[0m is short", ["Harbor P[a-z]+"])).toBe("The [PII] is short");
   expect(mine("Ask Kim\nMinsu today", [])).toBe("Ask [PERSON] today");
+  // Windows line breaks as written, and as a terminal prints them.
+  for (const pattern of ["Harbor\\r\\nPlan", "Harbor\\nPlan", "Harbor Plan"]) expect(mine("The Harbor\r\nPlan is short", [pattern])).toBe("The [PII] is short");
   // No replacement hides another match from the search, and a label is never searched.
   expect(mine("The Harbor\nPlan is short", ["Harbor P[a-z]+", "Plan"])).toBe("The [PII] is short");
   expect(mine("Open c:\\Users\\\x1b[1mkim\x1b[0m\\report.md today", [])).toBe("Open [PATH] today");

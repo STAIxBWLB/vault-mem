@@ -72,5 +72,5 @@ export function shownTexts(value: unknown, titleChars?: number): string[] {
     if (titleChars !== undefined) out.push(cutTitle(title, titleChars));
     out.push(title, description, `# ${title}\n\n${content}`, hints, ...values);
   }
-  return [...new Set(out.flatMap(text => { const printed = terminalText(text); return [text, printed, printed.replace(/\s/g, " "), oneLine(text)]; })), ...shownTexts(row.entry, titleChars)];
+  return [...new Set(out.flatMap(text => { const printed = terminalText(text); return [text, printed, printed.replace(/\s/g, " "), oneLine(printed)]; })), ...shownTexts(row.entry, titleChars)];
 }
