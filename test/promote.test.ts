@@ -597,6 +597,22 @@ test("the memory home's own PII policy applies to shared entries of a project wi
   } finally { seam.close(); }
 });
 
+test("the home's policy and a full list of vault patterns apply side by side (#494)", async () => {
+  const f = await fixture({ sharded: true }), file = join(f.memoryDir, "amem.config.json");
+  const filler = Array.from({ length: 63 }, (_, i) => `unused-literal-${i}`);
+  const ids = async (piiPatterns: string[]) => {
+    const seam = await openAmem({ env: f.env, project, piiPatterns });
+    const one = await seam.candidates(50).finally(() => seam.close()), all = await allProjectCandidates({ env: f.env, piiPatterns });
+    expect(all.projects.flatMap(group => group.candidates.map(c => c.id))).toEqual(one.map(c => c.id));
+    return one.map(c => c.id).sort();
+  };
+  writeFileSync(file, JSON.stringify({ piiPatterns: ["unrelated-home-literal"] }));
+  expect(await ids([...filler, "unused-literal-63"])).toEqual([f.id, f.other].sort());
+  expect(await ids([...filler, "Second durable lesson"])).toEqual([f.id]);
+  writeFileSync(file, JSON.stringify({ piiPatterns: ["Second durable lesson"] }));
+  expect(await ids([...filler, "unused-literal-63"])).toEqual([f.id]);
+});
+
 test("a change of the home's policy between two projects ends the listing (#494)", async () => {
   const f = await fixture({ sharded: true }), file = join(f.memoryDir, "amem.config.json");
   const store = openShardStore({ memoryDir: f.memoryDir, project: absent, deferPromotions: true });

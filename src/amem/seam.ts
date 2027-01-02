@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, opendirSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, opendirSync } from "node:fs";
 import { join } from "node:path";
 import { inMcpSession, runtimeEnv, runtimeCwd, runtimeHome, runtimePath } from "../runtime.ts";
 /**
@@ -123,12 +123,16 @@ function openProject(amem: Amem, base: string, split: boolean, project: string, 
     close: { value: () => { try { store.close(); } finally { user?.close(); } } },
   });
 }
-/** The vault's patterns with the memory home's own policy. Newer agent-mem versions add the latter to every read by themselves, older ones do not. */
-const homePolicy = (amem: Amem, base: string, piiPatterns?: readonly string[]) => amem.configuredPolicy(base, undefined, piiPatterns?.length ? { piiPatterns: [...piiPatterns] } : {});
-/** The bytes of the home's own configuration, to notice a change; its name and place are agent-mem's documented ones. */
-function homeConfig(base: string): string | undefined {
-  const file = join(base, "amem.config.json");
-  return existsSync(file) ? readFileSync(file, "utf8") : undefined;
+/**
+ * The memory home's own policy, then the vault's patterns. Newer agent-mem versions add the former to every read by themselves, older ones
+ * do not. Two policies and not one list, because agent-mem limits the patterns of each.
+ */
+const homePolicy = (amem: Amem, base: string, piiPatterns?: readonly string[]) =>
+  amem.configuredPolicy(base, undefined, piiPatterns?.length ? { host: amem.createStandalonePolicy({ piiPatterns: [...piiPatterns] }) } : {});
+/** Which version of the home's own configuration is in place, from the file's identity alone; its name and place are agent-mem's documented ones. */
+function homeConfig(base: string): string {
+  const stat = lstatSync(join(base, "amem.config.json"), { bigint: true, throwIfNoEntry: false });
+  return stat ? [stat.dev, stat.ino, stat.mode, stat.size, stat.mtimeNs, stat.ctimeNs].join(":") : "absent";
 }
 /** Open the curated store of one project. Listing and linking both require the generation profile. */
 export async function openAmem(options: AmemOptions = {}): Promise<AmemSeam> {
@@ -283,6 +287,7 @@ export async function allProjectCandidates(options: { env?: NodeJS.ProcessEnv; l
   const projects: { project: string; candidates: AmemCandidate[] }[] = [], skipped: SkippedProject[] = [];
   const shared = !split ? new amem.MemoryStore(plain) : sharedUsable(base) ? amem.openShardStore({ ...plain, user: true }) : undefined;
   try {
+    // ponytail: this loads every shared long-tier entry to learn the project keys; agent-mem exports no key-only listing. Switch when it does.
     const sharedKeys = new Set((shared?.list({ tier: "long", limit: Number.MAX_SAFE_INTEGER }) ?? []).map(row => row.project));
     const keys = new Set([...amem.walkShards(base).map(shard => shard.key), ...sharedKeys].map(key => amem.resolveAlias(base, key)));
     for (const project of [...keys].sort((a, b) => a.localeCompare(b))) {
