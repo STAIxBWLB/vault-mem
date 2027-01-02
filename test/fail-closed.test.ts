@@ -90,6 +90,19 @@ test("an extended PII policy refuses every write kind with PII_POLICY and leaves
   expect(bytes(f.root)).toEqual(before);
 });
 
+test("a link previewed before the vault got an unknown policy is refused at confirm and not recorded (#494 AC6)", async () => {
+  const f = fixture(false), links: string[] = [], request = { vault: "mine", id: entry.id, linkTo: "alpha" };
+  const recording: SeamFactory = async (...args) => ({ ...await seam(...args), recordLink: async (_id, path) => { links.push(path); return path; } });
+  const preview = await promoteFromAmem(f.home, request, { env: f.env, project: "p", seam: recording });
+  expect(preview).toMatchObject({ ok: true, preview: true, action: "link" });
+  const file = join(f.home, CONFIG_FILE), raw = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...raw, version: CONFIG_VERSION + 1, vaults: raw.vaults.map((v: object) => ({ ...v, pii: { email: { notes: "deny", futureSurface: "deny" } } })) }));
+  const confirmed = await promoteFromAmem(f.home, { ...request, confirm: true, fingerprint: preview.fingerprint }, { env: f.env, project: "p", seam: recording });
+  expect(confirmed.ok).toBe(false);
+  expect(confirmed.issues.map(i => i.code)).toContain("PII_POLICY");
+  expect(links).toEqual([]);
+});
+
 test("the same writes succeed on a plain format-1 policy", async () => {
   const f = fixture(false);
   for (const [kind, attempt] of writes(f.home, f.env)) {

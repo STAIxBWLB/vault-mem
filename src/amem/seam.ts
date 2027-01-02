@@ -25,7 +25,7 @@ export interface AmemSeam {
   recordLink(id: string, path: string): Promise<string>;
   close(): void;
 }
-export interface AmemOptions { env?: NodeJS.ProcessEnv; home?: string; project?: string; cwd?: string; piiPatterns?: string[] }
+export interface AmemOptions { env?: NodeJS.ProcessEnv; home?: string; project?: string; cwd?: string; piiPatterns?: string[]; version?: string }
 const ID = /^[a-f0-9]{32}$/;
 /** Load the agent-mem root now. `vmem mcp` calls it at start; every other caller keeps the lazy load. */
 async function loadAmem() {
@@ -89,72 +89,74 @@ function usable(shard: string, label: string): boolean {
 const sharedUsable = (base: string) => usable(join(base, "user"), "the shared");
 /** Older keys that now mean `project`, without those the person archived or forgot. */
 const activeAliases = (amem: Amem, base: string, project: string) => amem.aliasedKeys(base, project).filter(key => amem.projectState(base, key) === "active");
-/** One open store and the key its rows are asked for under. */
-interface Source { store: MemoryStore; key: string }
-const closeAll = (sources: readonly Source[]) => { for (const { store } of sources) store.close(); };
+/** First agent-mem release whose merged read of a project's older keys covers shared entries too; earlier ones fail on them. */
+export const AMEM_ALIAS_MIN_VERSION = "0.52.0";
 /**
- * The existing stores that hold one project's entries, without creating any. Usually one: the project's own shard, which also reads the
- * shared one, or the unsplit store. A project with older keys gets the shared shard, its own and each older key's shard one by one: a
- * link that agent-mem records for a shared entry of an older key is found only through the shared shard itself. An older shard is read
- * under its own key, the only one every supported agent-mem accepts for it.
+ * The store that holds one project's entries, or undefined when it has none yet; nothing is created. agent-mem decides in one merged
+ * read what is current across the project's shard, the shards of its older keys and the shared one. Without a shard of its own, the first
+ * older shard is the base of that read, and every row is handed on under `project`, so agent-mem screens the key that is shown.
  */
-function openExisting(amem: Amem, base: string, project: string): Source[] {
-  const split = checkHome(amem, base);
-  amem.assertProjectActive(base, project);
-  const aliases = activeAliases(amem, base, project);
-  const plain = { memoryDir: base, deferPromotions: true }, options = { ...plain, ...(aliases.length ? { reconcile: { canonical: project, aliases } } : {}) };
-  if (!split) return [{ store: new amem.MemoryStore(options), key: project }];
+function openProject(amem: Amem, base: string, split: boolean, project: string, version: string): MemoryStore | undefined {
+  const aliases = activeAliases(amem, base, project), plain = { memoryDir: base, deferPromotions: true };
+  if (aliases.length && !Bun.semver.satisfies(version, `>=${AMEM_ALIAS_MIN_VERSION}`)) throw new Error(`amem: this agent-mem cannot read the older keys of this project; update agent-mem to ${AMEM_ALIAS_MIN_VERSION} or later`);
+  const merged = (canonical: string) => aliases.length ? { ...plain, reconcile: { canonical, aliases: [project, ...aliases].filter(key => key !== canonical) } } : plain;
+  if (!split) return new amem.MemoryStore(merged(project));
   // Ask about all of them first: opening a project's shard also opens the shared one, and in a v1 split agent-mem would start a damaged one afresh.
   const own = usable(amem.shardDir(base, project), "this project's"), shared = sharedUsable(base);
   const older = aliases.filter(key => usable(amem.shardDir(base, key), `the older key ${key}'s`));
-  if (own && !aliases.length) return [{ store: amem.openShardStore({ ...plain, project }), key: project }];
-  const sources: Source[] = [];
-  try {
-    if (shared) sources.push({ store: amem.openShardStore({ ...options, user: true }), key: project });
-    for (const key of own ? [project, ...older] : older) sources.push({ store: amem.openShardStore({ ...plain, project: key }), key });
-  } catch (error) { closeAll(sources); throw error; }
-  return sources;
-}
-/** agent-mem's candidates from the stores of one project, in its own order. A shared entry can be in several of them and counts once. */
-async function candidatesOf(amem: Amem, sources: readonly Source[], project: string, selection: { policy: ReturnType<Amem["createStandalonePolicy"]>; limit?: number }): Promise<AmemCandidate[]> {
-  const rows = new Map<string, AmemCandidate>();
-  for (const { store, key } of sources) for (const row of await amem.vaultCandidates(store, { ...selection, project: key })) if (!rows.has(row.id)) rows.set(row.id, { ...view(row), project });
-  return [...rows.values()].sort((a, b) => b.at.localeCompare(a.at) || a.id.localeCompare(b.id)).slice(0, selection.limit ?? 50);
+  const first = own ? project : older[0];
+  if (first === undefined) return shared ? amem.openShardStore({ ...merged(project), user: true }) : undefined;
+  const store = amem.openShardStore({ ...merged(first), project: first });
+  if (!aliases.length) return store;
+  // The merged store reads the shared shard's links under one key only. Its own handle keeps those of the others.
+  let user: MemoryStore | undefined;
+  try { user = shared ? amem.openShardStore({ ...plain, user: true }) : undefined; }
+  catch (error) { store.close(); throw error; }
+  const keys = [project, ...aliases];
+  return Object.create(store, {
+    vaultEntries: { value: () => store.vaultEntries(first).map(row => ({ ...row, view: { ...row.view, project } })) },
+    vaultLinks: { value: () => [...store.vaultLinks(first), ...keys.flatMap(key => user?.vaultLinks(key) ?? [])] },
+    recordVaultLink: { value: (id: string, path: string, _project: string, rowHash: string) => {
+      const key = keys.find(name => user?.vaultEntries(name).some(row => row.view.id === id));
+      return user && key !== undefined ? user.recordVaultLink(id, path, key, rowHash) : store.recordVaultLink(id, path, first, rowHash);
+    } },
+    close: { value: () => { try { store.close(); } finally { user?.close(); } } },
+  });
 }
 /** Open the curated store of one project. Listing and linking both require the generation profile. */
 export async function openAmem(options: AmemOptions = {}): Promise<AmemSeam> {
   const amem = await loadAmem();
   const env = options.env ?? runtimeEnv(), base = options.home ?? sessionMemoryHome(amem, env);
-  const project = options.project ?? sessionProjectKey(amem, options.cwd ?? runtimeCwd(), env);
-  if (!project.trim() || project.length > 400) throw new Error("amem: invalid project key");
+  const key = options.project ?? sessionProjectKey(amem, options.cwd ?? runtimeCwd(), env);
+  if (!key.trim() || key.length > 400) throw new Error("amem: invalid project key");
+  const split = checkHome(amem, base);
+  // A checkout or a request can still carry an older key; agent-mem's own commands read it as the current one.
+  const project = amem.resolveAlias(base, key);
+  amem.assertProjectActive(base, project);
   const policy = amem.createStandalonePolicy({ ...(options.piiPatterns?.length ? { piiPatterns: [...options.piiPatterns] } : {}) });
-  const sources = openExisting(amem, base, project), close = () => closeAll(sources);
-  if (sources.some(({ store }) => store.profile.kind !== "generation")) { close(); throw new Error("amem: promotion requires a generation memory profile; run amem's migration first"); }
-  const selection = { policy };
-  const rowsOf = ({ store, key }: Source, id: string) => store.vaultEntries(key).filter(row => row.view.id === id);
-  const holder = (id: string) => sources.find(source => rowsOf(source, id).length > 0);
-  const link = async (id: string, path: string, wrap: (store: MemoryStore) => MemoryStore) => {
-    const source = holder(id) ?? sources[0];
-    if (!source) throw new Error("amem: this project has no memory shard; list its candidates again before linking");
-    return amem.recordVaultLink(wrap(source.store), id, path, { ...selection, project: source.key });
+  const store = openProject(amem, base, split, project, options.version ?? amemVersion()), close = () => store?.close();
+  if (store && store.profile.kind !== "generation") { close(); throw new Error("amem: promotion requires a generation memory profile; run amem's migration first"); }
+  const selection = { project, policy };
+  const bound = (): MemoryStore => {
+    if (!store) throw new Error("amem: this project has no memory shard; list its candidates again before linking");
+    return store;
   };
   return {
     project,
     home: base,
-    candidates(limit) { return candidatesOf(amem, sources, project, { ...selection, limit }); },
+    async candidates(limit) { return store ? (await amem.vaultCandidates(store, { ...selection, ...(limit !== undefined ? { limit } : {}) })).map(view) : []; },
     async entry(id) {
-      const source = ID.test(id) ? holder(id) : undefined;
-      if (!source) return undefined;
-      const rows = rowsOf(source, id);
+      const rows = store && ID.test(id) ? store.vaultEntries(project).filter(row => row.view.id === id) : [];
+      if (!store || !rows.length) return undefined;
       // The listing's own selection, asked about this entry alone: no link hides it and no limit cuts it off.
-      const one: MemoryStore = Object.create(source.store, { vaultEntries: { value: () => rows }, vaultLinks: { value: () => [] } });
-      const found = (await amem.vaultCandidates(one, { ...selection, project: source.key })).find(value => value.id === id);
-      return found && { ...view(found), project };
+      const one: MemoryStore = Object.create(store, { vaultEntries: { value: () => rows }, vaultLinks: { value: () => [] } });
+      const found = (await amem.vaultCandidates(one, selection)).find(value => value.id === id);
+      return found && view(found);
     },
-    linkedPath(id, path) { return sources.flatMap(({ store, key }) => store.vaultLinks(key)).find(row => row.target === id && (path === undefined || row.path === path))?.path; },
+    linkedPath(id, path) { return store?.vaultLinks(project).find(row => row.target === id && (path === undefined || row.path === path))?.path; },
     // agent-mem's own link checks with only its final store write replaced, so this answer and recordLink's cannot differ.
-    async checkLink(id, path) { await link(id, path, store => Object.create(store, { recordVaultLink: { value: () => path } })); },
-    recordLink(id, path) { return link(id, path, store => store); },
+    async checkLink(id, path) { await amem.recordVaultLink(Object.create(bound(), { recordVaultLink: { value: () => path } }), id, path, selection); },
+    async recordLink(id, path) { return amem.recordVaultLink(bound(), id, path, selection); },
     close,
   };
 }
@@ -263,40 +265,37 @@ export async function readAmemForMining(options: { env?: NodeJS.ProcessEnv; proj
 }
 export interface SkippedProject { project: string; cause: string; remedy: string }
 /**
- * Candidates of every active project, as `--project` would list each of them. agent-mem's own cross-project listing covers the projects
- * with a shard; the entries of the others are in the shared shard (or in the unsplit store), each under exactly one project.
+ * Candidates of every active project, each read as `--project` reads it. agent-mem's own cross-project listing leaves out the shared
+ * entries of projects without a shard, and before 0.52.0 one unreadable project ends it.
  */
-export async function allProjectCandidates(options: { env?: NodeJS.ProcessEnv; limit?: number; piiPatterns?: string[] }): Promise<{ projects: { project: string; candidates: AmemCandidate[] }[]; skipped: SkippedProject[] }> {
+export async function allProjectCandidates(options: { env?: NodeJS.ProcessEnv; limit?: number; piiPatterns?: string[]; version?: string }): Promise<{ projects: { project: string; candidates: AmemCandidate[] }[]; skipped: SkippedProject[] }> {
   const amem = await loadAmem(), base = sessionMemoryHome(amem, options.env ?? runtimeEnv());
   const policy = amem.createStandalonePolicy({ ...(options.piiPatterns?.length ? { piiPatterns: [...options.piiPatterns] } : {}) });
-  const selection = { policy, ...(options.limit !== undefined ? { limit: options.limit } : {}) };
-  const split = checkHome(amem, base), readShared = !split || sharedUsable(base);
-  const result = await amem.vaultCandidatesAll(base, selection);
-  // A project with older keys is read below, from each of its shards. The older keys themselves are not listed beside it.
-  const plain = (key: string) => amem.resolveAlias(base, key) === key && !activeAliases(amem, base, key).length;
-  const projects = new Map(result.projects.filter(entry => plain(entry.project)).map(entry => [entry.project, entry.candidates.map(view)]));
-  // agent-mem also reports projects that only captured under a local key. They have nothing of their own to read, so they are no failure.
-  const own = (key: string) => existsSync(join(amem.shardDir(base, key), "generation.json"));
-  const skipped: SkippedProject[] = (result.skipped ?? []).filter(entry => plain(entry.project) && (!split || own(entry.project)));
-  const shared = !readShared ? undefined : split ? amem.openShardStore({ memoryDir: base, user: true, deferPromotions: true }) : new amem.MemoryStore({ memoryDir: base, deferPromotions: true });
+  const split = checkHome(amem, base), plain = { memoryDir: base, deferPromotions: true };
+  const projects: { project: string; candidates: AmemCandidate[] }[] = [], skipped: SkippedProject[] = [];
+  const shared = !split ? new amem.MemoryStore(plain) : sharedUsable(base) ? amem.openShardStore({ ...plain, user: true }) : undefined;
   try {
-    const sharedKeys = new Set((shared?.list({ tier: "long", limit: 1_000_000 }) ?? []).map(row => row.project));
-    for (const key of new Set([...amem.walkShards(base).map(shard => shard.key), ...sharedKeys].map(key => amem.resolveAlias(base, key)))) {
-      if (projects.has(key) || skipped.some(entry => entry.project === key) || amem.projectState(base, key) !== "active") continue;
-      let opened: Source[] = [];
+    const sharedKeys = new Set((shared?.list({ tier: "long", limit: Number.MAX_SAFE_INTEGER }) ?? []).map(row => row.project));
+    const keys = new Set([...amem.walkShards(base).map(shard => shard.key), ...sharedKeys].map(key => amem.resolveAlias(base, key)));
+    for (const project of [...keys].sort((a, b) => a.localeCompare(b))) {
+      if (amem.projectState(base, project) !== "active") continue;
+      let opened: MemoryStore | undefined;
       try {
-        const older = !plain(key);
-        // agent-mem has listed a project with a usable shard already. A damaged one is refused here if that listing did not name it.
-        if (!older && (split && usable(amem.shardDir(base, key), "this project's") || !sharedKeys.has(key))) continue;
-        if (older) opened = openExisting(amem, base, key);
-        const rows = await candidatesOf(amem, older ? opened : shared ? [{ store: shared, key }] : [], key, selection);
-        if (rows.length) projects.set(key, rows);
-      } catch {
-        skipped.push(result.skipped?.find(entry => entry.project === key) ?? { project: key, cause: "curated-unavailable", remedy: "Run amem doctor, or list it alone with --project to see the reason." });
-      }
-      finally { closeAll(opened); }
+        const aliases = activeAliases(amem, base, project), names = [project, ...aliases];
+        const sharded = split && names.filter(key => usable(amem.shardDir(base, key), "this project's")).length > 0;
+        // A project that only captured has nothing to read.
+        if (!sharded && !names.some(key => sharedKeys.has(key))) continue;
+        if (sharded || aliases.length) opened = openProject(amem, base, split, project, options.version ?? amemVersion());
+        const store = opened ?? shared;
+        const rows = store ? await amem.vaultCandidates(store, { project, policy, ...(options.limit !== undefined ? { limit: options.limit } : {}) }) : [];
+        if (rows.length) projects.push({ project, candidates: rows.map(view) });
+      } catch (error) {
+        // The home's own PII policy is no matter of one project. agent-mem's root does not export this class.
+        if (error instanceof Error && error.constructor.name === "HostPolicyFloorError") throw error;
+        const next = error instanceof Error ? /^amem: .*; (.+)$/.exec(error.message)?.[1] : undefined;
+        skipped.push({ project, cause: "curated-unavailable", remedy: next ? `${next[0]!.toUpperCase()}${next.slice(1)}.` : "Run amem doctor, or list it alone with --project to see the reason." });
+      } finally { opened?.close(); }
     }
   } finally { shared?.close(); }
-  const order = (a: { project: string }, b: { project: string }) => a.project.localeCompare(b.project);
-  return { projects: [...projects].map(([project, rows]) => ({ project, candidates: rows })).sort(order), skipped: skipped.sort(order) };
+  return { projects, skipped };
 }

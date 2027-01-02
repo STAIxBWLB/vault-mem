@@ -7,7 +7,7 @@ import { PassThrough } from "node:stream";
 import { appendAlias, appendLifecycle, CaptureStore, createStandalonePolicy, MemoryStore, migrate, migrateShards, openShardStore, recordVaultLink, shardDir } from "@staix/agent-mem";
 import { addVault } from "../src/registry.ts";
 import { consoleCandidates, draftNote, promoteFromAmem, listPromotionCandidates, type SeamFactory } from "../src/promote.ts";
-import { openAmem } from "../src/amem/seam.ts";
+import { allProjectCandidates, openAmem } from "../src/amem/seam.ts";
 import { formatLogEvent } from "../src/log-format.ts";
 import { readLog } from "../src/vault-log.ts";
 import { runAsync } from "../src/cli.ts";
@@ -489,6 +489,99 @@ test("a project without its own shard reads the shards of all its older keys, an
   expect(await promoteFromAmem(f.home, { ...request, confirm: true, fingerprint: preview.fingerprint }, options)).toMatchObject({ ok: true, applied: true, linked: preview.path });
   expect(await promoteFromAmem(f.home, { vault: "mine", id: ids[gone]!, ...f.meta, stem: "gone" }, options)).toMatchObject({ ok: false, issues: [{ code: "AMEM" }] });
 }, 30_000);
+
+test("a decision superseded under the current key is neither listed nor linked from its older shard (#494 AC5)", async () => {
+  const second = "github.com/synthetic/second-old";
+  // The replacement under the current key, and under another older key while the current key has no shard.
+  for (const owner of [renamed, second]) {
+    const f = await fixture({ sharded: true }), options = { env: f.env, project: renamed };
+    for (const alias of [project, second]) appendAlias(f.memoryDir, { alias, key: renamed, actor: "person", machine: "synthetic" });
+    const writer = openShardStore({ memoryDir: f.memoryDir, project: owner, lifecycle: "ignore", deferPromotions: true, reconcile: { canonical: owner, aliases: [project, second, renamed].filter(key => key !== owner) } });
+    const next = writer.note({ ...lesson, project: owner, title: "Corrected lesson", text: "The corrected synthetic lesson that replaces the older one." });
+    expect(writer.supersede(f.id, next, "person", owner)).toBe(true); writer.close();
+    const expected = [[renamed, [f.other, next].sort()]];
+    for (const listing of [options, { env: f.env, allProjects: true }]) {
+      expect((await listPromotionCandidates(listing)).projects.map(group => [group.project, group.candidates.map(c => c.id).sort()])).toEqual(expected);
+    }
+    expect(await promoteFromAmem(f.home, { vault: "mine", id: f.id, ...f.meta }, options)).toMatchObject({ ok: false, issues: [{ code: "AMEM" }] });
+    expect(await promoteFromAmem(f.home, { vault: "mine", id: f.id, linkTo: "storage" }, options)).toMatchObject({ ok: false });
+    const seam = await openAmem(options);
+    try { await expect(seam.checkLink(f.id, "notes/storage.md")).rejects.toThrow(); } finally { seam.close(); }
+  }
+}, 30_000);
+
+test("entries of an older key are screened under the current key that is shown (#494 AC5)", async () => {
+  for (const own of [true, false]) {
+    const f = await fixture({ sharded: true }), options = { env: f.env, project: renamed, piiPatterns: ["renamed-lab"] };
+    if (own) openShardStore({ memoryDir: f.memoryDir, project: renamed, deferPromotions: true }).close();
+    appendAlias(f.memoryDir, { alias: project, key: renamed, actor: "person", machine: "synthetic" });
+    const seam = await openAmem(options);
+    try {
+      expect(await seam.candidates(50)).toEqual([]);
+      expect(await seam.entry(f.id)).toBeUndefined();
+      await expect(seam.checkLink(f.id, "notes/storage.md")).rejects.toThrow();
+      await expect(seam.recordLink(f.id, "notes/storage.md")).rejects.toThrow();
+    } finally { seam.close(); }
+    expect(await allProjectCandidates({ env: f.env, piiPatterns: ["renamed-lab"] })).toEqual({ projects: [], skipped: [] });
+    expect((await listPromotionCandidates({ env: f.env, allProjects: true })).projects).toHaveLength(1);
+  }
+}, 30_000);
+
+test("an older key means the current one, and links survive the rename and a new shard (#494 AC5)", async () => {
+  const f = await fixture({ sharded: true }), checkout = join(f.root, "checkout");
+  const store = openShardStore({ memoryDir: f.memoryDir, user: true, deferPromotions: true });
+  const [before, after] = ["before", "after"].map(name => store.note({ ...lesson, scope: "shared", title: `Shared ${name}`, text: `A shared synthetic lesson linked ${name} the rename.` })); store.close();
+  const link = async (id: string, path: string) => { const seam = await openAmem({ env: f.env, project }); try { await seam.recordLink(id, path); } finally { seam.close(); } };
+  await link(before!, "notes/before.md");
+  appendAlias(f.memoryDir, { alias: project, key: renamed, actor: "person", machine: "synthetic" });
+  await link(after!, "notes/after.md"); await link(f.id, "notes/own.md");
+  const check = async () => {
+    for (const where of [{ project: renamed }, { project }, { cwd: checkout }]) {
+      const seam = await openAmem({ env: f.env, ...where });
+      try {
+        expect(seam.project).toBe(renamed);
+        expect((await seam.candidates(50)).map(c => c.id)).toEqual([f.other]);
+        expect([before!, after!, f.id].map(id => seam.linkedPath(id))).toEqual(["notes/before.md", "notes/after.md", "notes/own.md"]);
+      } finally { seam.close(); }
+    }
+  };
+  mkdirSync(checkout);
+  for (const args of [["init", "-q"], ["remote", "add", "origin", `https://${project}.git`]]) expect(Bun.spawnSync(["git", ...args], { cwd: checkout }).exitCode).toBe(0);
+  await check();
+  openShardStore({ memoryDir: f.memoryDir, project: renamed, deferPromotions: true }).close();
+  await check();
+}, 30_000);
+
+test("an archived older key stays out of both listings when it is the only one (#494 AC5)", async () => {
+  const f = await fixture({ sharded: true });
+  const store = openShardStore({ memoryDir: f.memoryDir, project: renamed, deferPromotions: true });
+  const id = store.note({ ...lesson, project: renamed, title: "Current lesson", text: "A synthetic lesson of the current key." }); store.close();
+  appendLifecycle(f.memoryDir, { op: "archive", key: project, actor: "person", machine: "synthetic" });
+  appendAlias(f.memoryDir, { alias: project, key: renamed, actor: "person", machine: "synthetic" });
+  for (const listing of [{ env: f.env, project: renamed }, { env: f.env, allProjects: true }]) {
+    expect((await listPromotionCandidates(listing)).projects.map(group => [group.project, group.candidates.map(c => c.id)])).toEqual([[renamed, [id]]]);
+  }
+});
+
+test("an agent-mem that cannot merge older keys refuses only the projects that have some (#494 AC5)", async () => {
+  const f = await fixture({ sharded: true }), version = "0.51.0";
+  const store = openShardStore({ memoryDir: f.memoryDir, project: absent, deferPromotions: true });
+  const id = store.note({ ...lesson, project: absent, title: "Plain lesson", text: "A synthetic lesson of a project without older keys." }); store.close();
+  appendAlias(f.memoryDir, { alias: project, key: renamed, actor: "person", machine: "synthetic" });
+  await expect(openAmem({ env: f.env, project: renamed, version })).rejects.toThrow("update agent-mem to 0.52.0 or later");
+  const list = await allProjectCandidates({ env: f.env, version });
+  expect(list.projects.map(group => [group.project, group.candidates.map(c => c.id)])).toEqual([[absent, [id]]]);
+  expect(list.skipped).toEqual([{ project: renamed, cause: "curated-unavailable", remedy: "Update agent-mem to 0.52.0 or later." }]);
+});
+
+test("a project whose shard lost its project.json is named as skipped when a shared entry still carries its key (#494 AC2)", async () => {
+  const f = await fixture({ sharded: true });
+  const store = openShardStore({ memoryDir: f.memoryDir, project: absent, deferPromotions: true });
+  store.note({ ...lesson, project: absent, scope: "shared", title: "Shared lesson", text: "A shared synthetic lesson of a project with a damaged shard." }); store.close();
+  rmSync(join(shardDir(f.memoryDir, absent), "project.json"));
+  const list = await listPromotionCandidates({ env: f.env, allProjects: true });
+  expect([list.projects.map(group => group.project), list.skipped?.map(entry => entry.project)]).toEqual([[project], [absent]]);
+});
 
 test("a listing over all projects names a project it could not read and keeps the others (#494 AC2)", async () => {
   const f = await fixture({ sharded: true }), broken = "github.com/synthetic/broken-lab";
