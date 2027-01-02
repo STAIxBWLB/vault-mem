@@ -1,0 +1,888 @@
+{
+  "schema": 1,
+  "peakSource": "cgroup-memory.peak",
+  "peakCgroup": "delegated/mcp",
+  "sampledPeakRss": 131170304,
+  "hwmDecreases": 23,
+  "measuredAt": "2027-01-02T02:39:43.896Z",
+  "revision": "",
+  "runtimeDigest": "125581564781d7525af663bb5c672d687ec28697b50520249306cd845e082fa6",
+  "methodDigest": "af49769f1e5fd763b9ed3a84e3508a86cee07c387e80ae36c228c771f2a34119",
+  "corpus": {
+    "kind": "synthetic",
+    "notes": 5000,
+    "generator": "release-performance.ts",
+    "bodiesPrivate": false
+  },
+  "environment": {
+    "bun": "1.5.0",
+    "agentMem": "0.73.0",
+    "os": "linux",
+    "osRelease": "6.8.0-149-generic",
+    "arch": "x64",
+    "cpu": "Intel(R) Xeon(R) Platinum 8480CL",
+    "cpuCount": 224,
+    "cpuQuota": "1600000 100000",
+    "memoryLimit": "34359738368"
+  },
+  "method": {
+    "search": "Sequential MCP tools/call round-trip including metadata refresh and JSON transport; 5 warmups,30 measured queries, prebuilt derived index",
+    "rss": "MCP alone enters a fresh delegated/mcp cgroup before Bun exec; gate uses cgroup memory.peak read after MCP exit, including startup, search, stats and shutdown; memory.peak is the peak of memory charged to the MCP cgroup (anonymous, kernel and page cache it charged first); file pages first charged by the harness are excluded, so it is not an upper bound of VmRSS; gate passes only when memory.peak and the sampled VmRSS/VmHWM maximum are both below 200 MB; the sampled maximum is a lower bound of the old RSS metric; /proc samples every20ms are retained; decimal MB gates",
+    "stats": "Diagnostic sequential MCP vmem_stats round-trip on the gated server after search, including metadata refresh; 1 warmup, 5 measured calls; covered by the RSS gates, no latency gate",
+    "write": "Diagnostic synthetic CLI patch round-trip including startup, validation,index and log;5 measured calls; not representative private-vault acceptance",
+    "p95": "nearest rank: sorted[ceil(0.95*N)-1]"
+  },
+  "gates": {
+    "mcpIdleRss": {
+      "value": 60207104,
+      "limit": 100000000,
+      "unit": "bytes",
+      "pass": true
+    },
+    "mcpPeakRss": {
+      "value": 95395840,
+      "limit": 200000000,
+      "unit": "bytes",
+      "pass": true
+    },
+    "searchP95": {
+      "value": 30.394812999999886,
+      "limit": 50,
+      "unit": "ms",
+      "pass": true
+    }
+  },
+  "indexBytes": 10051584,
+  "searchMs": [
+    27.579037999999855,
+    25.66684299999997,
+    29.014667000000372,
+    27.2054049999997,
+    30.220221000000492,
+    29.6014839999998,
+    33.00144900000032,
+    26.769281999999293,
+    25.712141999999403,
+    27.966919999999845,
+    27.946751999999833,
+    28.002551000000494,
+    26.753939999999602,
+    27.420831000000362,
+    28.284066000000166,
+    26.336530999999923,
+    28.022039999999834,
+    26.30397400000038,
+    27.665337999999792,
+    25.53170300000056,
+    27.047763999999916,
+    28.290248999999676,
+    25.63263899999947,
+    27.78252599999996,
+    25.698675999999978,
+    25.704749999999876,
+    28.600530000000617,
+    24.433497999999418,
+    30.394812999999886,
+    26.548157999999603
+  ],
+  "syntheticWriteMs": [
+    519.3552499999996,
+    455.5514200000007,
+    437.51141800000005,
+    453.8844659999995,
+    461.2046910000008
+  ],
+  "syntheticWriteP95": 519.3552499999996,
+  "statsMs": [
+    143.38834099999985,
+    138.08330599999954,
+    138.86746800000037,
+    140.06391799999983,
+    137.73358699999972
+  ],
+  "statsP95": 143.38834099999985,
+  "rssSamples": [
+    {
+      "phase": "startup",
+      "rssBytes": 1921024,
+      "highWaterBytes": 1921024
+    },
+    {
+      "phase": "startup",
+      "rssBytes": 25030656,
+      "highWaterBytes": 25030656
+    },
+    {
+      "phase": "startup",
+      "rssBytes": 33513472,
+      "highWaterBytes": 33513472
+    },
+    {
+      "phase": "startup",
+      "rssBytes": 42459136,
+      "highWaterBytes": 42459136
+    },
+    {
+      "phase": "startup",
+      "rssBytes": 46342144,
+      "highWaterBytes": 46342144
+    },
+    {
+      "phase": "startup",
+      "rssBytes": 49590272,
+      "highWaterBytes": 49590272
+    },
+    {
+      "phase": "idle",
+      "rssBytes": 60207104,
+      "highWaterBytes": 60207104
+    },
+    {
+      "phase": "idle",
+      "rssBytes": 60207104,
+      "highWaterBytes": 60207104
+    },
+    {
+      "phase": "idle",
+      "rssBytes": 60096512,
+      "highWaterBytes": 60096512
+    },
+    {
+      "phase": "idle",
+      "rssBytes": 59662336,
+      "highWaterBytes": 59662336
+    },
+    {
+      "phase": "idle",
+      "rssBytes": 59662336,
+      "highWaterBytes": 59662336
+    },
+    {
+      "phase": "idle",
+      "rssBytes": 59224064,
+      "highWaterBytes": 59224064
+    },
+    {
+      "phase": "idle",
+      "rssBytes": 59224064,
+      "highWaterBytes": 59224064
+    },
+    {
+      "phase": "idle",
+      "rssBytes": 59224064,
+      "highWaterBytes": 59224064
+    },
+    {
+      "phase": "idle",
+      "rssBytes": 58605568,
+      "highWaterBytes": 58605568
+    },
+    {
+      "phase": "idle",
+      "rssBytes": 58605568,
+      "highWaterBytes": 58605568
+    },
+    {
+      "phase": "idle",
+      "rssBytes": 55160832,
+      "highWaterBytes": 55160832
+    },
+    {
+      "phase": "idle",
+      "rssBytes": 55160832,
+      "highWaterBytes": 55160832
+    },
+    {
+      "phase": "idle",
+      "rssBytes": 55160832,
+      "highWaterBytes": 55160832
+    },
+    {
+      "phase": "idle",
+      "rssBytes": 55160832,
+      "highWaterBytes": 55160832
+    },
+    {
+      "phase": "idle",
+      "rssBytes": 55160832,
+      "highWaterBytes": 55160832
+    },
+    {
+      "phase": "idle",
+      "rssBytes": 55160832,
+      "highWaterBytes": 55160832
+    },
+    {
+      "phase": "search",
+      "rssBytes": 57851904,
+      "highWaterBytes": 57851904
+    },
+    {
+      "phase": "search",
+      "rssBytes": 68894720,
+      "highWaterBytes": 68894720
+    },
+    {
+      "phase": "search",
+      "rssBytes": 72523776,
+      "highWaterBytes": 72523776
+    },
+    {
+      "phase": "search",
+      "rssBytes": 74969088,
+      "highWaterBytes": 74969088
+    },
+    {
+      "phase": "search",
+      "rssBytes": 76845056,
+      "highWaterBytes": 76845056
+    },
+    {
+      "phase": "search",
+      "rssBytes": 77651968,
+      "highWaterBytes": 77651968
+    },
+    {
+      "phase": "search",
+      "rssBytes": 85909504,
+      "highWaterBytes": 85909504
+    },
+    {
+      "phase": "search",
+      "rssBytes": 86556672,
+      "highWaterBytes": 86556672
+    },
+    {
+      "phase": "search",
+      "rssBytes": 90484736,
+      "highWaterBytes": 90484736
+    },
+    {
+      "phase": "search",
+      "rssBytes": 90533888,
+      "highWaterBytes": 90533888
+    },
+    {
+      "phase": "search",
+      "rssBytes": 91340800,
+      "highWaterBytes": 91340800
+    },
+    {
+      "phase": "search",
+      "rssBytes": 92463104,
+      "highWaterBytes": 92463104
+    },
+    {
+      "phase": "search",
+      "rssBytes": 92626944,
+      "highWaterBytes": 92626944
+    },
+    {
+      "phase": "search",
+      "rssBytes": 94851072,
+      "highWaterBytes": 94851072
+    },
+    {
+      "phase": "search",
+      "rssBytes": 94912512,
+      "highWaterBytes": 94912512
+    },
+    {
+      "phase": "search",
+      "rssBytes": 96026624,
+      "highWaterBytes": 96026624
+    },
+    {
+      "phase": "search",
+      "rssBytes": 97169408,
+      "highWaterBytes": 97169408
+    },
+    {
+      "phase": "search",
+      "rssBytes": 99921920,
+      "highWaterBytes": 99921920
+    },
+    {
+      "phase": "search",
+      "rssBytes": 100675584,
+      "highWaterBytes": 100675584
+    },
+    {
+      "phase": "search",
+      "rssBytes": 100732928,
+      "highWaterBytes": 100732928
+    },
+    {
+      "phase": "search",
+      "rssBytes": 101621760,
+      "highWaterBytes": 101621760
+    },
+    {
+      "phase": "search",
+      "rssBytes": 102772736,
+      "highWaterBytes": 102772736
+    },
+    {
+      "phase": "search",
+      "rssBytes": 105459712,
+      "highWaterBytes": 105459712
+    },
+    {
+      "phase": "search",
+      "rssBytes": 105947136,
+      "highWaterBytes": 105947136
+    },
+    {
+      "phase": "search",
+      "rssBytes": 105959424,
+      "highWaterBytes": 105959424
+    },
+    {
+      "phase": "search",
+      "rssBytes": 107446272,
+      "highWaterBytes": 107446272
+    },
+    {
+      "phase": "search",
+      "rssBytes": 108597248,
+      "highWaterBytes": 108597248
+    },
+    {
+      "phase": "search",
+      "rssBytes": 110292992,
+      "highWaterBytes": 110292992
+    },
+    {
+      "phase": "search",
+      "rssBytes": 111542272,
+      "highWaterBytes": 111542272
+    },
+    {
+      "phase": "search",
+      "rssBytes": 111542272,
+      "highWaterBytes": 111542272
+    },
+    {
+      "phase": "search",
+      "rssBytes": 111837184,
+      "highWaterBytes": 111837184
+    },
+    {
+      "phase": "search",
+      "rssBytes": 111865856,
+      "highWaterBytes": 111865856
+    },
+    {
+      "phase": "search",
+      "rssBytes": 111939584,
+      "highWaterBytes": 111939584
+    },
+    {
+      "phase": "search",
+      "rssBytes": 106663936,
+      "highWaterBytes": 106663936
+    },
+    {
+      "phase": "search",
+      "rssBytes": 106749952,
+      "highWaterBytes": 106749952
+    },
+    {
+      "phase": "search",
+      "rssBytes": 106749952,
+      "highWaterBytes": 106749952
+    },
+    {
+      "phase": "search",
+      "rssBytes": 106749952,
+      "highWaterBytes": 106749952
+    },
+    {
+      "phase": "search",
+      "rssBytes": 105971712,
+      "highWaterBytes": 105971712
+    },
+    {
+      "phase": "search",
+      "rssBytes": 105971712,
+      "highWaterBytes": 105971712
+    },
+    {
+      "phase": "search",
+      "rssBytes": 106962944,
+      "highWaterBytes": 106962944
+    },
+    {
+      "phase": "search",
+      "rssBytes": 107098112,
+      "highWaterBytes": 107098112
+    },
+    {
+      "phase": "search",
+      "rssBytes": 107098112,
+      "highWaterBytes": 107098112
+    },
+    {
+      "phase": "search",
+      "rssBytes": 107094016,
+      "highWaterBytes": 107094016
+    },
+    {
+      "phase": "search",
+      "rssBytes": 107630592,
+      "highWaterBytes": 107630592
+    },
+    {
+      "phase": "search",
+      "rssBytes": 108290048,
+      "highWaterBytes": 108290048
+    },
+    {
+      "phase": "search",
+      "rssBytes": 109355008,
+      "highWaterBytes": 109355008
+    },
+    {
+      "phase": "search",
+      "rssBytes": 108216320,
+      "highWaterBytes": 108216320
+    },
+    {
+      "phase": "search",
+      "rssBytes": 108285952,
+      "highWaterBytes": 108285952
+    },
+    {
+      "phase": "search",
+      "rssBytes": 108285952,
+      "highWaterBytes": 108285952
+    },
+    {
+      "phase": "search",
+      "rssBytes": 108347392,
+      "highWaterBytes": 108347392
+    },
+    {
+      "phase": "search",
+      "rssBytes": 108875776,
+      "highWaterBytes": 108875776
+    },
+    {
+      "phase": "search",
+      "rssBytes": 112467968,
+      "highWaterBytes": 112467968
+    },
+    {
+      "phase": "search",
+      "rssBytes": 115605504,
+      "highWaterBytes": 115605504
+    },
+    {
+      "phase": "search",
+      "rssBytes": 116854784,
+      "highWaterBytes": 116854784
+    },
+    {
+      "phase": "search",
+      "rssBytes": 117301248,
+      "highWaterBytes": 117301248
+    },
+    {
+      "phase": "search",
+      "rssBytes": 117301248,
+      "highWaterBytes": 117301248
+    },
+    {
+      "phase": "search",
+      "rssBytes": 117972992,
+      "highWaterBytes": 117972992
+    },
+    {
+      "phase": "search",
+      "rssBytes": 118063104,
+      "highWaterBytes": 118063104
+    },
+    {
+      "phase": "search",
+      "rssBytes": 118063104,
+      "highWaterBytes": 118063104
+    },
+    {
+      "phase": "search",
+      "rssBytes": 115236864,
+      "highWaterBytes": 115236864
+    },
+    {
+      "phase": "search",
+      "rssBytes": 115236864,
+      "highWaterBytes": 115236864
+    },
+    {
+      "phase": "search",
+      "rssBytes": 116838400,
+      "highWaterBytes": 116838400
+    },
+    {
+      "phase": "search",
+      "rssBytes": 116838400,
+      "highWaterBytes": 116838400
+    },
+    {
+      "phase": "search",
+      "rssBytes": 118362112,
+      "highWaterBytes": 118362112
+    },
+    {
+      "phase": "search",
+      "rssBytes": 118427648,
+      "highWaterBytes": 118427648
+    },
+    {
+      "phase": "search",
+      "rssBytes": 118452224,
+      "highWaterBytes": 118452224
+    },
+    {
+      "phase": "search",
+      "rssBytes": 118980608,
+      "highWaterBytes": 118980608
+    },
+    {
+      "phase": "search",
+      "rssBytes": 119640064,
+      "highWaterBytes": 119640064
+    },
+    {
+      "phase": "search",
+      "rssBytes": 120197120,
+      "highWaterBytes": 120197120
+    },
+    {
+      "phase": "search",
+      "rssBytes": 120197120,
+      "highWaterBytes": 120197120
+    },
+    {
+      "phase": "search",
+      "rssBytes": 120295424,
+      "highWaterBytes": 120295424
+    },
+    {
+      "phase": "search",
+      "rssBytes": 120303616,
+      "highWaterBytes": 120303616
+    },
+    {
+      "phase": "search",
+      "rssBytes": 121331712,
+      "highWaterBytes": 121331712
+    },
+    {
+      "phase": "search",
+      "rssBytes": 123056128,
+      "highWaterBytes": 123056128
+    },
+    {
+      "phase": "search",
+      "rssBytes": 126488576,
+      "highWaterBytes": 126488576
+    },
+    {
+      "phase": "search",
+      "rssBytes": 126509056,
+      "highWaterBytes": 126509056
+    },
+    {
+      "phase": "search",
+      "rssBytes": 126521344,
+      "highWaterBytes": 126521344
+    },
+    {
+      "phase": "search",
+      "rssBytes": 127119360,
+      "highWaterBytes": 127119360
+    },
+    {
+      "phase": "search",
+      "rssBytes": 127209472,
+      "highWaterBytes": 127209472
+    },
+    {
+      "phase": "search",
+      "rssBytes": 127467520,
+      "highWaterBytes": 127467520
+    },
+    {
+      "phase": "search",
+      "rssBytes": 127496192,
+      "highWaterBytes": 127496192
+    },
+    {
+      "phase": "search",
+      "rssBytes": 127488000,
+      "highWaterBytes": 127488000
+    },
+    {
+      "phase": "search",
+      "rssBytes": 121712640,
+      "highWaterBytes": 121712640
+    },
+    {
+      "phase": "search",
+      "rssBytes": 119402496,
+      "highWaterBytes": 119402496
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 119447552,
+      "highWaterBytes": 119447552
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 123977728,
+      "highWaterBytes": 123977728
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 124399616,
+      "highWaterBytes": 124399616
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 129134592,
+      "highWaterBytes": 129134592
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 129695744,
+      "highWaterBytes": 129695744
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 129703936,
+      "highWaterBytes": 129703936
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 129716224,
+      "highWaterBytes": 129716224
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 129220608,
+      "highWaterBytes": 129220608
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 129224704,
+      "highWaterBytes": 129224704
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 129970176,
+      "highWaterBytes": 129970176
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 131047424,
+      "highWaterBytes": 131047424
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 131112960,
+      "highWaterBytes": 131112960
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 131170304,
+      "highWaterBytes": 131170304
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 128745472,
+      "highWaterBytes": 128745472
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 128745472,
+      "highWaterBytes": 128745472
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 128684032,
+      "highWaterBytes": 128684032
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 128348160,
+      "highWaterBytes": 128348160
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 129024000,
+      "highWaterBytes": 129024000
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 130158592,
+      "highWaterBytes": 130158592
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 130158592,
+      "highWaterBytes": 130158592
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 130162688,
+      "highWaterBytes": 130162688
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 128520192,
+      "highWaterBytes": 128520192
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 128520192,
+      "highWaterBytes": 128520192
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 128520192,
+      "highWaterBytes": 128520192
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 128274432,
+      "highWaterBytes": 128274432
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 128995328,
+      "highWaterBytes": 128995328
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 130052096,
+      "highWaterBytes": 130052096
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 129724416,
+      "highWaterBytes": 129724416
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 129724416,
+      "highWaterBytes": 129724416
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 129724416,
+      "highWaterBytes": 129724416
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 128335872,
+      "highWaterBytes": 128335872
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 127975424,
+      "highWaterBytes": 127975424
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 127975424,
+      "highWaterBytes": 127975424
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 129298432,
+      "highWaterBytes": 129298432
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 130539520,
+      "highWaterBytes": 130539520
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 130543616,
+      "highWaterBytes": 130543616
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 130613248,
+      "highWaterBytes": 130613248
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 130617344,
+      "highWaterBytes": 130617344
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 130617344,
+      "highWaterBytes": 130617344
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 129232896,
+      "highWaterBytes": 129232896
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 129236992,
+      "highWaterBytes": 129236992
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 130957312,
+      "highWaterBytes": 130957312
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 131006464,
+      "highWaterBytes": 131006464
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 131006464,
+      "highWaterBytes": 131006464
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 131006464,
+      "highWaterBytes": 131006464
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 131006464,
+      "highWaterBytes": 131006464
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 131006464,
+      "highWaterBytes": 131006464
+    },
+    {
+      "phase": "stats",
+      "rssBytes": 131018752,
+      "highWaterBytes": 131018752
+    },
+    {
+      "phase": "post-search",
+      "rssBytes": 131018752,
+      "highWaterBytes": 131018752
+    }
+  ],
+  "representativePrivateWrite": {
+    "status": "unverified",
+    "limitMs": 150,
+    "reason": "No authorized representative private corpus measurement performed"
+  },
+  "syntheticGatesPass": true,
+  "releaseReady": false
+}
