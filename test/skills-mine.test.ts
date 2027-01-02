@@ -100,6 +100,7 @@ test("where the end of a path is not certain more is hidden, and the rest of the
     ["copy ＂C:\\My Docs\\Budget.xlsx＂ to .\\backup\\a.xlsx now", "copy ＂[PATH]＂ to .\\backup\\a.xlsx now"], ["copy ＇C:\\My Docs\\a.md＇ to .\\b now", "copy ＇[PATH]＇ to .\\b now"],
     ['read "~/> Client Files/Annual Report.md" now', 'read "[PATH]" now'], ['read "/> Client Files/a b.md" now', 'read "[PATH]" now'], ['copy "/opt"/tools to "Backup Folder" now', 'copy "[PATH]"[PATH]"Backup Folder" now'],
     ['read `cat "/etc/hosts"` (`~/My Files/Annual Report.md`) today', 'read `cat "[PATH]"` (`[PATH]`) today'], ['{"cwd":"C:\\\\"}', '{"cwd":"[PATH]"}'], ['{"cwd":"C:\\"}', '{"cwd":"C:\\"}'],
+    ['{"cwd":"C:\\/"} x', '{"cwd":"[PATH]"} x'], ['{"cwd":"C:\\\\","out":"D:\\\\Team\\\\file.md"}', '{"cwd":"[PATH]","out":"[PATH]"}'], ['{"cwd":"C:\\","out":"D:\\Team\\file.md"}', '{"cwd":"C:\\","out":"[PATH]"}'],
     // A name of signs, or one that starts with a blank.
     ["open C:\\! Important\\Budget.xlsx now", "open [PATH] now"], ["open C:\\ Important\\Budget.xlsx now", "open [PATH] now"], ["open C:/! Important", "open [PATH] Important"],
     // Lists.
@@ -116,6 +117,9 @@ test("where the end of a path is not certain more is hidden, and the rest of the
   // A page break ends a line of the record too, and shows as a space.
   for (const page of ["\f", "\v", "\x85", "\f가 "]) expect(sampleText(`open C:\\docs\\report.txt first ${page}then copy .\\notes.md now`, [], [], 160)).toBe(`open [PATH] first ${page.slice(1)}then copy .\\notes.md now`);
   for (const page of ["\f", "\v", "\x85"]) expect(sampleText(`open C:\\Case Study\\notes.md${page}Next steps Page1${page}c:\\Case Study\\report.docx now`, [], [], 160)).toBe("open [PATH] Next steps Page1 [PATH] now");
+  // A terminal drops it, so a name, an address or a pattern can match across it. A path does not.
+  for (const page of ["\f", "\v", "\x85"]) expect(sampleText(`Harbor${page}Plan by Mr${page}Son, kim@exam${page}ple.org, c:\\a${page}b`, ["MrSon"], ["HarborPlan"], 160)).toBe("[PII] by [PERSON], [EMAIL], [PATH] b");
+  for (const blanks of [" ", "  ", " \t"]) expect(sampleText(`Read /docs/brief.md\\${blanks}\nNext steps`, [], [], 160)).toBe("Read [PATH] Next steps");
   expect(sampleText("open \x1b[1mc:\\a b\\c\x1b[0m first\r\nthen .\\d", [], [], 160)).toBe("open [PATH] first then .\\d");
 });
 

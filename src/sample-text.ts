@@ -28,12 +28,12 @@ function closing(text: string, start: number, from: number, stop: number, close:
   }
   return maybe;
 }
-/** The end of the name or names from `from` on: signs belong to them, but not a closing bracket that they did not open, nor the punctuation after them. With `escapes` a backslash before a space keeps a name going. */
+/** The end of the name or names from `from` on: signs belong to them, but not a closing bracket that they did not open, nor the punctuation after them. With `escapes` a backslash before one space keeps a name going. */
 function nameEnd(text: string, from: number, escapes = false): number {
   let end = from, depth = 0;
   for (; end < text.length; end++) {
     const char = text[end]!;
-    if (escapes && char === "\\" && text[end + 1] === " ") { end++; continue; }
+    if (escapes && char === "\\" && text[end + 1] === " " && /\S/.test(text[end + 2] ?? " ")) { end++; continue; }
     if (ENDS.test(char) || ("'‘’".includes(char) && !apostrophe(text, end))) break;
     if (OPEN.includes(char)) depth++; else if (CLOSE.includes(char) && --depth < 0) break;
   }
@@ -60,6 +60,8 @@ function* paths(text: string): Generator<[start: number, end: number]> {
     if (close && !unclosed.includes(char) && (char !== "`" || code || /\s/.test(text[at - 1] ?? " "))) {
       DRIVE_AT.lastIndex = ROOT_AT.lastIndex = at + 1;
       const from = DRIVE_AT.test(text) ? DRIVE_AT.lastIndex : ROOT_AT.test(text) ? ROOT_AT.lastIndex : 0;
+      // A drive alone ends at its quote too. With one separator, as in `"C:\"`, it is no path, but with two, as in JSON, it is hidden.
+      if (from > at + 2 && text[at + 2] === ":" && close.includes(text[from] ?? "")) { if (from > at + 4) yield [at + 1, from]; nameTo = from; at = from - 1; continue; }
       // `"/"` is a sign and the `"/>` of `name="value"/>` ends a tag.
       if (from && !close.includes(text[from] ?? "") && !(text[from] === ">" && text[at + 1] === "/" && "\"'".includes(char) && /\S/.test(text[at - 1] ?? " "))) {
         const end = closing(text, at, from, stop, close);
@@ -76,8 +78,8 @@ function* paths(text: string): Generator<[start: number, end: number]> {
       DRIVE_AT.lastIndex = at;
       if (DRIVE_AT.test(text)) {
         const from = DRIVE_AT.lastIndex;
-        // Inside a name that was already read to its end, only the reach is new. A name of signs alone is one too, and `C:\\\\` is a drive in JSON.
-        if (at >= nameTo) { const end = nameEnd(text, from); if (end > from || from < text.length && !ENDS.test(text[from]!) && !CLOSE.includes(text[from]!)) nameTo = Math.max(end, from + 1); else if (text.startsWith("\\\\", at + 2)) nameTo = from; }
+        // Inside a name that was already read to its end, only the reach is new. A name of signs alone is one too, and so is a second separator, as `C:\\\\` has in JSON.
+        if (at >= nameTo) { const end = nameEnd(text, from); if (end > from || from < text.length && !ENDS.test(text[from]!) && !CLOSE.includes(text[from]!)) nameTo = Math.max(end, from + 1); else if (from > at + 3) nameTo = from; }
         if (at < nameTo) yield [at, Math.max(nameTo, lastEnd)];
         // A name that starts with a blank shows only by a later backslash with a name.
         else if (last >= from && lastEnd > last + 1) { nameTo = lastEnd; yield [at, lastEnd]; }
@@ -146,12 +148,13 @@ export function maskText(text: string, people: readonly string[]): string { retu
 const UNSEEN = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\|$)|\x1b[P_X^][\s\S]*?(?:\x1b\\|$)|(?:\x1b\[|\x9b)[0-?]*[ -/]*(?:[@-~]|(?=[\r\n]|$))|\x1b[^\r\n]?|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/gu;
 /** A changed text, with `at` from each position in the original, its end included, to the one in the result. */
 interface Mapped { text: string; at: number[] }
-/** The text as a terminal prints it, with every line and page break as a line feed. */
-function printed(text: string): Mapped {
+const PAGE = /[\v\f\x85]/;
+/** The text as a terminal prints it, with every line break as a line feed, and with `page` for a page break, which a terminal drops. */
+function printed(text: string, page = "\n"): Mapped {
   let out = "", from = 0;
   const at: number[] = [];
   const keep = (to: number) => { for (; from < to; from++) { at.push(out.length); if (text[from] !== "\r") out += text[from]; else if (text[from + 1] !== "\n") out += "\n"; } };
-  for (const match of text.matchAll(UNSEEN)) { keep(match.index); for (const end = from + match[0].length; from < end; from++) at.push(out.length); if (/^[\v\f\x85]$/.test(match[0])) out += "\n"; }
+  for (const match of text.matchAll(UNSEEN)) { keep(match.index); for (const end = from + match[0].length; from < end; from++) at.push(out.length); if (match[0].length === 1 && PAGE.test(match[0])) out += page; }
   keep(text.length); at.push(out.length);
   return { text: out, at };
 }
@@ -178,6 +181,11 @@ export function sampleText(text: string, people: readonly string[], piiPatterns:
   const found = search(line, false);
   for (const form of raw === undefined ? [text] : [text, raw]) {
     const clean = printed(form), { at } = flat(clean.text);
+    // A terminal joins what a page break parts. A path ends there, but a name or a pattern can match across it.
+    if (PAGE.test(form)) {
+      const joined = printed(form, ""), back: number[] = []; joined.at.forEach((to, from) => { back[to] = from; });
+      for (const { start, end, label } of search(joined.text, false)) found.push({ start: at[clean.at[back[start]!]!]!, end: at[clean.at[back[end - 1]! + 1]!]!, label });
+    }
     found.push(...place(search(form, true), position => at[clean.at[position]!]!));
     if (clean.text !== form) found.push(...place(search(clean.text, true), position => at[position]!));
   }
