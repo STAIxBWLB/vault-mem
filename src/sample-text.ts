@@ -10,7 +10,7 @@ const DRIVE = String.raw`(?:[A-Z](?=:\\)|(?<![A-Za-z0-9_])[A-Za-z]|(?<=(?<![A-Za
 /** What no name holds: blanks, controls, angle signs, the bar, quotes, and the punctuation and arrows of a sentence in other widths. */
 const ENDING = String.raw`\s\p{Cc}<>|"＂＇\x60“”„‟«»‹›「」『』｢｣《》〈〉【】。、，；！？…←→↔⇐⇒⇔`, ENDS = new RegExp(`[${ENDING}]`, "u");
 // A name that starts with another sign needs a letter, digit or underscore after it.
-const DRIVE_AT = new RegExp(DRIVE, "uy"), POSIX_AT = new RegExp(String.raw`~?\/(?:[\p{L}\p{N}\p{M}_.\-/([{@#$+&%]|[^${ENDING}'‘’\\*?:)\]}]{1,8}[\p{L}\p{N}_])`, "uy");
+const DRIVE_AT = new RegExp(DRIVE, "uy"), POSIX_AT = new RegExp(String.raw`~\/\\[^${ENDING}\\]|~?\/(?:[\p{L}\p{N}\p{M}_.\-/([{@#$+&%]|[^${ENDING}'‘’\\*?:)\]}]{1,8}[\p{L}\p{N}_])`, "uy");
 const ROOT_AT = /~?\//y;
 const LINE_END = /[\n\r\v\f\x85\u2028\u2029]/g;
 const OPEN = "([{（［｛", CLOSE = ")]}）］｝";
@@ -28,12 +28,12 @@ function closing(text: string, start: number, from: number, stop: number, close:
   }
   return maybe;
 }
-/** The end of the name or names from `from` on: signs belong to them, but not a closing bracket that they did not open, nor the punctuation after them. With `escapes` a backslash before one space keeps a name going. */
+/** The end of the name or names from `from` on: signs belong to them, but not a closing bracket that they did not open, nor the punctuation after them. With `escapes` a backslash and one space before more of a name keep it going. */
 function nameEnd(text: string, from: number, escapes = false): number {
   let end = from, depth = 0;
   for (; end < text.length; end++) {
     const char = text[end]!;
-    if (escapes && char === "\\" && text[end + 1] === " " && /\S/.test(text[end + 2] ?? " ")) { end++; continue; }
+    if (escapes && char === "\\" && text[end + 1] === " " && !ENDS.test(text[end + 2] ?? " ")) { end++; continue; }
     if (ENDS.test(char) || ("'‘’".includes(char) && !apostrophe(text, end))) break;
     if (OPEN.includes(char)) depth++; else if (CLOSE.includes(char) && --depth < 0) break;
   }
@@ -149,12 +149,12 @@ const UNSEEN = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\|$)|\x1b[P_X^][\s\S]*?(?:\x1b\\|
 /** A changed text, with `at` from each position in the original, its end included, to the one in the result. */
 interface Mapped { text: string; at: number[] }
 const PAGE = /[\v\f\x85]/;
-/** The text as a terminal prints it, with every line break as a line feed, and with `page` for a page break, which a terminal drops. */
-function printed(text: string, page = "\n"): Mapped {
+/** The text as a terminal prints it, with every line break as a line feed, and a form feed for each page break, which a terminal drops but which ends a path. */
+function printed(text: string): Mapped {
   let out = "", from = 0;
   const at: number[] = [];
   const keep = (to: number) => { for (; from < to; from++) { at.push(out.length); if (text[from] !== "\r") out += text[from]; else if (text[from + 1] !== "\n") out += "\n"; } };
-  for (const match of text.matchAll(UNSEEN)) { keep(match.index); for (const end = from + match[0].length; from < end; from++) at.push(out.length); if (match[0].length === 1 && PAGE.test(match[0])) out += page; }
+  for (const match of text.matchAll(UNSEEN)) { keep(match.index); for (const end = from + match[0].length; from < end; from++) at.push(out.length); if (match[0].length === 1 && PAGE.test(match[0])) out += "\f"; }
   keep(text.length); at.push(out.length);
   return { text: out, at };
 }
@@ -163,6 +163,7 @@ function flat(text: string): Mapped {
   const at: number[] = [];
   for (const unit of text.split("")) {
     at.push(line.length);
+    if (unit === "\f") continue;
     if (!/\s/.test(unit)) line += unit; else if (line && !line.endsWith(" ")) line += " ";
   }
   at.push(line.length);
@@ -182,9 +183,9 @@ export function sampleText(text: string, people: readonly string[], piiPatterns:
   for (const form of raw === undefined ? [text] : [text, raw]) {
     const clean = printed(form), { at } = flat(clean.text);
     // A terminal joins what a page break parts. A path ends there, but a name or a pattern can match across it.
-    if (PAGE.test(form)) {
-      const joined = printed(form, ""), back: number[] = []; joined.at.forEach((to, from) => { back[to] = from; });
-      for (const { start, end, label } of search(joined.text, false)) found.push({ start: at[clean.at[back[start]!]!]!, end: at[clean.at[back[end - 1]! + 1]!]!, label });
+    if (clean.text.includes("\f")) {
+      const kept = [...clean.text.split("").keys(), clean.text.length].filter(position => clean.text[position] !== "\f");
+      found.push(...place(search(clean.text.replaceAll("\f", ""), false), position => at[kept[position]!]!));
     }
     found.push(...place(search(form, true), position => at[clean.at[position]!]!));
     if (clean.text !== form) found.push(...place(search(clean.text, true), position => at[position]!));

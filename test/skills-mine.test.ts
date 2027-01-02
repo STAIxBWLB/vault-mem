@@ -101,6 +101,7 @@ test("where the end of a path is not certain more is hidden, and the rest of the
     ['read "~/> Client Files/Annual Report.md" now', 'read "[PATH]" now'], ['read "/> Client Files/a b.md" now', 'read "[PATH]" now'], ['copy "/opt"/tools to "Backup Folder" now', 'copy "[PATH]"[PATH]"Backup Folder" now'],
     ['read `cat "/etc/hosts"` (`~/My Files/Annual Report.md`) today', 'read `cat "[PATH]"` (`[PATH]`) today'], ['{"cwd":"C:\\\\"}', '{"cwd":"[PATH]"}'], ['{"cwd":"C:\\"}', '{"cwd":"C:\\"}'],
     ['{"cwd":"C:\\/"} x', '{"cwd":"[PATH]"} x'], ['{"cwd":"C:\\\\","out":"D:\\\\Team\\\\file.md"}', '{"cwd":"[PATH]","out":"[PATH]"}'], ['{"cwd":"C:\\","out":"D:\\Team\\file.md"}', '{"cwd":"C:\\","out":"[PATH]"}'],
+    ['open ~/\\[draft\\]sales.xlsx now', 'open [PATH] now'], ['open ~/\\(draft\\)\\ sales.xlsx now', 'open [PATH] now'],
     // A name of signs, or one that starts with a blank.
     ["open C:\\! Important\\Budget.xlsx now", "open [PATH] now"], ["open C:\\ Important\\Budget.xlsx now", "open [PATH] now"], ["open C:/! Important", "open [PATH] Important"],
     // Lists.
@@ -114,12 +115,13 @@ test("where the end of a path is not certain more is hidden, and the rest of the
   // A sample is one line, but a path does not reach over a line break of the record.
   expect(sampleText("open c:\\a b\\c first\nthen .\\d \"e\nf\"", [], [], 160)).toBe('open [PATH] first then .\\d "e f"');
   for (const end of ["\n", "\r\n"]) expect(sampleText(`Read /docs/brief.md\\${end}Next steps`, [], [], 160)).toBe("Read [PATH] Next steps");
-  // A page break ends a line of the record too, and shows as a space.
+  // A page break ends a path too. It is not shown, as a terminal drops it.
   for (const page of ["\f", "\v", "\x85", "\f가 "]) expect(sampleText(`open C:\\docs\\report.txt first ${page}then copy .\\notes.md now`, [], [], 160)).toBe(`open [PATH] first ${page.slice(1)}then copy .\\notes.md now`);
-  for (const page of ["\f", "\v", "\x85"]) expect(sampleText(`open C:\\Case Study\\notes.md${page}Next steps Page1${page}c:\\Case Study\\report.docx now`, [], [], 160)).toBe("open [PATH] Next steps Page1 [PATH] now");
-  // A terminal drops it, so a name, an address or a pattern can match across it. A path does not.
-  for (const page of ["\f", "\v", "\x85"]) expect(sampleText(`Harbor${page}Plan by Mr${page}Son, kim@exam${page}ple.org, c:\\a${page}b`, ["MrSon"], ["HarborPlan"], 160)).toBe("[PII] by [PERSON], [EMAIL], [PATH] b");
-  for (const blanks of [" ", "  ", " \t"]) expect(sampleText(`Read /docs/brief.md\\${blanks}\nNext steps`, [], [], 160)).toBe("Read [PATH] Next steps");
+  for (const page of ["\f", "\v", "\x85"]) expect(sampleText(`open C:\\Case Study\\notes.md${page}Next steps Page1${page}c:\\Case Study\\report.docx now`, [], [], 160)).toBe("open [PATH]Next steps Page1[PATH] now");
+  // So a name, an address or a pattern can match across it, also with a line break next to it. A path does not.
+  for (const page of ["\f", "\v", "\x85"]) expect(sampleText(`Harbor${page}Plan by Mr${page}Son, kim@exam${page}ple.org, c:\\a${page}b`, ["MrSon"], ["HarborPlan"], 160)).toBe("[PII] by [PERSON], [EMAIL], [PATH]b");
+  for (const page of ["\f", "\v", "\x85"]) for (const end of ["\n", "\r\n", "\x1b[0m\n"]) expect(sampleText(`Harbor${page}Plan${end}Review by Mr${page}Kim${end}Son.`, ["MrKim Son"], ["HarborPlan Review"], 160)).toBe("[PII] by [PERSON].");
+  for (const blanks of [" ", "  ", " \t", " \x1b[0m\r", " \x85", " \f"]) expect(sampleText(`Read /docs/brief.md\\${blanks}\nNext steps`, [], [], 160)).toBe("Read [PATH] Next steps");
   expect(sampleText("open \x1b[1mc:\\a b\\c\x1b[0m first\r\nthen .\\d", [], [], 160)).toBe("open [PATH] first then .\\d");
 });
 
@@ -606,10 +608,11 @@ test("the memory home's own patterns and deny paths withhold curated entries and
 test("a home phrase that only the one-line form holds is withheld and counted once (#504 AC1)", async () => {
   const f = await fixture(), file = join(f.memoryDir, "amem.config.json"), read = () => readAmemForMining({ env: f.env, since: "2026-10-01T00:00:00.000Z" });
   const capture = new CaptureStore({ memoryDir: f.memoryDir, project, now: () => NOW.getTime() });
-  capture.append({ project, agent: "claude", event: "Recap", excerpt: "Summarize the synthetic Harbor\n  Plan", at: "2026-10-30T10:00:00.000Z" } as never); capture.close();
+  capture.append({ project, agent: "claude", event: "Recap", excerpt: "Summarize the synthetic Harbor\n  Plan", at: "2026-10-30T10:00:00.000Z" } as never);
+  capture.append({ project, agent: "claude", event: "Recap", excerpt: "Summarize the synthetic Lantern\fRoute", at: "2026-10-30T11:00:00.000Z" } as never); capture.close();
   const all = await read();
   // The second phrase spans the curated title "Summarize meeting notes" and its text.
-  for (const [phrase, gone, source] of [["harbor plan", /Harbor/, "capture"], ["notes summarize the meeting", /email digest/, "curated"]] as const) {
+  for (const [phrase, gone, source] of [["harbor plan", /Harbor/, "capture"], ["lanternroute", /Lantern/, "capture"], ["notes summarize the meeting", /email digest/, "curated"]] as const) {
     writeFileSync(file, JSON.stringify({ piiPatterns: [phrase] }));
     const left = await read(), dropped = all.records.filter(row => gone.test(row.text));
     expect(dropped.map(row => row.source)).toEqual([source]);
