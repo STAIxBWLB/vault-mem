@@ -225,7 +225,8 @@ export async function readAmemCuratedTexts(ids: readonly string[], options: { en
   for (let at = 0; at < wanted.length; at += chunk) {
     const result = await api.readCuratedEntries(base, wanted.slice(at, at + chunk), { policy });
     if (result.incomplete) incomplete = true;
-    for (const [id, entry] of result.entries) texts.set(id, entry.text);
+    // agent-mem screens the key an entry was stored under. Ask about the current key of a renamed project too.
+    for (const [id, entry] of result.entries) { const project = amem.resolveAlias(base, entry.project); if (project === entry.project || await policy.screen({ project })) texts.set(id, entry.text); }
   }
   return { texts, incomplete, supported: true };
 }
@@ -291,6 +292,8 @@ export async function readAmemForMining(options: { env?: NodeJS.ProcessEnv; proj
             : capture.rows({ limit: maxRows });
           for (const row of rows) {
             if (!MINE_EVENTS.has(row.event) || row.at < options.since) continue;
+            // The row was screened when it was saved; the home's configuration can have changed since. Every stored value counts, also without text to mine.
+            if (denied([project, ...Object.values(row).flat().filter(value => typeof value === "string")])) { out.screened++; continue; }
             const records: MineAmemRecord[] = [];
             if (row.event === "Record") {
               const parsed = amem.parseRecordLines(row.excerpt);
@@ -300,8 +303,7 @@ export async function readAmemForMining(options: { env?: NodeJS.ProcessEnv; proj
                 records.push({ source: "capture", kind: record.kind, at: row.at, text: [record.text, ...record.anchors].join("\n"), project });
               }
             } else if (row.excerpt.trim()) records.push({ source: "capture", kind: row.event, at: row.at, text: row.excerpt, project });
-            // The row was screened when it was saved; the home's configuration can have changed since. It is asked about as stored and as mined.
-            if (records.length && denied([project, ...Object.values(row).flat().filter(value => typeof value === "string"), ...records.map(record => record.text)])) out.screened++;
+            if (denied(records.map(record => record.text))) out.screened++;
             else out.records.push(...records);
           }
         } catch { out.unreadable++; }
@@ -328,7 +330,7 @@ export async function allProjectCandidates(options: { env?: NodeJS.ProcessEnv; l
     // ponytail: this loads every shared long-tier entry to learn the project keys; agent-mem exports no key-only listing. Switch when it does.
     const sharedKeys = new Set((shared?.list({ tier: "long", limit: Number.MAX_SAFE_INTEGER }) ?? []).map(row => row.project));
     // The alias and lifecycle logs know keys whose shard agent-mem leaves out because it cannot read the project.json.
-    const shards = amem.walkShards(base), aliases = amem.effectiveAliases(base), logged = [...aliases.keys(), ...amem.lifecycleStates(base).keys()];
+    const shards = amem.walkShards(base), logged = [...amem.effectiveAliases(base).keys(), ...amem.lifecycleStates(base).keys()];
     const keys = new Set([...shards.map(shard => shard.key), ...sharedKeys, ...logged].map(key => amem.resolveAlias(base, key)));
     // Name the directory of such a shard when no key leads to it.
     const known = new Set([...shards.map(shard => shard.key), ...keys, ...logged].map(key => amem.shardDir(base, key)));
@@ -339,10 +341,12 @@ export async function allProjectCandidates(options: { env?: NodeJS.ProcessEnv; l
     }
     for (const project of [...keys].sort((a, b) => a.localeCompare(b))) {
       if (amem.projectState(base, project) !== "active") continue;
-      let opened: MemoryStore | undefined;
+      let opened: MemoryStore | undefined, dir = amem.shardDir(base, project);
       try {
         const older = activeAliases(amem, base, project), names = [project, ...older];
-        const sharded = split && names.filter(key => usable(amem.shardDir(base, key), "this project's")).length > 0;
+        // A throw leaves `dir` at the shard that failed.
+        const own = split ? names.map(key => amem.shardDir(base, key)).filter(path => usable(dir = path, "this project's")) : [], sharded = own.length > 0;
+        dir = own[0] ?? amem.shardDir(base, project);
         // A project that only captured has nothing to read.
         if (!sharded && !names.some(key => sharedKeys.has(key))) continue;
         if (sharded || older.length) opened = openProject(amem, base, split, project, options.version ?? amemVersion());
@@ -354,7 +358,6 @@ export async function allProjectCandidates(options: { env?: NodeJS.ProcessEnv; l
         if (error instanceof Error && error.constructor.name === "HostPolicyFloorError") throw error;
         const next = error instanceof Error ? /^amem: .*; (.+)$/.exec(error.message)?.[1] : undefined;
         // A key that the policy withholds from the listing is not shown here either.
-        const dir = [project, ...[...aliases].filter(([, key]) => key === project).map(([alias]) => alias)].map(key => amem.shardDir(base, key)).find(path => existsSync(path)) ?? amem.shardDir(base, project);
         skipped.push({ project: await policy.screen({ project }) ? project : relative(base, dir), cause: "curated-unavailable", remedy: next ? `${next[0]!.toUpperCase()}${next.slice(1)}.` : "Run amem doctor, or list it alone with --project to see the reason." });
       } finally { opened?.close(); }
     }

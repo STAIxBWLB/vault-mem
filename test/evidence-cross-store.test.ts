@@ -4,7 +4,7 @@ import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { addVault, loadRegistry } from "../src/registry.ts";
-import { MemoryStore } from "@staix/agent-mem";
+import { appendAlias, MemoryStore } from "@staix/agent-mem";
 import { readAmemCuratedTexts } from "../src/amem/seam.ts";
 import { crossStoreEvidenceReport, evidenceReport, noteSnapshot, siblingNote } from "../src/evidence.ts";
 import { run, runAsync } from "../src/cli.ts";
@@ -266,6 +266,9 @@ test("an entry that matches the home's policy or a configured regular expression
   const found = async (piiPatterns: string[]) => (await readAmemCuratedTexts([f.id], { env: f.env, piiPatterns })).texts.size;
   expect(await found(["no such [0-9]+ text"])).toBe(1);
   expect(await found([`${word.slice(0, 4)}[a-z]+`])).toBe(0);
+  appendAlias(f.env.AMEM_HOME, { alias: "github.com/synthetic/evidence-lab", key: "github.com/synthetic/renamed-evidence", actor: "person", machine: "synthetic" });
+  expect(await found(["renamed-evid[a-z]+"])).toBe(0);
+  expect(await found([])).toBe(1);
   writeFileSync(config, JSON.stringify({ piiPatterns: [word.toUpperCase()] }));
   expect(await found([])).toBe(0);
   writeFileSync(config, "{");

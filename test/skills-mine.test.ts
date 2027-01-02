@@ -441,6 +441,11 @@ test("the memory home's own patterns and deny paths withhold curated entries and
   expect(without.screened).toBeGreaterThanOrEqual(all.screened + recaps);
   writeFileSync(file, JSON.stringify({ piiPatterns: ["claude"] }));
   expect((await read()).records.filter(row => row.source === "capture")).toEqual([]);
+  // A row without any text left to mine still counts once.
+  const blank = new CaptureStore({ memoryDir: f.memoryDir, project, now: () => NOW.getTime() });
+  blank.append({ project, agent: "blank-agent", event: "UserPromptSubmit", excerpt: "", at: "2026-10-30T10:00:00.000Z" } as never); blank.close();
+  writeFileSync(file, JSON.stringify({ piiPatterns: ["blank-agent"] }));
+  expect((await read()).screened).toBe(all.screened + 1);
   // Only stored and mined text counts, not the names vmem gives the fields.
   for (const name of ["mined", "excerpt", "tool:"]) expect(await count({ piiPatterns: [name] }, /$^/)).toEqual(new Set());
   // A Record row is asked about as it is stored, with its prefix and its paths.

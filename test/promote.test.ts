@@ -714,6 +714,16 @@ test("a skipped project whose key the patterns withhold is named by its director
   const skipped = async (piiPatterns: string[]) => (await allProjectCandidates({ env: f.env, piiPatterns })).skipped.map(entry => entry.project);
   expect(await skipped([])).toEqual([renamed]);
   expect(await skipped(["renamed-l[a-z]b"])).toEqual([`projects/${basename(old)}`]);
+  // The directory is the one that failed: not an archived older key's, and also a dangling link.
+  const g = await fixture({ sharded: true }), failed = shardDir(g.memoryDir, project);
+  openShardStore({ memoryDir: g.memoryDir, project: absent, deferPromotions: true }).close();
+  appendLifecycle(g.memoryDir, { op: "archive", key: absent, actor: "person", machine: "synthetic" });
+  for (const alias of [absent, project]) appendAlias(g.memoryDir, { alias, key: renamed, actor: "person", machine: "synthetic" });
+  const names = async () => (await allProjectCandidates({ env: g.env, piiPatterns: ["renamed-l[a-z]b"] })).skipped.map(entry => entry.project);
+  rmSync(join(failed, "generation.json"));
+  expect(await names()).toEqual([`projects/${basename(failed)}`]);
+  rmSync(failed, { recursive: true }); symlinkSync(join(g.root, "nowhere"), failed);
+  expect(await names()).toEqual([`projects/${basename(failed)}`]);
 });
 
 test("a home whose projects directory is a link is refused before anything is read through it (#499 AC2)", async () => {
