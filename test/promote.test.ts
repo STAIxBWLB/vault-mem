@@ -583,6 +583,31 @@ test("a project whose shard lost its project.json is named as skipped when a sha
   expect([list.projects.map(group => group.project), list.skipped?.map(entry => entry.project)]).toEqual([[project], [absent]]);
 });
 
+test("the memory home's own PII policy applies to shared entries of a project without a shard (#494 AC3)", async () => {
+  const f = await fixture({ sharded: true }), options = { env: f.env, project: absent };
+  const store = openShardStore({ memoryDir: f.memoryDir, user: true, deferPromotions: true });
+  const id = store.note({ ...lesson, project: absent, scope: "shared", title: "Withheld codename", text: "A shared synthetic lesson that the home policy withholds." }); store.close();
+  expect((await listPromotionCandidates(options)).projects[0]!.candidates.map(c => c.id)).toEqual([id]);
+  writeFileSync(join(f.memoryDir, "amem.config.json"), JSON.stringify({ piiPatterns: ["codename"] }));
+  expect((await listPromotionCandidates({ env: f.env, allProjects: true })).projects.map(group => group.project)).toEqual([project]);
+  const seam = await openAmem(options);
+  try {
+    expect([await seam.candidates(50), await seam.entry(id)]).toEqual([[], undefined]);
+    await expect(seam.checkLink(id, "notes/storage.md")).rejects.toThrow();
+  } finally { seam.close(); }
+});
+
+test("a change of the home's policy between two projects ends the listing (#494)", async () => {
+  const f = await fixture({ sharded: true }), file = join(f.memoryDir, "amem.config.json");
+  const store = openShardStore({ memoryDir: f.memoryDir, project: absent, deferPromotions: true });
+  store.note({ ...lesson, project: absent, title: "First lesson", text: "A synthetic lesson of the project that is read first." }); store.close();
+  const close = MemoryStore.prototype.close;
+  // The first project's store closes after its entries were screened and before the second project is opened.
+  const spy = spyOn(MemoryStore.prototype, "close").mockImplementation(function (this: MemoryStore) { if (!existsSync(file)) writeFileSync(file, JSON.stringify({ piiPatterns: ["First lesson"] })); return close.call(this); });
+  try { await expect(listPromotionCandidates({ env: f.env, allProjects: true })).rejects.toThrow("changed during the listing"); } finally { spy.mockRestore(); }
+  expect((await listPromotionCandidates({ env: f.env, allProjects: true })).projects.map(group => group.project)).toEqual([project]);
+});
+
 test("a listing over all projects names a project it could not read and keeps the others (#494 AC2)", async () => {
   const f = await fixture({ sharded: true }), broken = "github.com/synthetic/broken-lab";
   const store = openShardStore({ memoryDir: f.memoryDir, project: broken, deferPromotions: true });

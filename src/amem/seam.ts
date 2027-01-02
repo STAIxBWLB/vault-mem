@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, opendirSync } from "node:fs";
+import { existsSync, lstatSync, opendirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { inMcpSession, runtimeEnv, runtimeCwd, runtimeHome, runtimePath } from "../runtime.ts";
 /**
@@ -123,6 +123,13 @@ function openProject(amem: Amem, base: string, split: boolean, project: string, 
     close: { value: () => { try { store.close(); } finally { user?.close(); } } },
   });
 }
+/** The vault's patterns with the memory home's own policy. Newer agent-mem versions add the latter to every read by themselves, older ones do not. */
+const homePolicy = (amem: Amem, base: string, piiPatterns?: readonly string[]) => amem.configuredPolicy(base, undefined, piiPatterns?.length ? { piiPatterns: [...piiPatterns] } : {});
+/** The bytes of the home's own configuration, to notice a change; its name and place are agent-mem's documented ones. */
+function homeConfig(base: string): string | undefined {
+  const file = join(base, "amem.config.json");
+  return existsSync(file) ? readFileSync(file, "utf8") : undefined;
+}
 /** Open the curated store of one project. Listing and linking both require the generation profile. */
 export async function openAmem(options: AmemOptions = {}): Promise<AmemSeam> {
   const amem = await loadAmem();
@@ -133,7 +140,7 @@ export async function openAmem(options: AmemOptions = {}): Promise<AmemSeam> {
   // A checkout or a request can still carry an older key; agent-mem's own commands read it as the current one.
   const project = amem.resolveAlias(base, key);
   amem.assertProjectActive(base, project);
-  const policy = amem.createStandalonePolicy({ ...(options.piiPatterns?.length ? { piiPatterns: [...options.piiPatterns] } : {}) });
+  const policy = homePolicy(amem, base, options.piiPatterns);
   const store = openProject(amem, base, split, project, options.version ?? amemVersion()), close = () => store?.close();
   if (store && store.profile.kind !== "generation") { close(); throw new Error("amem: promotion requires a generation memory profile; run amem's migration first"); }
   const selection = { project, policy };
@@ -270,8 +277,9 @@ export interface SkippedProject { project: string; cause: string; remedy: string
  */
 export async function allProjectCandidates(options: { env?: NodeJS.ProcessEnv; limit?: number; piiPatterns?: string[]; version?: string }): Promise<{ projects: { project: string; candidates: AmemCandidate[] }[]; skipped: SkippedProject[] }> {
   const amem = await loadAmem(), base = sessionMemoryHome(amem, options.env ?? runtimeEnv());
-  const policy = amem.createStandalonePolicy({ ...(options.piiPatterns?.length ? { piiPatterns: [...options.piiPatterns] } : {}) });
   const split = checkHome(amem, base), plain = { memoryDir: base, deferPromotions: true };
+  // One policy for the whole listing: what an earlier project showed must still be allowed when the last one is read.
+  const config = homeConfig(base), policy = homePolicy(amem, base, options.piiPatterns);
   const projects: { project: string; candidates: AmemCandidate[] }[] = [], skipped: SkippedProject[] = [];
   const shared = !split ? new amem.MemoryStore(plain) : sharedUsable(base) ? amem.openShardStore({ ...plain, user: true }) : undefined;
   try {
@@ -297,5 +305,6 @@ export async function allProjectCandidates(options: { env?: NodeJS.ProcessEnv; l
       } finally { opened?.close(); }
     }
   } finally { shared?.close(); }
+  if (homeConfig(base) !== config) throw new Error("amem: the configuration of this memory home changed during the listing; list the candidates again");
   return { projects, skipped };
 }
