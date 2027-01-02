@@ -3,8 +3,7 @@
 ## [Unreleased]
 
 - `vmem skills mine` applies the memory home's own `piiPatterns` and `denyPaths` to curated entries and captured rows, and stops when that configuration cannot be read (#498). `vmem evidence --cross-store` applies them with every supported agent-mem version.
-- Promotion and cross-store evidence match vmem's `piiPatterns` as regular expressions too (#499). They were only compared as literal text, so an entry that a pattern refuses in a note could still be listed.
-- `vmem promote-from-amem --all-projects` names a renamed project whose only shard is an unreadable older one, and a shard that lost its `project.json`, under `skipped` (#499).
+- Promotion and cross-store evidence match vmem's `piiPatterns` as regular expressions too (#499). They were only compared as literal text, so an entry that a pattern refuses in a note could still be listed. A project that `--all-projects` skips and whose key they withhold is reported as `(withheld)`.
 
 ## [0.26.7] - 2027-01-02
 

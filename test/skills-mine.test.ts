@@ -446,6 +446,13 @@ test("the memory home's own patterns and deny paths withhold curated entries and
   blank.append({ project, agent: "blank-agent", event: "UserPromptSubmit", excerpt: "", at: "2026-10-30T10:00:00.000Z" } as never); blank.close();
   writeFileSync(file, JSON.stringify({ piiPatterns: ["blank-agent"] }));
   expect((await read()).screened).toBe(all.screened + 1);
+  // A malformed Record row that the home withholds counts as screened, not as malformed.
+  const broken = new CaptureStore({ memoryDir: f.memoryDir, project, now: () => NOW.getTime() });
+  broken.append({ project, agent: "broken-agent", event: "Record", excerpt: "not a record line", at: "2026-10-30T10:00:00.000Z" } as never); broken.close();
+  writeFileSync(file, JSON.stringify({ piiPatterns: ["no such literal"] }));
+  expect(await read()).toMatchObject({ malformedRecord: all.malformedRecord + 1, screened: all.screened });
+  writeFileSync(file, JSON.stringify({ piiPatterns: ["broken-agent"] }));
+  expect(await read()).toMatchObject({ malformedRecord: all.malformedRecord, screened: all.screened + 1 });
   // Only stored and mined text counts, not the names vmem gives the fields.
   for (const name of ["mined", "excerpt", "tool:"]) expect(await count({ piiPatterns: [name] }, /$^/)).toEqual(new Set());
   // A Record row is asked about as it is stored, with its prefix and its paths.
